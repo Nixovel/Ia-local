@@ -5,10 +5,10 @@ import {
   Search, Sparkles, Square, Target, Trash, X, Zap, type LucideIcon,
 } from 'lucide-react'
 import { DEFAULT_SETTINGS, thinkModeOf, toast, useStore } from '../store'
-import { ollama, type ModelInfo, type RunningModel } from '../lib/ollama'
+import { isLocalEngineModel, ollama, type ModelInfo, type RunningModel } from '../lib/ollama'
 import { capabilityTags, formatCtx, modelSubtitle, prettyName, supportsThinking } from '../lib/models'
 import {
-  CATALOG, CATEGORY_HINT, CATEGORY_LABEL, describeMachine, FIT_INFO, fitHint, fitOf, fluidLimit, GiB, recommend, useHardware, useLiveUsage, VARIANT_LABEL, variantOf,
+  CATALOG, CATEGORY_HINT, CATEGORY_LABEL, describeMachine, FIT_INFO, fitHint, fitOf, fluidLimit, GiB, memoryGB, recommend, useHardware, useLiveUsage, VARIANT_LABEL, variantOf,
   type CatalogModel, type Category, type Fit, type SystemInfo, type Variant,
 } from '../lib/hardware'
 import { formatBytes, fr } from '../lib/format'
@@ -34,7 +34,10 @@ export function ModelsView() {
   const running = useMemo(() => new Map(runtime.running.map((r) => [r.name, r])), [runtime.running])
   const q = filter.trim().toLowerCase()
   const models = runtime.models.filter((m) => !q || m.name.toLowerCase().includes(q) || prettyName(m.name).toLowerCase().includes(q))
-  const disk = runtime.models.reduce((n, m) => n + m.size, 0)
+  // Espace d'Ollama (~/.ollama/models) : les modèles des moteurs locaux (Strata, moteur de Lumen) sont ailleurs, et
+  // plusieurs d'entre eux peuvent lire le même fichier ; ils restent listés plus bas avec leur taille
+  const ollamaModels = runtime.models.filter((m) => !isLocalEngineModel(m.name))
+  const disk = ollamaModels.reduce((n, m) => n + m.size, 0)
   const vram = runtime.running.reduce((n, r) => n + r.size_vram, 0)
   const loadedSize = runtime.running.reduce((n, r) => n + r.size, 0)
   const recent = tpsHistory.slice(-20)
@@ -44,7 +47,7 @@ export function ModelsView() {
   const installedNames = new Set(runtime.models.map((m) => m.name))
   const hw = useHardware()
   const limit = hw ? fluidLimit(hw) : null
-  const heavy = hw ? runtime.models.filter((m) => fitOf(GiB(m.size), hw) === 'lourd').length : 0
+  const heavy = hw ? runtime.models.filter((m) => fitOf(memoryGB(m), hw) === 'lourd').length : 0
 
   return (
     <div className="page">
@@ -54,7 +57,7 @@ export function ModelsView() {
           <div className="page-head-text">
             <h1 className="h1">Modèles locaux</h1>
             <span className="secondary">
-              {runtime.models.length} modèles · {formatBytes(disk)} sur disque{runtime.version ? ` · Ollama ${runtime.version}` : ''}
+              {ollamaModels.length} modèles · {formatBytes(disk)} sur disque{runtime.version ? ` · Ollama ${runtime.version}` : ''}
             </span>
           </div>
           <form
@@ -102,7 +105,7 @@ export function ModelsView() {
           <LiveUsageCard modelsBytes={loadedSize} vramBytes={vram} loadedCount={runtime.running.length} />
           <div className="stat">
             <div className="stat-label"><HardDrive size={14} /><span className="overline">Espace disque</span></div>
-            <div className="stat-value"><b>{formatBytes(disk)}</b><span className="caption muted">{runtime.models.length} modèles</span></div>
+            <div className="stat-value"><b>{formatBytes(disk)}</b><span className="caption muted">{ollamaModels.length} modèles</span></div>
             <Meter value={runtime.models.length ? 1 : 0} tone="info" />
             <span className="caption muted">Dossier ~/.ollama/models</span>
           </div>
@@ -374,7 +377,7 @@ function CatalogCard({ d, fit, hw, kicker, note, installed, pulling }: { d: Cata
 }
 
 function ModelRow({ m, run, selected, onSelect, hw }: { m: ModelInfo; run?: RunningModel; selected: boolean; onSelect: () => void; hw: SystemInfo | null }) {
-  const fit = hw ? fitOf(GiB(m.size), hw) : null
+  const fit = hw ? fitOf(memoryGB(m), hw) : null
   const [busy, setBusy] = useState<'load' | 'unload' | 'delete' | null>(null)
   const [armed, trigger] = useArmed()
   const keepLoaded = useStore((s) => s.modelSettings[m.name]?.keepLoaded ?? false)

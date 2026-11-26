@@ -19,6 +19,8 @@ export type ModelInfo = {
   modified_at: string
   details: ModelDetails
   capabilities?: string[]
+  /** Modèles du moteur de Lumen : son réglage de mémoire (agent/moteurs.ts), d'où la mémoire qu'ils occuperont. */
+  memoire?: 'rapide' | 'econome'
 }
 
 export type RunningModel = {
@@ -105,6 +107,35 @@ export const setBaseUrl = (url: string) => {
 }
 export const getBaseUrl = () => baseUrl
 
+/**
+ * Moteurs locaux compatibles OpenAI (MoE géants lus en partie sur le SSD, agent/strata.ts et agent/moteurs.ts) :
+ * le nom de leurs modèles commence par leur préfixe, et leurs requêtes vont vers leur chemin, qui les traduit pour leur
+ * API ; tout le reste va à Ollama. Lumen les démarre au premier message et les arrête après inactivité.
+ */
+export const STRATA_PREFIX = 'strata/'
+export const LUMEN_ENGINE_PREFIX = 'lumen/'
+export const LOCAL_ENGINES = [
+  { prefix: STRATA_PREFIX, base: '/strata', name: 'Strata' },
+  { prefix: LUMEN_ENGINE_PREFIX, base: '/lumen', name: 'le moteur de Lumen' },
+] as const
+const engineOf = (model?: string) => LOCAL_ENGINES.find((e) => model?.startsWith(e.prefix))
+export const isStrataModel = (model?: string) => !!model?.startsWith(STRATA_PREFIX)
+export const isLumenEngineModel = (model?: string) => !!model?.startsWith(LUMEN_ENGINE_PREFIX)
+/** Vrai pour un modèle servi par un moteur local (Strata, moteur de Lumen) plutôt que par Ollama. */
+export const isLocalEngineModel = (model?: string) => !!engineOf(model)
+const baseFor = (model?: string) => engineOf(model)?.base ?? baseUrl
+
+/** Modèles des moteurs locaux (liste vide si Lumen ne peut pas les lire : il marche très bien sans). */
+const enginesList = <T>(path: string): Promise<T[]> =>
+  Promise.all(
+    LOCAL_ENGINES.map((e) =>
+      fetch(e.base + path, { signal: AbortSignal.timeout(5000) })
+        .then((r) => (r.ok ? (r.json() as Promise<{ models?: T[] }>) : { models: [] }))
+        .then((r) => r.models ?? [])
+        .catch((): T[] => []),
+    ),
+  ).then((lists) => lists.flat())
+
 export class OllamaError extends Error {
   status?: number
   constructor(message: string, status?: number) {
@@ -113,16 +144,23 @@ export class OllamaError extends Error {
   }
 }
 
-async function request(path: string, init?: RequestInit): Promise<Response> {
+/** `model` : le modèle visé, pour envoyer ceux des moteurs locaux (Strata, moteur de Lumen) vers leur chemin au lieu d'Ollama. */
+async function request(path: string, init?: RequestInit, model?: string): Promise<Response> {
+  const base = baseFor(model)
+  const engine = engineOf(model)
   let res: Response
   try {
-    res = await fetch(baseUrl + path, {
+    res = await fetch(base + path, {
       ...init,
       headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
     })
   } catch (e) {
     if ((e as Error).name === 'AbortError') throw e
-    throw new OllamaError(`Impossible de joindre Ollama (${baseUrl}). Vérifiez qu'il tourne : « ollama serve ».`)
+    throw new OllamaError(
+      engine
+        ? `Impossible de joindre ${engine.name} par Lumen. Vérifiez que Lumen tourne (npm run dev).`
+        : `Impossible de joindre Ollama (${base}). Vérifiez qu'il tourne : « ollama serve ».`,
+    )
   }
   if (!res.ok) {
     let msg = `${res.status} ${res.statusText}`
@@ -137,8 +175,8 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
   return res
 }
 
-async function json<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await request(path, init)
+async function json<T>(path: string, init?: RequestInit, model?: string): Promise<T> {
+  const res = await request(path, init, model)
   return res.json() as Promise<T>
 }
 
@@ -165,8 +203,22 @@ async function* ndjson<T>(res: Response): AsyncGenerator<T> {
 
 export const ollama = {
   version: () => json<{ version: string }>('/api/version'),
-  tags: () => json<{ models: ModelInfo[] }>('/api/tags').then((r) => r.models ?? []),
-  ps: () => json<{ models: RunningModel[] }>('/api/ps').then((r) => r.models ?? []),
+  /** Modèles d'Ollama, puis ceux des moteurs locaux, même arrêtés (Lumen les démarre au premier message). */
+  tags: async () => {
+    const [own, engines] = await Promise.all([
+      json<{ models: ModelInfo[] }>('/api/tags').then((r) => r.models ?? []),
+      enginesList<ModelInfo>('/api/tags'),
+    ])
+    return [...own, ...engines]
+  },
+  /** Modèles chargés : ceux d'Ollama, puis ceux des moteurs locaux qui tournent. */
+  ps: async () => {
+    const [own, engines] = await Promise.all([
+      json<{ models: RunningModel[] }>('/api/ps').then((r) => r.models ?? []),
+      enginesList<RunningModel>('/api/ps'),
+    ])
+    return [...own, ...engines]
+  },
 
   /**
    * Charge le modèle en mémoire sans rien générer, avec les réglages qu'utiliseront les réponses :
@@ -175,22 +227,26 @@ export const ollama = {
   load: async (model: string, keep_alive: string | number = KEEP_ALIVE) => {
     const t = await traitsOf(model)
     const options = { ...(await loadOptionsOf(t)), num_ctx: await stableCtx(model, STABLE_CTX, t) }
-    return json('/api/generate', { method: 'POST', body: JSON.stringify({ model, keep_alive, options }) })
+    return json('/api/generate', { method: 'POST', body: JSON.stringify({ model, keep_alive, options }) }, model)
   },
 
   /** Décharge immédiatement le modèle de la VRAM. */
   unload: (model: string) =>
-    json('/api/generate', { method: 'POST', body: JSON.stringify({ model, keep_alive: 0 }) }),
+    json('/api/generate', { method: 'POST', body: JSON.stringify({ model, keep_alive: 0 }) }, model),
 
   remove: (model: string) =>
-    request('/api/delete', { method: 'DELETE', body: JSON.stringify({ model }) }).then(() => undefined),
+    request('/api/delete', { method: 'DELETE', body: JSON.stringify({ model }) }, model).then(() => undefined),
 
   async pull(model: string, onProgress: (p: PullProgress) => void, signal?: AbortSignal) {
-    const res = await request('/api/pull', {
-      method: 'POST',
-      body: JSON.stringify({ model, stream: true }),
-      signal,
-    })
+    const res = await request(
+      '/api/pull',
+      {
+        method: 'POST',
+        body: JSON.stringify({ model, stream: true }),
+        signal,
+      },
+      model,
+    )
     for await (const p of ndjson<PullProgress>(res)) {
       if (p.error) throw new OllamaError(p.error)
       onProgress(p)
@@ -200,11 +256,15 @@ export const ollama = {
   async chat(req: ChatRequest, onChunk: (c: ChatChunk) => void, signal?: AbortSignal) {
     // Un préchauffage en cours passerait avant (une requête à la fois) : on l'arrête, ce qu'il a déjà lu reste acquis
     warming?.abort()
-    const res = await request('/api/chat', {
-      method: 'POST',
-      body: JSON.stringify({ ...(await tuned(req)), stream: true }),
-      signal,
-    })
+    const res = await request(
+      '/api/chat',
+      {
+        method: 'POST',
+        body: JSON.stringify({ ...(await tuned(req)), stream: true }),
+        signal,
+      },
+      req.model,
+    )
     for await (const c of ndjson<ChatChunk>(res)) {
       if (c.error) throw new OllamaError(c.error)
       onChunk(c)
@@ -223,7 +283,7 @@ export const ollama = {
     try {
       const body = await tuned({ ...req, options: { ...req.options, num_predict: 1 } })
       if (ctl.signal.aborted) return false
-      const res = await request('/api/chat', { method: 'POST', body: JSON.stringify({ ...body, stream: false }), signal: ctl.signal })
+      const res = await request('/api/chat', { method: 'POST', body: JSON.stringify({ ...body, stream: false }), signal: ctl.signal }, req.model)
       await res.text()
       return true
     } catch {
@@ -285,7 +345,7 @@ function traitsOf(model: string): Promise<Traits> {
   const key = `${baseUrl}|${model}`
   let found = traits.get(key)
   if (!found) {
-    found = json<{ model_info?: Record<string, unknown>; template?: string }>('/api/show', { method: 'POST', body: JSON.stringify({ model }) })
+    found = json<{ model_info?: Record<string, unknown>; template?: string }>('/api/show', { method: 'POST', body: JSON.stringify({ model }) }, model)
       .then((r) => {
         const info = r.model_info ?? {}
         const arch = String(info['general.architecture'] ?? '')

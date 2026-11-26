@@ -4,7 +4,7 @@ import { Box, Check, ChevronRight, Search } from 'lucide-react'
 import { useStore } from '../store'
 import { capabilityTags, formatCtx, isChatModel, prettyName } from '../lib/models'
 import type { ModelInfo } from '../lib/ollama'
-import { FIT_INFO, fitHint, fitOf, GiB, useHardware } from '../lib/hardware'
+import { FIT_INFO, fitHint, fitOf, memoryGB, useHardware } from '../lib/hardware'
 import { LetterTile, Tag, useClickOutside } from './ui'
 
 export function ModelPicker({ placement = 'down', onClose }: { placement?: 'up' | 'down'; onClose: () => void }) {
@@ -49,9 +49,9 @@ export function ModelPicker({ placement = 'down', onClose }: { placement?: 'up' 
             {t.label}
           </Tag>
         ))}
-        {hw && fitOf(GiB(m.size), hw) !== 'fluide' && (
-          <span title={fitHint(fitOf(GiB(m.size), hw), hw)}>
-            <Tag tone={FIT_INFO[fitOf(GiB(m.size), hw)].tone}>{FIT_INFO[fitOf(GiB(m.size), hw)].label}</Tag>
+        {hw && fitOf(memoryGB(m), hw) !== 'fluide' && (
+          <span title={fitHint(fitOf(memoryGB(m), hw), hw)}>
+            <Tag tone={FIT_INFO[fitOf(memoryGB(m), hw)].tone}>{FIT_INFO[fitOf(memoryGB(m), hw)].label}</Tag>
           </span>
         )}
         {m.name === selected && <Check size={16} className="accent" />}

@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { agentInfo, resetAgentInfo } from './agent'
 import type { Tone } from './models'
+import { isLumenEngineModel, isStrataModel } from './ollama'
 
 export type Gpu = { kind: 'apple' | 'nvidia' | 'amd' | 'intel' | 'none'; name: string; vramGB?: number; cores?: number; unified?: boolean }
 export type SystemInfo = { platform: string; arch: string; cpu: string; cores: number; ramGB: number; gpu: Gpu; diskFreeGB: number | null }
@@ -261,6 +262,26 @@ export function useHardware(): SystemInfo | null {
 }
 
 export const GiB = (bytes: number) => bytes / 2 ** 30
+
+/**
+ * Mémoire nécessaire pour faire tourner un modèle, en Go : c'est elle que juge fitOf.
+ * Strata (agent/strata.ts) ne garde en mémoire que la partie dense et les experts les plus utilisés, et lit le reste sur le SSD :
+ * pour lui, ce n'est pas la taille du fichier (63 Go pour Qwen3.8-Flash-Next) qui compte, mais ce socle
+ * (11 à 14 Go mesurés sur un Mac M5 de 32 Go, le 2026-11-26). Le moteur de Lumen (moteur/, modèles « lumen/… ») fait de même :
+ * partie dense ≈ 5 Go + cache d'experts de 12 Go, soit ≈ 17 Go en mode « rapide » ; ≈ 13 Go en mode « econome » (cache
+ * réduit ; le mode vient de /lumen/api/tags). Ailleurs : la taille du fichier.
+ */
+export const STRATA_MEMORY_GB = 12
+export const LUMEN_ENGINE_MEMORY_GB = 17
+export const LUMEN_ENGINE_ECO_MEMORY_GB = 13
+export const memoryGB = (m: { name: string; size: number; memoire?: string }) =>
+  isStrataModel(m.name)
+    ? STRATA_MEMORY_GB
+    : isLumenEngineModel(m.name)
+      ? m.memoire === 'econome'
+        ? LUMEN_ENGINE_ECO_MEMORY_GB
+        : LUMEN_ENGINE_MEMORY_GB
+      : GiB(m.size)
 
 // ---------- Utilisation en direct (mémoire, processeur, GPU) ----------
 export type Usage = {
