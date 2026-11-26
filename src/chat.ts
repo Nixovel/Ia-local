@@ -7,7 +7,8 @@ import {
   type ToolResult,
 } from './lib/agent'
 import { weather, webFetch, webSearch } from './lib/web'
-import { CATALOG, CATEGORY_HINT, CATEGORY_LABEL, describeMachine, FIT_INFO, fetchHardware, fitOf, fluidLimit, GiB, recommend, VARIANT_LABEL, variantOf, type Variant } from './lib/hardware'
+import { customToolDefs, dynamicKind, isDynamicTool, META_TOOLS, runCustomTool, runMetaTool, toolboxSystemPrompt } from './lib/toolbox'
+import { CATALOG, CATEGORY_HINT, CATEGORY_LABEL, describeMachine, FIT_INFO, fetchHardware, fitOf, fluidLimit, GiB, memoryGB, recommend, VARIANT_LABEL, variantOf, type Variant } from './lib/hardware'
 import { startPull } from './lib/pull'
 import { langFromFilename } from './lib/codeblocks'
 import { formatTime, uid } from './lib/format'
@@ -205,9 +206,11 @@ async function summarize(
  * `compact` allège l'historique quand la mémoire du modèle déborde :
  * 1 = longues sorties d'outils des étapes passées raccourcies ; 2 = en plus, contenus déjà écrits par les outils réduits
  * à leur début ; 3 = en dernier recours, la dernière étape aussi (sortie gardée plus longue : le modèle en a besoin).
- * `context` (date, dossier de travail : voir turnContext) est placé au début du dernier message de l'utilisateur.
+ * `context` (date, dossier de travail : voir turnContext) donne les repères de chaque message de l'utilisateur, d'après
+ * son heure d'envoi : un message garde les mêmes repères d'un tour à l'autre, l'historique se réécrit à l'identique.
  */
-function buildMessages(msgs: Message[], system: string, vision: boolean, summary?: Conversation['summary'], compact = 0, context = ''): ApiMessage[] {
+function buildMessages(msgs: Message[], system: string, vision: boolean, summary?: Conversation['summary'], compact = 0,
+  context: ((quand: Date) => string) | null = null): ApiMessage[] {
   const out: ApiMessage[] = []
   // Avec un résumé, les messages qu'il couvre sont remplacés par lui.
   const cut = summary ? msgs.findIndex((m) => m.id === summary.uptoId) : -1
@@ -215,7 +218,6 @@ function buildMessages(msgs: Message[], system: string, vision: boolean, summary
   if (sys) out.push({ role: 'system', content: sys })
   const kept = cut >= 0 ? msgs.slice(cut + 1) : msgs
   const lastAssistant = kept.findLastIndex((m) => m.role === 'assistant')
-  const lastUser = kept.findLastIndex((m) => m.role === 'user')
   for (const [i, m] of kept.entries()) {
     const latest = i >= lastAssistant
     const old = compact > 0 && (!latest || compact >= 3)
@@ -223,7 +225,7 @@ function buildMessages(msgs: Message[], system: string, vision: boolean, summary
     if (m.role === 'user') {
       const files = (m.attachments ?? []).filter((a) => a.kind === 'file')
       const parts = files.map((f) => `Fichier joint « ${f.name} » :\n\`\`\`${langFromFilename(f.name)}\n${f.text ?? ''}\n\`\`\``)
-      if (context && i === lastUser) parts.unshift(context)
+      if (context) parts.unshift(context(new Date(m.createdAt)))
       if (m.content) parts.push(m.content)
       const images = vision
         ? (m.attachments ?? []).filter((a) => a.kind === 'image' && a.dataUrl).map((a) => a.dataUrl!.split(',')[1])
@@ -382,7 +384,7 @@ async function runClientTool(name: string, args: Record<string, unknown>): Promi
       '',
       'Modèles installés :',
       ...(models.length
-        ? models.map((m) => `- ${m.name} (${GiB(m.size).toFixed(1)} Go) : ${FIT_INFO[fitOf(GiB(m.size), hw)].label}`)
+        ? models.map((m) => `- ${m.name} (${GiB(m.size).toFixed(1)} Go) : ${FIT_INFO[fitOf(memoryGB(m), hw)].label}`)
         : ['- aucun']),
       '',
       `Préférence de l'utilisateur : versions ${VARIANT_LABEL[pref].toLowerCase()}s.`,
@@ -458,20 +460,31 @@ async function executeTools(convId: string, msgId: string, signal: AbortSignal) 
       patch(call.id, { status: 'denied', needsApproval: false, output: "Arrêté par l'utilisateur." })
       continue
     }
-    if (!TOOL_NAMES.has(call.name)) {
+    // Outils dynamiques : méta-outils (fabriquer/lister/retirer) et outils installés dans la boîte.
+    const dyn = dynamicKind(call.name)
+    if (!TOOL_NAMES.has(call.name) && !dyn) {
       patch(call.id, { status: 'error', output: `Outil inconnu : ${call.name}` })
       continue
     }
-    // Un outil n'est utilisable que si son option est activée (mode Agent, Recherche Internet, ou Labo)
+    // Un outil n'est utilisable que si son option est activée (mode Agent, Recherche Internet, ou Labo).
+    // Les méta-outils ne touchent pas l'ordinateur (ils éditent la boîte) : toujours permis.
     const st = useStore.getState()
-    const kind = WEB_TOOL_NAMES.has(call.name) ? 'web' : LAB_TOOL_NAMES.has(call.name) ? 'lab' : 'agent'
-    if (kind === 'web' ? !st.webSearch : kind === 'lab' ? !st.labMode : !st.agentMode) {
+    const kind: 'agent' | 'web' | 'lab' | 'meta' =
+      dyn === 'command' ? 'agent'
+      : dyn === 'web' ? 'web'
+      : dyn === 'meta' ? 'meta'
+      : WEB_TOOL_NAMES.has(call.name) ? 'web'
+      : LAB_TOOL_NAMES.has(call.name) ? 'lab'
+      : 'agent'
+    if (kind !== 'meta' && (kind === 'web' ? !st.webSearch : kind === 'lab' ? !st.labMode : !st.agentMode)) {
       const why = kind === 'web' ? 'La recherche Internet est désactivée.' : kind === 'lab' ? 'Le labo est désactivé.' : 'Le mode Agent est désactivé.'
       patch(call.id, { status: 'error', output: `Outil non activé : ${call.name}. ${why}` })
       continue
     }
     const allowed = useStore.getState().conversations[convId]?.allowedTools ?? []
-    if (needsApproval(call.name, call.args, cwd, info.home, allowed)) {
+    // Un outil custom « command » s'exécute sur l'ordinateur : il se valide comme run_command. Web et méta : sans validation.
+    const approve = dyn === 'command' ? !allowed.includes(call.name) : dyn ? false : needsApproval(call.name, call.args, cwd, info.home, allowed)
+    if (approve) {
       patch(call.id, { status: 'pending', needsApproval: true })
       const d = await waitDecision(call.id, signal)
       if (d === 'deny') {
@@ -482,7 +495,11 @@ async function executeTools(convId: string, msgId: string, signal: AbortSignal) 
     }
     patch(call.id, { status: 'running', needsApproval: false })
     try {
-      const r = CLIENT_TOOLS.has(call.name) ? await runClientTool(call.name, call.args) : await callTool(call.name, call.args, cwd)
+      const r =
+        dyn === 'meta' ? await runMetaTool(call.name, call.args)
+        : dyn ? await runCustomTool(call.name, call.args, cwd)
+        : CLIENT_TOOLS.has(call.name) ? await runClientTool(call.name, call.args)
+        : await callTool(call.name, call.args, cwd)
       patch(call.id, { status: r.ok ? 'done' : 'error', output: r.output, ...(r.image ? { image: r.image } : {}) })
       if (call.name === 'set_working_dir' && r.ok && r.cwd) {
         cwd = r.cwd
@@ -549,11 +566,15 @@ async function promptSetup(
   const lab = want.lab && supportsTools(info)
   const bridgeInfo = agent || lab ? await agentInfo().catch(() => null) : null
   if (lab) system = [system.trim(), labSystemPrompt(bridgeInfo?.arch)].filter(Boolean).join('\n\n')
+  // Boîte à outils : l'IA peut fabriquer et réutiliser ses propres outils (« command » → mode Agent, « web » → Recherche Internet).
+  if (agent || web) system = [system.trim(), toolboxSystemPrompt({ agent, web })].filter(Boolean).join('\n\n')
   if (voiceActive()) system = [system.trim(), VOICE_PROMPT].filter(Boolean).join('\n\n')
   // AppleScript n'existe que sur macOS : inutile de le proposer au modèle ailleurs
   const platform = agent ? bridgeInfo?.platform : undefined
   const agentTools = TOOLS.filter((t) => t.function.name !== 'applescript' || platform === 'darwin')
-  const tools = [...(agent ? agentTools : []), ...(lab ? LAB_TOOLS : []), ...(web ? WEB_TOOLS : [])]
+  // Méta-outils (fabriquer / lister / retirer) et outils déjà installés, disponibles dès qu'Agent ou Web est actif.
+  const metaTools = agent || web ? [...META_TOOLS, ...customToolDefs({ agent, web })] : []
+  const tools = [...(agent ? agentTools : []), ...(lab ? LAB_TOOLS : []), ...(web ? WEB_TOOLS : []), ...metaTools]
   const numCtx = contextFor(settings.num_ctx, tools.length > 0, info, s.lowMemory)
 
   // Demande d'image : Ollama ne génère pas de photo, le modèle dessine en SVG (affiché comme une image dans le fil)
@@ -564,8 +585,8 @@ async function promptSetup(
       agent ? "Pour dessiner, n'utilise aucun outil : écris le bloc svg dans ta réponse. Seulement si l'utilisateur demande d'enregistrer l'image, écris aussi ce SVG avec write_file." : '',
     ].filter(Boolean).join('\n\n')
 
-  // Date et dossier de travail : avec le dernier message, pas dans les consignes (voir turnContext)
-  const context = agent || web ? turnContext(cwd) : ''
+  // Date et dossier de travail : avec chaque message de l'utilisateur (son heure d'envoi), pas dans les consignes (voir turnContext)
+  const context = agent || web ? (quand: Date) => turnContext(cwd, quand) : null
   return { system, tools, numCtx, context }
 }
 
@@ -596,7 +617,8 @@ export async function prewarm(text: string) {
   const images = s.draft.attachments.some((a) => a.kind === 'image')
   const setup = await promptSetup(model, info, want, conv, { content: text, images })
   // Un nouveau message vide à la fin : Ollama garde un point de reprise juste avant lui, là où arrivera la question
-  const messages: ApiMessage[] = [...buildMessages(conv?.messages ?? [], setup.system, supportsVision(info), conv?.summary), { role: 'user', content: '' }]
+  // Avec les repères de chaque message (setup.context) : le préchauffage lit exactement le début de la vraie requête
+  const messages: ApiMessage[] = [...buildMessages(conv?.messages ?? [], setup.system, supportsVision(info), conv?.summary, 0, setup.context), { role: 'user', content: '' }]
   const settings = s.settingsFor(model)
   const key = JSON.stringify([model, messages, setup.tools.map((t) => t.function.name), setup.numCtx])
   const loaded = useStore.getState().runtime.running.some((r) => r.name === model)
@@ -783,7 +805,7 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
       status: 'pending' as const,
     }))
     if (tools.length && !calls.length) {
-      const parsed = parseTextToolCalls(content)
+      const parsed = parseTextToolCalls(content, (n) => TOOL_NAMES.has(n) || isDynamicTool(n))
       if (parsed.calls.length) {
         calls = parsed.calls.map((c) => ({ id: uid(), name: c.name, args: c.args, status: 'pending' as const }))
         content = parsed.cleaned

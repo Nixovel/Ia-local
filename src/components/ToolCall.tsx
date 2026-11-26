@@ -1,11 +1,12 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { useEffect, useState } from 'react'
 import {
-  AppWindow, Camera, Check, ChevronDown, CloudSun, Code, Cpu, Download, Eye, FilePen, FileText, FlaskConical, FolderInput, FolderOpen, Globe, LoaderCircle, Package, Search, ShieldCheck, Smartphone, Terminal, X,
+  AppWindow, Camera, Check, ChevronDown, CloudSun, Code, Cpu, Download, Eye, FilePen, FileText, FlaskConical, FolderInput, FolderOpen, Globe, LoaderCircle, Package, Search, ShieldCheck, Smartphone, Terminal, Trash2, Wrench, X,
   type LucideIcon,
 } from 'lucide-react'
 import { useStore, type ToolCall } from '../store'
 import { decideTool } from '../chat'
+import { previewCustom, toolboxTools } from '../lib/toolbox'
 import { LAB_LABELS, labAction, type LabId } from '../lib/lab'
 import { useLabScreen } from '../lib/labScreen'
 import { Button } from './ui'
@@ -46,6 +47,9 @@ const META: Record<string, { label: string; icon: LucideIcon; detail: (a: Record
         .filter(Boolean)
         .join(' · '),
   },
+  install_tool: { label: 'Fabriquer un outil', icon: Wrench, detail: (a) => [String(a.name ?? ''), String(a.kind ?? '') === 'web' ? 'web' : a.kind ? 'terminal' : ''].filter(Boolean).join(' · ') },
+  list_tools: { label: 'Boîte à outils', icon: Package, detail: () => 'outils installés' },
+  remove_tool: { label: 'Retirer un outil', icon: Trash2, detail: (a) => String(a.name ?? '') },
 }
 
 const EXE_LANG: Record<string, string> = { c: 'C', cpp: 'C++', csharp: 'C#', go: 'Go', rust: 'Rust', python: 'Python' }
@@ -66,7 +70,9 @@ const STATUS: Record<ToolCall['status'], string> = {
 
 export function ToolCallView({ call, msgId }: { call: ToolCall; msgId: string }) {
   const openPanel = useStore((s) => s.openPanel)
-  const meta = META[call.name] ?? { label: call.name, icon: Code, detail: () => '' }
+  // Outil fabriqué par l'IA (boîte à outils) : libellé = son nom, détail = sa description.
+  const custom = META[call.name] ? undefined : toolboxTools().find((t) => t.name === call.name)
+  const meta = META[call.name] ?? (custom ? { label: custom.name, icon: Wrench as LucideIcon, detail: () => custom.description } : { label: call.name, icon: Code, detail: () => '' })
   const path = String(call.args.path ?? '')
   const viewable = (call.name === 'write_file' || call.name === 'lab_write_file') && call.status === 'done'
   const waiting = call.status === 'pending' && call.needsApproval
@@ -84,7 +90,9 @@ export function ToolCallView({ call, msgId }: { call: ToolCall; msgId: string })
         ? String(call.args.script ?? '')
         : call.name === 'run_command' || call.name === 'lab_run'
           ? String(call.args.command ?? '')
-          : ''
+          : custom?.kind === 'command'
+            ? previewCustom(call.name, call.args) ?? ''
+            : ''
   const previewLines = preview.split('\n')
 
   return (

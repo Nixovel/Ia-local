@@ -18,6 +18,10 @@ const LAB =
 const VPN =
   /(?:^|[^\p{L}])(?:vpn|(?:change[rsz]?|modifie[rsz]?)\s+(?:de\s+|ma\s+|mon\s+|l['’]\s*)?(?:pays|localisation|position|adresse\s+ip|ip)|nouvelle\s+(?:adresse\s+)?ip|(?:mets?|passe[rsz]?|place[rsz]?)[- ]moi\s+(?:en|au|aux)\s+(?!forme|place|courant|relief|avant|attente|ordre|t[êe]te|plus)\p{L}{3,}|masque[rsz]?\s+(?:mon|ma)\s+(?:adresse|ip|position|localisation))(?=$|[^\p{L}])/iu
 
-export const wantsAction = (text: string) => ACTION.test(text) || VPN.test(text)
+// « crée / fabrique / ajoute un outil », « ajoute-le à ta boîte », « boîte à outils »…
+const TOOLMAKE =
+  /(?:^|[^\p{L}])(?:(?:cr[ée]+e?r?|fabriqu\w+|ajoute[rsz]?|bricole[rsz]?|enregistre[rsz]?)\s+(?:(?:un|des|toi|moi|le|les|ton|ta|nouvel\w*)\s+)*outils?|bo[iî]te\s+à\s+outils?)(?=$|[^\p{L}])/iu
+
+export const wantsAction = (text: string) => ACTION.test(text) || VPN.test(text) || TOOLMAKE.test(text)
 export const wantsWeb = (text: string) => WEB.test(text)
 export const wantsLab = (text: string) => LAB.test(text)

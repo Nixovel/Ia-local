@@ -10,6 +10,7 @@ import { defaultStt, defaultVoice, hasWebGPU, STT, VOICES, voiceInfo, type SttMo
 import { prepareVoice, previewVoice } from '../voice/conversation'
 import { useVoice } from '../voice/state'
 import { runDoctor } from '../lib/setup'
+import { removeToolByName, useToolbox } from '../lib/toolbox'
 import { AUTHOR, COPYRIGHT, REPO_URL } from '../lib/authorship'
 import { Button, IconButton, Logo, useArmed, useClickOutside } from './ui'
 import { LabSettings } from './LabSettings'
@@ -119,6 +120,8 @@ export function SettingsDialog() {
           </p>
         </section>
 
+        <MemoireMoteurSection />
+
         <section className="dialog-section">
           <label className="label" htmlFor="agent-cwd">
             Dossier de travail de l'agent
@@ -218,6 +221,8 @@ export function SettingsDialog() {
         </section>
 
         <LabSettings />
+
+        <ToolboxSection />
 
         <section className="dialog-section">
           <span className="label">Voix (conversation façon Jarvis)</span>
@@ -403,5 +408,141 @@ export function SettingsDialog() {
         </section>
       </div>
     </div>
+  )
+}
+
+/** Mémoire du moteur de Lumen (modèles géants « lumen/… ») : rapide (≈ 20 Go) ou économe (11 à 14 Go, comme Strata). */
+type ModeMemoire = 'rapide' | 'econome'
+const MODES_MEMOIRE: { id: ModeMemoire; titre: string; detail: string }[] = [
+  {
+    id: 'rapide',
+    titre: 'Rapide (≈ 20 Go)',
+    detail: "Garde beaucoup d'experts en mémoire : ≈ 15 à 16 mots/s (Qwen3.8-Flash-Next et CYBER-FROST). À choisir quand rien d'autre de lourd ne tourne.",
+  },
+  {
+    id: 'econome',
+    titre: 'Économe (≈ 12 à 14 Go)',
+    detail: "Garde moins d'experts en mémoire et en relit davantage sur le SSD : ≈ 12 mots/s sur Qwen3.8-Flash-Next, ≈ 11 sur CYBER-FROST, et de la place pour les autres applications.",
+  },
+]
+
+function MemoireMoteurSection() {
+  const [mode, setMode] = useState<ModeMemoire | null>(null)
+  const [etat, setEtat] = useState<'chargement' | 'pret' | 'indisponible' | 'enregistrement'>('chargement')
+
+  useEffect(() => {
+    let annule = false
+    fetch('/lumen/api/reglages')
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+      .then((d: { memoire?: string }) => {
+        if (annule) return
+        setMode(d.memoire === 'econome' ? 'econome' : 'rapide')
+        setEtat('pret')
+      })
+      .catch(() => !annule && setEtat('indisponible'))
+    return () => {
+      annule = true
+    }
+  }, [])
+
+  const choisir = async (m: ModeMemoire) => {
+    if (m === mode || etat !== 'pret') return
+    setEtat('enregistrement')
+    try {
+      const r = await fetch('/lumen/api/reglages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ memoire: m }),
+      })
+      if (!r.ok) throw new Error(String(r.status))
+      const d = (await r.json().catch(() => ({}))) as { redemarrage?: boolean }
+      setMode(m)
+      toast(
+        d.redemarrage
+          ? 'Mode enregistré : le moteur de Lumen redémarre avec ce réglage'
+          : 'Mode enregistré : il servira au prochain démarrage du moteur de Lumen',
+        'success',
+      )
+    } catch {
+      toast("Impossible d'enregistrer le mode du moteur de Lumen", 'danger')
+    } finally {
+      setEtat('pret')
+    }
+  }
+
+  return (
+    <section className="dialog-section">
+      <span className="label">Mémoire du moteur de Lumen</span>
+      <p className="caption muted">
+        Pour les modèles géants servis par le moteur de Lumen (« lumen/… » dans la liste des modèles). Le modèle entier ne tient pas en
+        mémoire : le moteur en garde une partie et lit le reste sur le SSD au moment où il en a besoin.
+      </p>
+      {etat === 'indisponible' ? (
+        <p className="caption muted">Réglage indisponible : le serveur de Lumen ne répond pas sur /lumen.</p>
+      ) : (
+        MODES_MEMOIRE.map((m) => (
+          <button
+            key={m.id}
+            type="button"
+            className="toggle-row"
+            onClick={() => void choisir(m.id)}
+            aria-pressed={mode === m.id}
+            disabled={etat === 'chargement'}
+          >
+            <span className="toggle-text">
+              <span className="label-sm">{m.titre}</span>
+              <span className="caption muted">{m.detail}</span>
+            </span>
+            <span className={`switch${mode === m.id ? ' is-on' : ''}`}>
+              <i />
+            </span>
+          </button>
+        ))
+      )}
+    </section>
+  )
+}
+
+/** Boîte à outils que l'IA se fabrique elle-même (install_tool) : liste et retrait. */
+function ToolboxSection() {
+  const tools = useToolbox()
+  return (
+    <section className="dialog-section">
+      <span className="label">Boîte à outils de l'IA</span>
+      <p className="caption muted">
+        En mode Agent ou Recherche Internet, l'IA peut se fabriquer ses propres outils réutilisables : une commande du terminal
+        (validée à chaque exécution, comme les autres actions) ou une recherche sur Internet. Ils restent d'une conversation à
+        l'autre et s'ajoutent tout seuls quand vous lui demandez.
+      </p>
+      {tools.length === 0 ? (
+        <p className="caption muted">
+          Aucun outil pour l'instant. Demandez-lui d'en fabriquer un, par exemple « crée un outil qui me donne le cours d'une
+          crypto » ou « fabrique un outil qui convertit une vidéo en MP3 ».
+        </p>
+      ) : (
+        tools.map((t) => (
+          <div className="field-row" key={t.name}>
+            <span className="toggle-text">
+              <span className="label-sm">
+                {t.name} <span className="caption muted">· {t.kind === 'command' ? 'terminal' : t.web === 'fetch' ? 'page web' : 'recherche web'}</span>
+              </span>
+              <span className="caption muted">{t.description}</span>
+              <span className="caption muted mono-sm ellipsis">{t.template}</span>
+            </span>
+            <Button
+              small
+              variant="ghost"
+              icon={Trash}
+              onClick={() => {
+                removeToolByName(t.name)
+                toast(`Outil « ${t.name} » retiré`, 'success')
+              }}
+            >
+              Retirer
+            </Button>
+          </div>
+        ))
+      )}
+    </section>
   )
 }

@@ -186,20 +186,22 @@ export function needsApproval(name: string, args: Record<string, unknown>, cwd: 
 
 // ---------- Prompt système ----------
 /** Date et heure arrondie à l'heure : le repère ne change qu'une fois par heure, même pendant les étapes d'une réponse. */
-function nowRounded(): string {
-  const d = new Date()
+function nowRounded(d: Date = new Date()): string {
   return `${d.toLocaleDateString('fr-FR', { dateStyle: 'full' })}, entre ${d.getHours()} h et ${(d.getHours() + 1) % 24} h`
 }
 
 /**
- * Repères qui changent (date, dossier de travail), envoyés au début du dernier message de l'utilisateur plutôt que
- * dans les consignes : consignes et outils restent ainsi identiques d'une heure et d'un dossier à l'autre, et Ollama
- * réutilise leur lecture. Dans les consignes, un changement d'heure ou un set_working_dir faisait tout relire
- * (≈ 35 s en mode Agent sur Qwen3.8 27B, Mac M5).
+ * Repères qui changent (date, dossier de travail), envoyés au début des messages de l'utilisateur plutôt que dans les
+ * consignes : consignes et outils restent ainsi identiques d'une heure et d'un dossier à l'autre, et Ollama réutilise
+ * leur lecture. Dans les consignes, un changement d'heure ou un set_working_dir faisait tout relire (≈ 35 s en mode
+ * Agent sur Qwen3.8 27B, Mac M5).
+ * `quand` : l'heure d'envoi du message. Chaque message garde ainsi SES repères d'un tour à l'autre : l'historique se
+ * réécrit à l'identique et se reprend sans relecture (indispensable aux moteurs à état récurrent comme Strata ou le
+ * moteur de Lumen, qui ne peuvent reprendre qu'un début de prompt strictement identique).
  */
-export function turnContext(cwd?: string): string {
+export function turnContext(cwd?: string, quand?: Date): string {
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
-  return `[Repères : nous sommes le ${nowRounded()} (fuseau ${tz})${cwd ? ` ; dossier de travail : ${cwd}` : ''}.]`
+  return `[Repères : nous sommes le ${nowRounded(quand)} (fuseau ${tz})${cwd ? ` ; dossier de travail : ${cwd}` : ''}.]`
 }
 
 export function agentSystemPrompt(info: AgentInfo): string {
@@ -210,7 +212,7 @@ export function agentSystemPrompt(info: AgentInfo): string {
       : `Les commandes de run_command passent par ${info.shell.split('/').pop() || 'le shell'}.`
   return [
     `Tu es Lumen, un agent qui travaille directement sur l'ordinateur de l'utilisateur (${os}) grâce à des outils.`,
-    `Dossier personnel : ${info.home}. Le dossier de travail et la date sont rappelés au début du dernier message (« Repères »). ${shell}`,
+    `Dossier personnel : ${info.home}. Le dossier de travail et la date sont rappelés au début de chaque message de l'utilisateur (« Repères » : ceux du dernier message sont les actuels). ${shell}`,
     "Règles :",
     "- Agis avec les outils au lieu de dire à l'utilisateur quoi faire (lister, lire, écrire, lancer des commandes, ouvrir des apps).",
     "- Si l'utilisateur te demande de travailler dans un dossier, appelle d'abord set_working_dir. Les chemins relatifs partent du dossier de travail.",
@@ -255,7 +257,7 @@ export function labSystemPrompt(arch?: string): string {
 // ---------- Appels d'outils écrits en texte (modèles sans support natif) ----------
 type TextCall = { name: string; args: Record<string, unknown> }
 
-function asCall(v: unknown): TextCall | null {
+function asCall(v: unknown, isKnown: (n: string) => boolean): TextCall | null {
   if (!v || typeof v !== 'object') return null
   const o = v as Record<string, unknown>
   const f = (o.function && typeof o.function === 'object' ? o.function : o) as Record<string, unknown>
@@ -268,18 +270,21 @@ function asCall(v: unknown): TextCall | null {
       args = {}
     }
   }
-  return name && TOOL_NAMES.has(name) && typeof args === 'object' ? { name, args: args as Record<string, unknown> } : null
+  return name && isKnown(name) && typeof args === 'object' ? { name, args: args as Record<string, unknown> } : null
 }
 
-/** Repère des appels d'outils écrits en JSON dans le texte (```json …```, <tool_call>…</tool_call>, JSON seul). */
-export function parseTextToolCalls(content: string): { calls: TextCall[]; cleaned: string } {
+/**
+ * Repère des appels d'outils écrits en JSON dans le texte (```json …```, <tool_call>…</tool_call>, JSON seul).
+ * `isKnown` dit quels noms sont des outils valides (outils de base, et outils installés dans la boîte).
+ */
+export function parseTextToolCalls(content: string, isKnown: (n: string) => boolean = (n) => TOOL_NAMES.has(n)): { calls: TextCall[]; cleaned: string } {
   const calls: TextCall[] = []
   let cleaned = content
   const patterns = [/<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/g, /```[a-z]*\s*\n?(\{[\s\S]*?\})\s*```/gi]
   for (const re of patterns) {
     cleaned = cleaned.replace(re, (whole, json: string) => {
       try {
-        const c = asCall(JSON.parse(json))
+        const c = asCall(JSON.parse(json), isKnown)
         if (c) {
           calls.push(c)
           return ''
@@ -294,7 +299,7 @@ export function parseTextToolCalls(content: string): { calls: TextCall[]; cleane
     const t = content.trim()
     if (t.startsWith('{') && t.endsWith('}')) {
       try {
-        const c = asCall(JSON.parse(t))
+        const c = asCall(JSON.parse(t), isKnown)
         if (c) return { calls: [c], cleaned: '' }
       } catch {
         /* ignore */
