@@ -1,0 +1,746 @@
+# MLX et SSD : ce que permet MLX 0.32, ce que donne le SSD, et l'architecture du moteur
+
+*Date : 26/11/2026.*
+
+*Machine : MacBook Pro M5 (10 cœurs CPU, dont 4 « Super » et 6 efficaces), 32 Go de RAM, SSD interne Apple AP1024Z de 1 To, macOS 27.2.1. Logiciels : MLX 0.32.4 et Python 3.15.2 (`/opt/homebrew/bin/python3`). Pour les essais, un venv avec numpy 2.5.5.*
+
+*Aucun modèle n'a été lancé. Le GGUF n'a jamais été chargé entier : environ 5 Go lus au total, en blocs.*
+
+---
+
+## 0. L'essentiel en 10 lignes
+
+| Mesure | Valeur |
+|---|---|
+| **SSD, lectures aléatoires d'experts** | 6,6 à 6,8 Go/s dès 4 fils, soit ≈ 4 900 experts de 1,38 Mo par seconde. Avec 1 fil : 3,8 Go/s. En séquentiel : 7,0 Go/s. |
+| **Lot de k experts lus en même temps** (une couche, 16 fils) | k=1 : 0,36 ms · k=2 : 0,57 ms · k=5 : 1,23 ms · k=10 : 2,3 ms · k=20 : 4,4 ms. |
+| **F_NOCACHE** | Même débit, mais rien ne reste dans le cache de macOS, **à condition que l'offset dans le fichier soit aligné sur 16 Ko**. Sinon 25 % des pages y restent. Sans F_NOCACHE : 100 %. |
+| **Bande passante GPU** (MLX) | ≈ 120 Go/s mesurés pour une somme ou une copie. Le M5 annonce 153 Go/s. |
+| **Calcul GPU** | 14,2 TFLOPS en fp16 et 8,5 TFLOPS en `quantized_matmul` 2 bits, d'où le plancher estimé du prompt (§4). |
+| **Synchronisation GPU → CPU** | ≈ 0,2 ms par `mx.eval`. Si le CPU doit connaître les experts choisis à chaque couche, cela coûte ≈ 9 ms par jeton. |
+| **Noyau MoE Q2_0 maison** (`mx.fast.metal_kernel`, lit les octets GGUF tels quels) | 7,8 ms pour les 480 experts d'un jeton (85 Go/s). `mx.gather_qmm` fait 10,4 ms sur les mêmes poids reconditionnés. |
+| **Chargement sans copie** | `np.array(tableau_mlx, copy=False)` donne une vue CPU modifiable sur la mémoire MLX. `os.preadv` y écrit directement depuis le SSD et le GPU voit les octets (vérifié). `mx.array(...)` copie à ≈ 52 Go/s, soit 20 ms par Gio. `mx.asarray(np, copy=False)` ne copie pas. |
+
+**Plafond estimé en génération** (sans MTP) :
+
+| Taux de réussite du cache | 50 % | 70 % | 80 % | 90 % | 95 % |
+|---|---|---|---|---|---|
+| Moteur séquentiel simple | ≈ 9 jetons/s | 12 | 13 | 16 | 18 |
+| Recouvrement parfait des lectures | ≈ 20 jetons/s | 21 | 21 | 21 | 21 |
+
+Le taux de 95 % est réaliste avec ~16 Go d'experts en RAM : strata-mlx mesure 21 défauts par jeton à 16,6 Go sur ce modèle.
+
+**Recommandation.**
+- Les experts restent dans le GGUF, sans conversion obligatoire.
+- Un seul grand tableau MLX `uint8` sert de cache (≈ 16 Go, ≈ 11 000 emplacements) avec un LRU global.
+- On lit par `os.preadv` + F_NOCACHE, sur des plages alignées 16 Ko, directement dans ce tableau, avec 8 à 16 fils.
+- Nous écrivons nous-mêmes le noyau MoE Q2_0 et les GEMV des types denses (K-quants, IQ4). Le Gated DeltaNet est déjà fourni par MLX (`mx.fast.gated_delta_update`).
+
+---
+
+## 1. Le fichier et le format Q2_0 (faits vérifiés)
+
+### Disposition dans le GGUF
+
+- **Début de la zone de données du fichier 1 : 11 024 672 octets.** Ce chiffre se déduit de la carte (`off=`) comparée aux offsets absolus de `native_experts.txt` du pack Strata local.
+- **Experts.** Pour chaque couche, trois tenseurs `ffn_{gate,up,down}_exps` de forme `[.., .., 512]`. L'expert est la dimension la plus lente, donc **chaque matrice d'un expert est contiguë : 460 800 octets**.
+  - Un expert = gate + up + down = **1 382 400 octets**.
+  - Ses trois morceaux sont dans trois tenseurs différents, séparés d'environ 236 Mo.
+  - 48 × 512 × 1 382 400 = **33,97 Go**.
+  - Tous les experts sont dans le fichier 1. Le fichier 2 ne contient que `per_layer_token_embd`, la table PLE de 28,8 Go.
+  - Les offsets d'experts ne sont **pas alignés** sur la page de 16 Ko (seulement sur 32 octets) ; c'est important pour F_NOCACHE (§3.1).
+- **Partie dense** du fichier 1 : 4,04 Go.
+  - Lue à chaque jeton : **3,76 Go**, c'est-à-dire tout sauf `token_embd`, dont on ne lit qu'une ligne.
+  - Les principaux postes : `hc_*` (hyper-connexions BF16) 1,27 Go · `ssm_*` 0,63 Go · `attn_qkv` 0,45 Go · `attn_gate` 0,25 Go · `attn_output` 0,20 Go · tête `output.weight` 0,44 Go · routeurs 0,13 Go.
+- **Paramètres matriciels actifs par jeton** : 3,68 G denses + 2,36 G d'experts. La tête de 0,64 G n'est utile qu'au dernier jeton du prompt.
+
+### Format Q2_0
+
+Source : l'en-tête `strata-quant-common.h` et les noyaux de Strata installés localement. Le format est vérifié numériquement plus bas.
+
+- Blocs de **64 valeurs = 18 octets** : un `half d`, puis 16 octets de codes 2 bits, soit **2,25 bits/poids**.
+- La valeur `v` du bloc est dans l'octet `2 + v/4`, aux bits `2·(v%4)`.
+- **Poids = (code − 1) · d**, donc les valeurs possibles sont {−d, 0, d, 2d}.
+- Une ligne gate/up (2 560 entrées) fait 40 blocs = 720 octets, pour 640 lignes.
+- Une ligne down (640 entrées) fait 10 blocs = 180 octets, pour 2 560 lignes.
+
+### Pack de Strata local
+
+`~/.local/share/strata/Strata-data/packs/q2_0/` contient :
+- `dense.bin` (1,49 Go), une partie des poids denses ;
+- `native_experts.txt`, qui donne, pour chaque couche, l'offset absolu de gate, up et down dans le GGUF.
+
+**Strata lit donc les experts directement dans le GGUF, sans les recopier.**
+
+---
+
+## 2. Ce que MLX 0.32.4 permet
+
+### 2.1 `mx.fast.metal_kernel` : API exacte
+
+```python
+kernel = mx.fast.metal_kernel(
+    name: str,                      # nom (le nom compilé inclut aussi les types/templates)
+    input_names: list[str],         # noms des paramètres d'entrée dans la signature générée
+    output_names: list[str],        # noms des sorties
+    source: str,                    # CORPS de la fonction Metal (la signature est générée)
+    header: str = "",               # code placé avant le noyau : fonctions utilitaires, #include
+    ensure_row_contiguous: bool = True,   # copie les entrées non contiguës ; False -> utiliser *_strides
+    atomic_outputs: bool = False,   # sorties en `device atomic<T>*`
+    compile_options: dict | None = None,  # {"math_mode": "safe" (défaut) | "relaxed" | "fast"}
+)
+outs = kernel(                      # arguments nommés uniquement ; renvoie une liste de mx.array
+    inputs=[a, b, ...],             # mx.array (un tableau 0-d devient `const constant T&`)
+    output_shapes=[(...), ...],
+    output_dtypes=[mx.float32, ...],
+    grid=(gx, gy, gz),              # NOMBRE TOTAL DE FILS (dispatchThreads), pas de threadgroups
+    threadgroup=(tx, ty, tz),       # taille d'un threadgroup (≤ 1024 fils au total)
+    template=[("T", mx.float16), ("K", 2560), ("FLAG", True)],  # dtypes, int, bool -> constantes de compilation
+    init_value=None,                # ex. 0 : initialise les sorties (sinon non initialisées)
+    verbose=False,                  # True : affiche le source Metal généré
+    stream=None,
+)
+```
+
+**Ce qui est généré automatiquement.**
+- Chaque entrée devient `const device T* nom`. Une petite entrée (moins de 8 éléments) devient `const constant T* nom`, et un tableau 0-d `const constant T& nom`. Vérifié avec `verbose=True`.
+- Chaque sortie devient `device T*`, ou `device atomic<T>*` avec `atomic_outputs=True`.
+- `nom_shape`, `nom_strides` et `nom_ndim` sont ajoutés **seulement si le source les mentionne**.
+- Les attributs Metal (`thread_position_in_grid`, `thread_position_in_threadgroup`, `threads_per_threadgroup`, `thread_index_in_simdgroup`, `simdgroup_index_in_threadgroup`, `threadgroup_position_in_grid`…) sont ajoutés dès qu'ils apparaissent dans le source.
+- On peut déclarer de la mémoire `threadgroup` dans le corps, par exemple `threadgroup atomic_uint h[256];`. Vérifié.
+
+**Limites.**
+- **Les sorties sont toujours de nouveaux tampons contigus.** Un noyau ne peut pas écrire « en place » dans un tableau existant, comme notre cache d'experts. On le remplit donc côté CPU (§2.3).
+- Créer le noyau compile une bibliothèque Metal : il faut le créer **une seule fois**, au chargement du module.
+- Chaque nouvelle combinaison `template`/dtypes recompile le noyau (puis il est mis en cache).
+- Une dimension de `threadgroup` ne doit pas dépasser la dimension de `grid` correspondante.
+- Pas de gradient sans `mx.custom_function`, ce qui ne nous concerne pas.
+- `mx.fast.cuda_kernel` existe aussi, mais il est hors sujet sur Mac.
+
+**Atomiques.** Avec `atomic_outputs=True, init_value=0`, on utilise `atomic_fetch_add_explicit(&out[i], v, memory_order_relaxed)`. Il vaut mieux réduire d'abord en `threadgroup` ou avec `simd_sum`.
+
+#### Essai 1 : addition et décodage d'octets (tourne ici)
+
+```python
+import mlx.core as mx
+add_kernel = mx.fast.metal_kernel(
+    name="addition", input_names=["a", "b"], output_names=["c"],
+    source="""
+        uint i = thread_position_in_grid.x;
+        c[i] = a[i] + b[i];
+    """)
+def add(a, b):
+    return add_kernel(inputs=[a, b], grid=(a.size, 1, 1), threadgroup=(256, 1, 1),
+                      output_shapes=[a.shape], output_dtypes=[a.dtype])[0]
+
+dec_kernel = mx.fast.metal_kernel(       # uint8 -> 4 valeurs 2 bits, poids = (code-1)*d
+    name="decode_2bits", input_names=["q", "d"], output_names=["w"],
+    source="""
+        uint i = thread_position_in_grid.x;
+        uchar byte = q[i >> 2];
+        uint code = (byte >> (2 * (i & 3))) & 3;
+        w[i] = (float(code) - 1.0f) * float(d[i >> 6]);
+    """)
+```
+
+| Essai (16 M float32) | Temps | Débit effectif |
+|---|---|---|
+| Addition, noyau maison | 1,77 ms | 114 Go/s (2 lectures + 1 écriture) |
+| `a + b` de MLX | 1,76 ms | 114 Go/s |
+| Décodage 2 bits | identique à la référence MLX | — |
+
+#### Essai 8 : histogramme atomique (tourne ici, résultat exact)
+
+```python
+hist_kernel = mx.fast.metal_kernel(
+    name="histogramme_octets", input_names=["data"], output_names=["hist"], atomic_outputs=True,
+    source="""
+        threadgroup atomic_uint local_h[256];
+        uint tid = thread_position_in_threadgroup.x;
+        for (uint i = tid; i < 256; i += threads_per_threadgroup.x)
+            atomic_store_explicit(&local_h[i], 0u, memory_order_relaxed);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        uint i = thread_position_in_grid.x;
+        if (i < data_shape[0]) atomic_fetch_add_explicit(&local_h[data[i]], 1u, memory_order_relaxed);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint j = tid; j < 256; j += threads_per_threadgroup.x) {
+            uint c = atomic_load_explicit(&local_h[j], memory_order_relaxed);
+            if (c) atomic_fetch_add_explicit(&hist[j], c, memory_order_relaxed);
+        }
+    """)
+h = hist_kernel(inputs=[data], grid=(n, 1, 1), threadgroup=(1024, 1, 1),
+                output_shapes=[(256,)], output_dtypes=[mx.uint32], init_value=0)[0]
+```
+
+Résultat : 64 Mo d'octets en 1,58 ms, identique à `np.bincount`.
+
+#### Essai 3 : le vrai, un MoE Q2_0 qui lit les octets GGUF bruts
+
+Le cache d'experts est un tableau `slab` de forme `[S, 1 382 400]` en `uint8`. Chaque emplacement contient gate | up | down d'un expert, copiés octet pour octet depuis le GGUF.
+
+Le noyau reçoit :
+- les indices d'emplacement des k experts actifs ;
+- le vecteur d'entrée.
+
+Organisation :
+- un simdgroup (32 fils) par ligne de sortie ;
+- chaque fil traite des quarts de bloc : 16 valeurs, soit 4 octets de codes ;
+- la réduction se fait par `simd_sum`.
+
+```python
+# q2moe.py — testé, MLX 0.32.4
+import mlx.core as mx
+H, F, MAT = 2560, 640, 460_800        # dimension cachée, dimension d'un expert, octets d'une matrice
+
+_SRC = """
+    const uint lane = thread_index_in_simdgroup;
+    const uint row  = thread_position_in_grid.y;
+    const uint e    = thread_position_in_grid.z;          // 0 .. NMAT*NK-1
+    if (row >= ROWS) return;
+    const uint mat  = e / NK;                              // 0 = gate, 1 = up (ou 0 = down)
+    const uint ke   = e % NK;                              // rang de l'expert parmi les k actifs
+    const size_t slot = size_t(idx[ke]);
+    device const uchar* W = slab + slot * SLOT_BYTES + MAT_OFF0 + mat * MAT_BYTES + size_t(row) * RB;
+    device const T* xx = x + (X_PER_EXPERT ? ke * K : 0);
+    float acc = 0.0f;
+    for (uint u = lane; u < K / 16; u += 32) {            // u = quart de bloc (16 valeurs = 4 octets)
+        device const uchar* b = W + (u >> 2) * 18;
+        const float d = float(*(device const half*)b);
+        device const ushort* p = (device const ushort*)(b + 2 + 4 * (u & 3));   // aligné sur 2 octets seulement
+        const uint codes = uint(p[0]) | (uint(p[1]) << 16);
+        device const T* xv = xx + u * 16;
+        float s1 = 0.0f, s0 = 0.0f;
+        for (uint j = 0; j < 16; ++j) {
+            const float v = float(xv[j]);
+            s1 += float((codes >> (2 * j)) & 3u) * v;
+            s0 += v;
+        }
+        acc += d * (s1 - s0);                              // somme (code-1)*d*x
+    }
+    acc = simd_sum(acc);
+    if (lane == 0) y[e * ROWS + row] = acc;
+"""
+q2_gemv = mx.fast.metal_kernel(name="q2_0_moe_gemv", input_names=["x", "slab", "idx"],
+                               output_names=["y"], source=_SRC)
+
+def _call(x, slab, idx, K, ROWS, nmat, mat_off0, x_per_expert):
+    k = idx.size
+    return q2_gemv(inputs=[x, slab, idx],
+        template=[("T", x.dtype), ("K", K), ("ROWS", ROWS), ("RB", K // 64 * 18), ("NK", k),
+                  ("SLOT_BYTES", slab.shape[-1]), ("MAT_OFF0", mat_off0), ("MAT_BYTES", MAT),
+                  ("X_PER_EXPERT", x_per_expert)],
+        grid=(32, ROWS, nmat * k), threadgroup=(32, 8, 1),
+        output_shapes=[(nmat * k, ROWS)], output_dtypes=[mx.float32])[0]
+
+def moe_q2(x, slab, idx, wts):
+    """x [H] float16 ; slab [S, 3*MAT] uint8 ; idx [k] int32 (emplacements) ; wts [k] float32"""
+    k = idx.size
+    gu = _call(x, slab, idx, K=H, ROWS=F, nmat=2, mat_off0=0, x_per_expert=False)    # gate et up : [2k, F]
+    g, u = gu[:k], gu[k:]
+    h = (mx.sigmoid(g) * g * u).astype(x.dtype)                                       # SwiGLU
+    dn = _call(h.reshape(-1), slab, idx, K=F, ROWS=H, nmat=1, mat_off0=2 * MAT, x_per_expert=True)
+    return (wts[:, None] * dn).sum(0).astype(x.dtype)
+```
+
+**Résultats** (script `k3_moe_bench.py`).
+
+Exactitude, sur 10 vrais experts de la couche 0 lus dans le GGUF :
+- erreur relative max **3,1·10⁻⁴** contre une référence numpy en float32 ;
+- l'écart vient de l'arrondi fp16 de l'activation intermédiaire.
+
+Vitesse : un « jeton » = 48 couches × 10 experts distincts, soit 480 experts et 663 Mo de poids. C'est la vraie charge d'un jeton.
+
+| Variante | ms / jeton | Débit de poids |
+|---|---|---|
+| Noyau Q2_0 maison, 1 graphe pour les 48 couches | **7,81** | 85 Go/s |
+| idem, chaque couche passée à `mx.compile` | **7,41** | 90 Go/s |
+| `mx.gather_qmm` 2 bits (poids reconditionnés, §2.2), 1 graphe | 10,40 | 64 Go/s |
+| Noyau maison + `mx.eval` à chaque couche (cas SSD) | 16,96 | — |
+| `gather_qmm` + `mx.eval` à chaque couche | 19,03 | — |
+
+Le plancher de bande passante serait 663 Mo ÷ 120 Go/s = 5,5 ms. Le prototype en est à 1,4×.
+
+Pistes pour s'en rapprocher :
+- plusieurs lignes par simdgroup ;
+- `x` en mémoire `threadgroup` ;
+- SwiGLU et somme pondérée fusionnés dans le noyau down ;
+- traiter 2 à 8 jetons à la fois, pour le MTP.
+
+### 2.2 `gather_mm`, `gather_qmm`, `quantize` : peut-on décoder le Q2_0 avec MLX ?
+
+**API (0.32.4) :**
+
+```python
+mx.gather_qmm(x, w, scales, biases=None, lhs_indices=None, rhs_indices=None, transpose=True,
+              group_size=None, bits=None, mode="affine", global_scale=None, *, sorted_indices=False)
+mx.gather_mm(a, b, lhs_indices=None, rhs_indices=None, *, sorted_indices=False)
+mx.quantize(w, group_size=None, bits=None, mode="affine", *, global_scale=None)  # -> (wq, scales[, biases])
+mx.quantized_matmul(x, w, scales, biases, transpose=True, group_size, bits, mode)
+```
+
+Modes de quantification (\* = défaut) :
+
+| Mode | Taille de groupe | Bits | Échelle | Biais |
+|---|---|---|---|---|
+| affine | 32, 64\*, 128 | 1, 2, 3, 4\*, 5, 6, 8 | même type que l'entrée | oui |
+| mxfp4 | 32 | 4 | e8m0 | non |
+| mxfp8 | 32 | 8 | e8m0 | non |
+| nvfp4 | 16 | 4 | e4m3 | non |
+
+**Q2_0 est exactement du « affine 2 bits, groupe 64 » de MLX.**
+- MLX déquantifie `w = scale·q + bias`. Q2_0 fait `w = d·code − d`, donc `scale = d` et `bias = −d`.
+- MLX range l'élément i d'un `uint32` aux bits 2i, en commençant par les bits faibles. C'est le même ordre que les octets de codes de Q2_0 lus en little-endian.
+- Il suffit de **désentrelacer** les blocs : séparer les 2 octets `d` des 16 octets de codes.
+- Vérifié : `gather_qmm` donne la même sortie que la référence, avec une erreur de 5,7·10⁻⁴.
+
+```python
+def q2_to_affine(raw, rows, K):   # raw : octets Q2_0 d'une matrice [rows, K]
+    b = np.frombuffer(raw, np.uint8).reshape(rows, K // 64, 18)
+    d = b[..., :2].copy().view(np.float16).reshape(rows, K // 64)
+    w = np.ascontiguousarray(b[..., 2:]).view(np.uint32).reshape(rows, K // 16)
+    return w, d, -d               # (w, scales, biases)
+# appel MoE façon mlx-lm : x [1,1,1,H], w empilé [S, rows, K/16], rhs_indices = emplacements [1, k]
+g = mx.gather_qmm(x.reshape(1, 1, 1, H), Wg, Sg, Bg, rhs_indices=slots.reshape(1, -1),
+                  transpose=True, group_size=64, bits=2, mode="affine")
+```
+
+**Verdict.**
+- **Utilisable, mais pas idéal pour le décodage.**
+  - Il faut une copie de désentrelacement par expert.
+  - Les biais ajoutent 11 % de mémoire (51 200 octets par matrice).
+  - `w` doit être un tableau `uint32` contigu, donc on ne peut pas pointer directement sur les octets GGUF.
+  - C'est 33 % plus lent que notre noyau à 1 jeton (10,4 ms contre 7,8 ms).
+  - strata-mlx trouve la même chose (`gather_qmm` plus lent, surtout à 4 et 8 jetons).
+- **Intéressant pour le prompt**, où l'on lit des couches entières :
+  - `quantized_matmul` 2 bits atteint **8,5 TFLOPS** (2 048 × 2 560 @ 2 560 × 640) ;
+  - `gather_qmm(..., sorted_indices=True)` gère les jetons triés par expert, et mlx-lm trie dès que B·T·k ≥ 64.
+  - Le désentrelacement d'une couche (0,71 Go) doit alors se faire **sur le GPU** avec un petit `metal_kernel`, pas en numpy.
+- **Conclusion.**
+  - Pour le décodage : notre propre noyau sur Q2_0 brut.
+  - Pour le prompt : soit `gather_qmm` après désentrelacement GPU (version 1, rapide à écrire), soit un noyau tuilé maison (version 2 ; strata-mlx utilise `matmul2d` de Metal 4 à l'intérieur de `metal_kernel`).
+- **Types denses.**
+  - Q8_0 se convertit *exactement* en affine 8 bits groupe 32 : `u = q + 128`, `scale = d`, `bias = −128·d`. Q4_0 se convertit de même en affine 4 bits.
+  - Les K-quants (Q3_K, Q4_K, Q5_K, Q6_K) et IQ4_XS/IQ4_NL **n'ont pas d'équivalent exact**. Il faut soit des GEMV maison (les noyaux Metal de llama.cpp, MIT, se transposent dans `metal_kernel`), soit une requantification (qui change un peu le modèle).
+
+### 2.3 Charger des octets bruts sans copie
+
+Essai 4 (`k4_zerocopy.py`), sur 1 Gio de données déjà en RAM :
+
+| Méthode | Temps | Copie ? |
+|---|---|---|
+| `mx.array(memoryview(bytearray))` | 20,5 ms (52 Go/s) | oui |
+| `mx.array(np.frombuffer(mmap))` | 20,3 ms (53 Go/s) | oui |
+| `mx.asarray(np_array, copy=False)` | **0,03 ms** | **non** : mémoire partagée vérifiée, même sur un pointeur non aligné |
+| `np.array(tableau_mlx, copy=False)` | vue numpy **modifiable** | non : même pointeur à chaque appel |
+
+**Écrire depuis le SSD directement dans un tableau MLX : ça marche.**
+
+```python
+slab = mx.zeros((S, SLOT), mx.uint8) + 0      # vrai tampon (créé par le GPU), une fois pour toutes
+mx.eval(slab)
+view = np.array(slab, copy=False)             # vue CPU modifiable, pas de copie
+os.preadv(fd, [memoryview(view[slot, :MAT])], offset)   # le SSD écrit dans la mémoire du GPU
+# le prochain graphe MLX qui lit `slab` voit les nouveaux octets
+```
+
+Vérifié :
+- la somme calculée par le GPU correspond aux octets lus ;
+- c'est vrai aussi après **réécriture** du même emplacement ;
+- c'est vrai pour un tableau créé par `mx.array(numpy)` ;
+- c'est vrai pour un tableau capturé comme constante dans une fonction `mx.compile`.
+
+strata-mlx écrit que « le GPU continue de voir les anciens octets » quand on réécrit un tableau existant. **Ce n'est pas reproduit ici avec MLX 0.32.4.**
+
+La seule vraie règle : **ne jamais réécrire un emplacement qu'un graphe encore en vol est en train de lire**. Il faut donc épingler les emplacements utilisés par la passe en cours, et faire attention avec `mx.async_eval`.
+
+**Mapper le GGUF et le donner au GPU : à éviter.**
+- On mappe 256 Mo du fichier et on les passe à `mx.asarray(copy=False)`. L'emballage est instantané (0,03 ms).
+- Mais au **premier usage par le GPU**, macOS rend résidente **toute** la zone mappée, même si l'on ne lit que 16 Mo : 16 384 pages sur 16 384, en 68,6 ms, soit ≈ 3,7 Go/s.
+- Le GPU ne fait donc pas de pagination à la demande. Mapper une couche entière ou le fichier entier reviendrait à tout lire.
+- En plus, `max_buffer_length` = 20,1 Go, et le fichier fait 38 Go.
+
+### 2.4 Autres briques MLX utiles (vérifiées)
+
+**`mx.fast.gated_delta_update(q, k, v, gamma, beta, initial_state=None, mask=None)`.**
+- C'est un noyau **intégré** de Gated DeltaNet (« chunked »). On n'a pas à l'écrire.
+- Formes vérifiées : q, k `[B,T,Hk,Dk]` ; v `[B,T,Hv,Dv]` ; gamma, beta `[B,T,Hv]` ; état `[B,Hv,Dv,Dk]` en float32. Il renvoie `(y [B,T,Hv,Dv], état)`.
+- Le docstring annonce une forme d'état erronée.
+- Avec Hk=16 et Hv=48, les têtes q/k sont répétées 3 fois, comme `mx.repeat`.
+- Sémantique vérifiée contre une implémentation pas à pas : `S ← g·S ; S ← S + β·(v − S·k)·kᵀ ; y = S·q`. q/k ne sont ni normalisés ni mis à l'échelle : c'est à nous de le faire.
+- Coûts mesurés :
+  - 36 couches GDN chaînées à T=1 dans un graphe : **2,15 ms par jeton** (60 µs par couche) ;
+  - T=2 300 : **5,1 ms par couche**, soit ≈ 0,18 s pour tout le prompt.
+
+**Autres fonctions intégrées** : `mx.fast.rms_norm`, `mx.fast.rope`, `mx.fast.scaled_dot_product_attention`, `mx.fast.layer_norm`.
+
+**Graphes.**
+- `mx.compile` (gain de 5 % sur une couche MoE).
+- `mx.async_eval` pour lancer le calcul sans attendre.
+- `mx.new_thread_local_stream`.
+
+**Mémoire.**
+- `mx.set_wired_limit(octets)` : garder résident, utile pour le cache d'experts. Il doit rester sous `max_recommended_working_set_size` = 26,8 Go.
+- `mx.set_cache_limit` : borner le pool de tampons recyclés. strata-mlx a vu le pool monter à 37 Go sans limite.
+- `mx.set_memory_limit`, `mx.get_active_memory`, `mx.get_peak_memory`, `mx.clear_cache`, `mx.device_info()`.
+
+**Coût fixe d'un `mx.eval` sur cette machine : ≈ 195 µs.** Avec routeur + `argpartition` + `.tolist()`, on mesure 231 µs. C'est le prix de chaque « synchronisation CPU » ; le moteur doit en faire le moins possible.
+
+### 2.5 mlx-lm et Qwen3-Next : idées à reprendre
+
+Lu sur `main`, commit `6fe0ce4` du 24/11/2026, licence MIT.
+
+**Attention : les chemins ont changé.**
+- `models/qwen3_next.py` → `mlx_lm/models/qwen3_next/{model,layers,config,checkpoint}.py`
+- `models/gated_delta.py` → `mlx_lm/kernels/gated_delta.py`, avec la logique d'appel dans `mlx_lm/layers/recurrent.py`
+- `switch_layers.py` → `mlx_lm/layers/moe.py`
+- `models/cache.py` et `generate.py` n'ont pas bougé.
+
+**Alternance des couches.** Une couche est « linéaire » (GatedDeltaNet) si `(i+1) % full_attention_interval != 0`. Avec un intervalle de 4 : 36 couches GDN et 12 couches d'attention complète (3, 7, …, 47).
+
+**Bloc GDN.**
+- Projections `in_proj_qkvz` et `in_proj_ba`, au format HF entrelacé par tête K.
+- Conv1d en profondeur, K=4, sans biais. L'état conv contient les 3 dernières entrées *avant* la conv, de forme `(B, 3, conv_dim)`. Puis `silu`.
+- Normalisation L2 de q et k via `rms_norm` : q est divisé par Dk et k par √Dk.
+- Portes : `beta = sigmoid(b)` et `g = exp(−exp(A_log)·softplus(a + dt_bias))`, calculées en float32 sous `mx.compile(shapeless=True)`.
+- État récurrent `(B,Hv,Dv,Dk)` en float32.
+- Sortie : RMSNorm « gated », silu(z)·x en float32, puis `out_proj`.
+
+**Noyau GDN de mlx-lm.**
+- Une boucle séquentielle sur T, avec `T` passé en **entrée scalaire**, pas en template, pour ne pas recompiler à chaque longueur.
+- La même version sert au prompt et au décodage.
+- Version générique : `grid=(32, Dv, B·Hv)`, `threadgroup=(32,4,1)`, un simdgroup par ligne `dv`, l'état gardé **en registres** et écrit une seule fois à la fin.
+- Version `packed` (Dk=128) : 4 fils par ligne, réduction par `simd_shuffle_xor`.
+- Pas de `init_value` ni de mémoire threadgroup.
+- Pour nous : `mx.fast.gated_delta_update` le remplace.
+
+**Bloc MoE.**
+- `softmax(router)` précis, puis `argpartition` sur les k meilleurs (sans tri), puis renormalisation si `norm_topk_prob`.
+- `y = Σ score·expert(x)`, plus `sigmoid(shared_expert_gate(x)) · shared_expert(x)`.
+- Le routeur et `shared_expert_gate` sont gardés en **8 bits** même quand le reste est quantifié plus bas. C'est une bonne règle pour nous.
+
+**SwitchGLU.**
+- Poids empilés `(E, out, in)`, et `gather_qmm(x[...,None,None,:], w, scales, biases, rhs_indices=inds, transpose=True, ...)`.
+- Tri par expert (`argsort` + permutation inverse) seulement si `indices.size ≥ 64`, donc jamais en décodage.
+
+**Cache.**
+- `KVCache` grandit par pas de 256 et écrit par tranche.
+- Les couches linéaires utilisent `ArraysCache(size=2)` : `[0]` = état conv, `[1]` = état récurrent en float32. Il est **non rognable**, donc pas de retour arrière : à prévoir pour la vérification du MTP, en gardant une copie des états.
+- `save_prompt_cache` et `load_prompt_cache` passent par safetensors.
+
+**`generate.py`.**
+- Stream dédié.
+- Prompt par blocs de 2 048 jetons, avec `mx.eval(états)` et `mx.clear_cache()` entre les blocs.
+- **Pipelining** : on construit le jeton t+1 et on lance `mx.async_eval` *avant* `y.item()` du jeton t.
+- `set_wired_limit(max_recommended_working_set_size)` pendant la génération.
+
+**Déchargement d'experts dans mlx-lm.**
+- Issue #1438 : streaming d'experts depuis le SSD, LRU par couche. Avec 30 % d'experts résidents, le taux de réussite tourne autour de 0,5. Le prefetch entre couches est jugé nul ; regrouper les lectures donne +15 à 20 %.
+- PR #1588, non fusionnée : LRU + lectures par plage d'octets, 0,3 à 0,6 ms par expert. Leçons : construire les `mx.array` sur le fil du modèle ; une tranche garde tout le tampon parent en vie.
+
+**Limite.** mlx-lm ne gère **pas** l'architecture `qwen4exp` de notre fichier : hyper-connexions (4 flux, rang 320), PLE n-gram, indexeur d'attention clairsemée top-2048, couches compressées. Il faudra l'écrire nous-mêmes.
+
+### 2.6 strata-mlx (yibie) : idées
+
+Le dépôt est public, sous licence MIT. Le « wiki » se trouve dans `docs/wiki/` (l'onglet Wiki de GitHub est vide). **Il vise exactement notre modèle**, Qwen3.8-Flash-Next Q2_0, en Python + MLX : c'est la meilleure référence pour la sémantique des blocs propres à qwen4exp.
+
+**Organisation.**
+- GGUF lu tel quel : `gguf.py`, `load.py`.
+- Noyaux `metal_kernel` qui calculent sur les blocs GGUF, pour 9 types : `blocks.py`.
+- Poids denses gardés en blocs : `dense.py`.
+- Hyper-connexions fusionnées : `fused.py`.
+- **Cache d'experts et SSD** : `paged.py`.
+- Prompt couche par couche : `bylayer.py`.
+- MTP et brouillons : `mtp.py`, `drafting.py`.
+
+**Budget mémoire.**
+- Experts = RAM − max(25 % de la RAM, 8,5 Go) − 5 Go de travail − poids denses − tête de brouillon (1,6 Go).
+- Sur 32 Go, cela fait ≈ 44 % des experts (15 à 16 Go).
+- `mx.set_cache_limit(512 Mo)` quand on pagine.
+
+**Cache.**
+- Un **LRU global** sur la clé (couche, expert), avec un budget en octets.
+- Pré-rempli au démarrage par un profil de fréquences. Le gain est faible : 29,5 → 31,5 jetons/s.
+- Chaque expert est gardé en 3 tableaux MLX séparés, passés au noyau comme 10 entrées distinctes. Selon eux, remplacer un expert dans un gros tableau empilé recopiait tout le tableau (2 ms) ; avec la vue modifiable du §2.3, ce n'est plus nécessaire.
+
+**Défauts par jeton mesurés sur ce modèle** (un jeton touche 480 experts) :
+
+| RAM donnée aux experts | Défauts / jeton | Taux de réussite |
+|---|---|---|
+| 2,1 Go | 226 | 53 % |
+| 4,1 Go | 147 | 69 % |
+| 8,3 Go | 66 | 86 % |
+| 16,6 Go | 21 | 95,6 % |
+
+Un ensemble fixe d'experts, sans remplacement, fait 2× plus de défauts qu'un LRU.
+
+**SSD.**
+- `os.pread` + `F_NOCACHE`, avec un pool de 8 fils.
+- Pour une couche entière : `os.preadv` par morceaux de 1 Mio directement dans un tableau MLX neuf.
+- M4 Max : 6,5 Go/s, et 4,0 à 4,8 Go/s une fois dans le moteur.
+
+**Préchargement.**
+- Appliquer le routeur de la couche L+1 au résidu de la couche L retrouve 77 % des vrais experts dans le top 10, et 89 % dans le top 16.
+- Le gain maximal est estimé à 1,35×, donc ils ne l'ont **pas construit**. Leur argument : deviner ne réduit pas le nombre de lectures ; c'est la RAM qui compte.
+- **Prompt** au-delà de 2 048 jetons : traité couche par couche, en lisant chaque couche une seule fois pendant le calcul de la précédente. Une couche entière est lue si elle utilise au moins 384 experts sur 512.
+- Sur un MacBook Air M5 32 Go, un prompt de 8K passe de 45,7 s à 31,5 s.
+
+**Autres points.**
+- Le surcoût de synchronisation mesuré chez eux (≈ 10 ms par jeton) est le même que le nôtre (9,2 ms).
+- Avec MTP + brouillons, l'acceptation est de 59 à 89 %. Une fenêtre de 4 jetons coûte ≈ 1,5× une passe à 1 jeton. Quand on pagine, l'attente du routeur n'est payée qu'une fois par fenêtre.
+- Sur un MacBook Air M5 32 Go avec 16 Go d'experts : 23 à 27 jetons/s, avec MTP.
+
+---
+
+## 3. Mesures sur cette machine
+
+### 3.1 SSD : lectures aléatoires dans le GGUF
+
+Script `k5_ssd.py`. Protocole :
+- Lecture par `os.preadv` dans un tampon aligné sur la page, à des **offsets d'experts réels** tirés au hasard dans les 48 couches.
+- **Chaque bloc n'est lu qu'une fois**, et `mincore` vérifie avant la mesure qu'il n'est pas en cache.
+- Les deux modes mesurent donc le SSD à froid :
+  - « sans F_NOCACHE » = lecture normale via le cache de macOS ;
+  - « F_NOCACHE » = `fcntl(fd, F_NOCACHE, 1)`.
+- Pour 1 382 400 octets : 3 matrices consécutives d'un même tenseur, comme un expert « reconditionné ». Pour 460 800 octets : une matrice d'expert du GGUF.
+
+| Taille | Mode | Fils | Go/s | Lectures/s | Latence p50 | p95 | max |
+|---|---|---|---|---|---|---|---|
+| 1,38 Mo | F_NOCACHE | 1 | 3,77 | 2 724 | 0,35 ms | 0,44 | 0,49 |
+| 1,38 Mo | sans | 1 | 4,07 | 2 942 | 0,33 ms | 0,37 | 0,37 |
+| 1,38 Mo | F_NOCACHE | 4 | 6,78 | 4 904 | 0,80 ms | 0,90 | 0,94 |
+| 1,38 Mo | sans | 4 | 6,68 | 4 832 | 0,81 ms | 0,92 | 1,07 |
+| 1,38 Mo | F_NOCACHE | 8 | 6,77 | 4 898 | 1,60 ms | 1,71 | 1,82 |
+| 1,38 Mo | sans | 8 | 6,68 | 4 830 | 1,61 ms | 1,78 | 1,87 |
+| 1,38 Mo | F_NOCACHE | 16 | 6,67 | 4 825 | 3,25 ms | 3,43 | 3,49 |
+| 1,38 Mo | sans | 16 | 6,71 | 4 855 | 3,20 ms | 3,47 | 3,61 |
+| 0,46 Mo | F_NOCACHE | 1 | 2,40 | 5 217 | 0,18 ms | 0,21 | 0,25 |
+| 0,46 Mo | sans | 1 | 2,55 | 5 543 | 0,18 ms | 0,20 | 0,25 |
+| 0,46 Mo | F_NOCACHE | 4 | 6,37 | 13 827 | 0,28 ms | 0,32 | 0,46 |
+| 0,46 Mo | sans | 4 | 6,24 | 13 541 | 0,28 ms | 0,33 | 0,45 |
+| 0,46 Mo | F_NOCACHE | 8 | 6,42 | 13 934 | 0,56 ms | 0,60 | 0,72 |
+| 0,46 Mo | sans | 8 | 6,36 | 13 792 | 0,57 ms | 0,63 | 0,78 |
+| 0,46 Mo | F_NOCACHE | 16 | 6,59 | 14 292 | 1,11 ms | 1,20 | 2,10 |
+| 0,46 Mo | sans | 16 | 6,55 | 14 220 | 1,12 ms | 1,18 | 1,22 |
+
+**Lecture.**
+- Le SSD sature à **≈ 6,6 à 6,8 Go/s dès 4 fils**. Au-delà, la latence par lecture augmente proportionnellement (file d'attente), sans débit en plus.
+- Lire un expert en une fois (1,38 Mo) ou en trois matrices (3 × 0,46 Mo) donne le même débit à partir de 4 fils.
+- Avec F_NOCACHE ou sans, le débit est le même.
+- Ordre de grandeur : **≈ 4 800 experts par seconde**.
+
+**Autres essais.**
+
+| Essai | Résultat |
+|---|---|
+| Lecture séquentielle (morceaux de 8 Mo, 4 fils, F_NOCACHE, 512 Mo) | **6,98 Go/s** : c'est le plafond du SSD |
+| Alignement 16 Ko, 1,38 Mo, 8 fils | non aligné 6,72 Go/s · aligné (1 392 640 o) 6,80 Go/s : pas d'effet sur le débit |
+| Alignement 16 Ko, 0,46 Mo, 8 fils | non aligné 6,52 Go/s · aligné (475 136 o) 6,70 Go/s |
+| Petites lectures de 16 Ko dans la table PLE (fichier 2), F_NOCACHE | 1 fil : 12 900 lectures/s, p50 73 µs · 16 fils : 94 900 lectures/s, p50 129 µs, p95 261 µs |
+
+**Lots de k experts demandés ensemble** (k experts d'une couche, 16 fils, F_NOCACHE, médiane sur 12 lots) :
+
+| k experts | GGUF : 3 lectures de 0,46 Mo par expert | Format « paqué » : 1 lecture de 1,38 Mo | Débit |
+|---|---|---|---|
+| 1 | 0,36 ms | 0,36 ms | 3,8 Go/s |
+| 2 | 0,58 ms | 0,57 ms | 4,8 Go/s |
+| 5 | 1,23 ms | 1,23 ms | 5,6 Go/s |
+| 10 | 2,32 ms | 2,30 ms | 6,0 Go/s |
+| 20 | 4,42 ms | 4,41 ms | 6,3 Go/s |
+
+Loi pratique : **t(k) ≈ 0,14 ms + 0,216 ms × k**. Reconditionner les experts pour qu'ils soient contigus **ne fait rien gagner**.
+
+**Ce qui reste dans le cache de macOS** (essai 6, 50 experts par ligne, mesuré par `mincore`) :
+
+| Lecture | Pages restées en cache |
+|---|---|
+| Sans F_NOCACHE | 100 % |
+| F_NOCACHE, offset fichier **non aligné** (offsets GGUF), tampon aligné | 25 % |
+| F_NOCACHE, offset non aligné, `os.pread` (tampon Python) | 25 % |
+| F_NOCACHE, offset non aligné, tampon décalé de 8 octets | 25 % |
+| F_NOCACHE, **offset et longueur alignés sur 16 Ko** | **0 %** |
+
+Ici, c'est **l'alignement de l'offset dans le fichier** qui compte, pas celui du tampon. C'est l'inverse de ce que rapporte strata-mlx sur M4 Max.
+
+Pour ne pas gaspiller de RAM avec des copies inutiles dans le cache de pages, il faut lire la plage alignée qui englobe la matrice :
+- `a0 = off & ~0x3FFF` ;
+- `len = round_up(off + 460800 − a0, 16384)`, soit 475 136 octets (+3 %).
+
+### 3.2 GPU : bande passante et calcul (MLX)
+
+| Essai | Temps | Débit |
+|---|---|---|
+| Somme de 0,5 Go float16 | 4,22 ms | 118 Go/s |
+| Somme de 2 Go | 16,8 ms | **119 Go/s** |
+| Somme de 4 Go | 33,5 ms | 119 Go/s |
+| Copie de 2 Go (lecture + écriture) | 33,4 ms | 120 Go/s |
+| `max` sur 2 Go en uint32 | 16,5 ms | 121 Go/s |
+| matmul 4 096³ float16 / bfloat16 | — | 14,2 / 13,7 TFLOPS |
+| `quantized_matmul` affine 2 bits, 2 048 × 2 560 @ 2 560 × 640 | — | 8,5 TFLOPS |
+
+**Plafond pratique de bande passante : ≈ 120 Go/s.**
+
+Partie dense : 3,76 Go par jeton ÷ 120 Go/s = **31,5 ms**. C'est le plancher incompressible d'un jeton, même avec tous les experts en RAM.
+
+---
+
+## 4. Plafond de vitesse en génération
+
+### Modèle de calcul par jeton (1 jeton par passe, sans MTP)
+
+Les termes mesurés :
+
+| Terme | Valeur | Origine |
+|---|---|---|
+| Partie dense | 31,5 ms | 3,76 Go à 119 Go/s ; plancher, un noyau réel fera plutôt 80 à 90 % de cette bande passante |
+| Calcul des 480 experts | 7,8 ms | notre noyau Q2_0 |
+| Synchronisations CPU | 9,2 ms | 48 × ≈ 0,19 ms, nécessaires dès qu'un expert peut manquer |
+| Lectures SSD | 48 lots de t(k) | k suit une loi binomiale(10, 1 − h) par couche, avec la loi mesurée au §3.1 |
+
+Le scénario « recouvrement parfait » suppose que les lectures sont entièrement cachées derrière le calcul, grâce à une prédiction des experts. Il donne un **plafond** : max(calcul + synchros, octets à lire ÷ 6,5 Go/s).
+
+| Taux de réussite du cache | Défauts / jeton | Mo lus / jeton | Plafond si seul le SSD comptait | E/S par jeton (48 lots) | **Moteur séquentiel** | **Recouvrement parfait** |
+|---|---|---|---|---|---|---|
+| 50 % | 240 | 332 | 19,6 jetons/s | 58,9 ms | 107 ms → **9,3 jetons/s** | 51 ms → **19,6 jetons/s** |
+| 70 % | 144 | 199 | 32,7 jetons/s | 37,8 ms | 86 ms → **11,6 jetons/s** | 48,5 ms → **20,6 jetons/s** |
+| 80 % | 96 | 133 | 49 jetons/s | 26,8 ms | 75 ms → **13,3 jetons/s** | 48,5 ms → **20,6 jetons/s** |
+| 90 % | 48 | 66 | 98 jetons/s | 14,8 ms | 63 ms → **15,8 jetons/s** | 48,5 ms → **20,6 jetons/s** |
+| 95 % | 24 | 33 | 196 jetons/s | 7,9 ms | 56 ms → **17,7 jetons/s** | 48,5 ms → **20,6 jetons/s** |
+| 100 % (tout en RAM) | 0 | 0 | — | 0 | 39 ms → **25,4 jetons/s** | 25,4 jetons/s |
+
+### Ce qu'on en tire
+
+1. **Au-delà de ~60 % de réussite, le SSD n'est plus le goulot.** Ce qui compte alors :
+   - la partie dense (31,5 ms, dont les hyper-connexions BF16 = 1,27 Go = 10,6 ms) ;
+   - les 48 synchronisations (9,2 ms) ;
+   - nos noyaux.
+2. **La cible Strata (13–17 jetons/s) est atteignable** dès 80–95 % de réussite, même sans recouvrement. 95 % est le taux réaliste avec ~16 Go d'experts sur 32 Go, d'après les mesures de strata-mlx sur ce modèle.
+3. **Leviers au-delà de ~20 jetons/s :**
+   - **MTP / brouillons** : la partie dense et les synchros sont payées une fois pour plusieurs jetons, ce qui donne ×1,4 à ×1,7 selon strata-mlx. C'est sans doute ce que fait Strata ; la tête MTP est dans `mtp-q2_0.gguf`.
+   - Réduire le nombre de synchros, par exemple en lançant le routeur avec `async_eval` et en recouvrant l'attente par le calcul de l'expert partagé.
+   - Éventuellement passer les `hc_*` de BF16 en 8 bits (−5 ms par jeton, à valider pour la qualité).
+
+### Prompt de 2 300 jetons (Strata : ~10 s)
+
+- **Calcul** : 2 × (3,68 + 2,36) G = 12,1 GFLOP par jeton, soit ≈ 28 TFLOP en tout. Cela fait **2,0 s** à 14 TFLOPS ou **3,3 s** à 8,5 TFLOPS. Le GDN ajoute 0,18 s.
+- **E/S** : avec 2 300 × 10 activations par couche, presque tous les experts de chaque couche servent. Il faut lire ≈ 53 % de 34 Go ≈ 18 Go, soit **2,7 s** à 6,7 Go/s, recouvrables couche par couche.
+- **Table PLE** : 2 300 × 16 lectures de 16 Ko ≈ 0,4 s avec 16 fils.
+- **Plancher ≈ 3 à 4 s.** Les 10 s de Strata sont donc atteignables avec une marge.
+
+---
+
+## 5. Architecture recommandée du moteur
+
+### 5.1 Budget mémoire sur 32 Go
+
+| Poste | Taille |
+|---|---|
+| Réserve macOS + applications | 8,5 Go |
+| Poids denses (fichier 1 hors experts ; `token_embd` peut rester en mmap côté CPU) | 4,0 Go |
+| Tête MTP (`mtp-q2_0.gguf`, optionnelle) | 0,9 Go |
+| Activations, cache KV, états GDN (36 × 3,1 Mo) ; pool MLX borné par `mx.set_cache_limit(512 Mo)` | ~2 Go |
+| **Cache d'experts** | **~16 Go ≈ 11 200 à 11 500 experts (≈ 46 %)** |
+
+### 5.2 Où vivent les experts
+
+- **Sur le SSD : dans le GGUF tel quel.** Le reconditionnement n'apporte rien au débit (§3.1).
+  - On lit la plage **alignée 16 Ko** qui englobe chaque matrice (475 136 octets au lieu de 460 800), ce qui évite toute pollution du cache de macOS.
+  - Option plus simple pour le noyau : convertir une fois les experts dans un fichier à part, chaque expert aligné sur 16 Ko et occupant 1 392 640 octets. Cela fait une seule lecture par expert et un pas fixe, mais coûte 34 Go de disque.
+- **En RAM : un seul tableau MLX `uint8` (le « slab »)** de ≈ 16 Go.
+  - Il est créé une fois par le GPU (`mx.zeros(...) + 0` puis `mx.eval`) et maintenu résident par `mx.set_wired_limit`. Cette limite doit rester sous 26,8 Go.
+  - Un tableau peut faire jusqu'à 20,1 Go (`max_buffer_length`).
+  - Le CPU a une vue modifiable dessus : `np.array(slab, copy=False)`.
+  - Les emplacements font 3 × 475 136 octets. Pour chaque expert actif, le noyau reçoit les **offsets en octets** de gate, up et down dans le slab (au lieu d'un indice d'emplacement), car la lecture alignée décale le début de chaque matrice.
+- **Politique : LRU global sur (couche, expert)**, pré-rempli au démarrage avec un profil de fréquences, comme strata-mlx et Strata (`expert-profile.bin`).
+  - On épingle les emplacements utilisés par la passe en cours, pour ne jamais les écraser pendant qu'un graphe les lit.
+  - Au-delà d'un plafond, les experts qui ne servent qu'au prompt n'entrent pas dans le LRU.
+
+### 5.3 Comment on les lit
+
+- Un pool persistant de **8 à 16 fils Python**, chacun faisant `os.preadv(fd_nocache, [memoryview(vue_slab[...])], offset_aligné)`. `preadv` relâche le GIL, ce qui suffit à saturer le SSD.
+- `fcntl(fd, F_NOCACHE, 1)` sur le descripteur des experts. On garde un descripteur normal pour le reste.
+- On soumet **tous les défauts d'une couche d'un coup** : 1 défaut ≈ 0,36 ms, 5 défauts ≈ 1,2 ms.
+- Table PLE (fichier 2) : 16 petites lectures par jeton, lancées dès que le jeton est connu (≈ 0,1 à 0,3 ms). Pour le prompt, 16 fils (≈ 95 000 lectures/s).
+- Pas de `mmap` du GGUF côté GPU (§2.3). Pas de `mx.array(bytes)`, qui copie (20 ms par Gio).
+
+### 5.4 Une couche en décodage
+
+```
+GPU : norme / hc → attention ou GDN → hc → logits du routeur        ─ async_eval(top-k)
+CPU : attend le top-k (~0,2 ms) → cherche dans le LRU → lance les preadv des défauts (pool de fils)
+GPU : pendant ce temps, expert partagé + experts déjà en RAM (graphe soumis sans attendre)
+CPU : lectures finies (k=1 : 0,36 ms ; k=5 : 1,2 ms) → GPU : experts manquants + combinaison → couche suivante
+```
+
+**Version 2 :**
+- préchargement spéculatif de la couche L+1 : son routeur appliqué au résidu de L retrouve 77 % des experts dans le top 10 (strata-mlx) ;
+- fenêtres MTP de 3 à 8 jetons, avec une synchro par couche et par fenêtre ;
+- noyau GEMV multi-jetons.
+
+### 5.5 Prompt
+
+- Couche par couche, par blocs de jetons.
+- Si la couche utilise au moins ~384 experts sur 512 : lecture séquentielle de toute la couche (0,71 Go ≈ 0,1 s à 7 Go/s) **pendant** le calcul de la couche précédente. Sinon, seulement les défauts.
+- Jetons triés par expert, puis l'une de deux voies :
+  - (v1) désentrelacement Q2_0 → affine sur GPU, puis `gather_qmm(..., sorted_indices=True)` ;
+  - (v2) noyau tuilé Q2_0 maison.
+
+### 5.6 Noyaux à écrire nous-mêmes (avec `mx.fast.metal_kernel`)
+
+1. **MoE Q2_0 de décodage**, sur les octets bruts. Le prototype ci-dessus fait 7,8 ms par jeton ; l'objectif est ≈ 5,5 ms.
+   - gate et up fusionnés ;
+   - down + SwiGLU + somme pondérée fusionnés ;
+   - entrée : offsets en octets ;
+   - variante 2 à 8 jetons pour le MTP.
+2. **Désentrelacement Q2_0 → affine** sur GPU (prompt v1), puis **GEMM Q2_0 tuilé** (prompt v2).
+3. **GEMV des types denses** présents dans le fichier : Q3_K, Q4_K, Q5_K, Q6_K, IQ4_XS, IQ4_NL, en s'inspirant des noyaux Metal de llama.cpp (MIT).
+   - Q8_0 (et Q4_0) passent **exactement** par `quantized_matmul` affine après conversion.
+   - BF16 et F32 sont gérés nativement par MLX.
+4. **Propres à qwen4exp** : hyper-connexions (`hc_*`, 4 flux, rang 320), PLE n-gram, indexeur d'attention clairsemée (top-2048, couches compressées ×4). Commencer en opérations MLX, puis fusionner. La sémantique est à lire dans strata-mlx (MIT), qui implémente ce modèle.
+
+**À ne pas écrire, MLX l'a déjà :** `mx.fast.gated_delta_update` (vérifié, 60 µs par couche à T=1), `rms_norm`, `rope`, `scaled_dot_product_attention`, softmax, `argpartition`.
+
+---
+
+## 6. Annexe : scripts d'essai
+
+Les scripts sont dans un dossier **temporaire**, qui peut être effacé :
+`/private/tmp/claude-501/-Users-arthur--claude-spares-spare-7hlRDM/64b4ac7f-bda7-480b-8d52-9f1ab06b7266/scratchpad/bench/`.
+
+| Script | Contenu |
+|---|---|
+| `k1_minimal.py` | addition et décodage 2 bits |
+| `k2_bandwidth.py` | bande passante GPU |
+| `q2moe.py` + `k3_moe_bench.py` | noyau MoE Q2_0 contre `gather_qmm` |
+| `k4_zerocopy.py` | copies, vue modifiable, `preadv` dans MLX, mmap |
+| `k5_ssd.py` | SSD ; résultats bruts dans `ssd_results.json` |
+| `k6_pollution.py` | F_NOCACHE et cache de pages |
+| `k7_misc.py` | TFLOPS, aller-retour, `gated_delta_update` |
+| `k8_atomic.py` | sorties atomiques |
+| `k9_model.py` | modèle de vitesse |
+| `carte.py` | bilan des octets à partir de la carte |
+
+Ils tournent avec le venv du même dossier, celui de `/opt/homebrew/bin/python3` + numpy.
+
+---
+
+## 7. Ajouts du 26/11/2026 (étape « vitesse »), mesurés dans le moteur
+
+- **Mémoire câblée indispensable.** Sans `mx.set_wired_limit`, chaque envoi de calcul qui lit l'arène (16 Gio) après
+  des lectures SSD coûtait cher : 130 ms par jeton contre 84 ms une fois la limite fixée à
+  `max_recommended_working_set_size`. Le pool de tampons de MLX doit aussi être borné (`mx.set_cache_limit`) : il
+  gardait 5 à 7 Gio de tampons libres.
+- **`gather_qmm` avec `lhs_indices`** calcule chaque paire (jeton, expert) seule : 62 ms pour gate à T = 2 300.
+  En recopiant x dans l'ordre des paires triées (sans `lhs_indices`), les lignes d'un même expert forment une vraie
+  multiplication : 11 ms.
+- **Noyaux sur les blocs GGUF** (un groupe SIMD par ligne, T = 1) : IQ4_XS 125 µs contre 420 en float16, Q3_K 164
+  contre 246 en affine 8 bits, Q5_K (tête) 3,6 ms contre 4,8, BF16 (routeur) 34 µs contre 72 en float32. Pour Q8_0
+  et Q4_K, le `quantized_matmul` de MLX sur l'affine reste plus rapide que nos noyaux.
+- **`mx.compile` ralentit** gdn et l'expert partagé à T = 1 (16,9 ms contre 16,1) : non retenu.
+- **Lecture anticipée des experts de la couche suivante** (routeur l + 1 appliqué à l'entrée du MoE l) : rappel des
+  défauts 50 % au top 10, 80 % au top 24, mais trop de lectures inutiles (60 à 110 par jeton) : plus lent, non retenu.
+  Découper une lecture d'expert en plus de 3 morceaux allonge la latence (0,36 ms pour 1 expert en 3 lectures).
+- **Politiques de cache** simulées sur une trace réelle (8 questions × 120 mots) : LRU 94,0 % à 11 400 places,
+  2Q 94,1 %, LFU vieillissant 94,0 % ; 95,1 % à 13 400 places. Le cache de fichiers de macOS ne sert presque jamais de
+  second niveau (moins de 1 % des défauts avec 7 Go) : F_NOCACHE gardé.
+- **Plafond actuel** : 54 ms par jeton quand tous les experts sont en cache (≈ 45 ms de puce, proche du débit
+  mémoire de nos formats : ≈ 4,5 Go lus par jeton), plus ≈ 0,4 ms par défaut de cache.

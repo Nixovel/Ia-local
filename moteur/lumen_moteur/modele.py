@@ -1,0 +1,312 @@
+# Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
+"""
+Assemblage de la passe avant de Qwen3.8-Flash-Next (architecture GGUF « qwen4exp »), d'après docs/blocs.md §1 :
+
+  x0 = plongements(ids)                    R = 4 copies de x0 (4 flux de 2560)
+  pour chaque couche l :
+      si l est une couche PLE (l = 1) :    R = ple(R, ids)            (table n-gram, avant le mix d'attention)
+      xin, inj = hc_mix(R, hc_attn_*)      y = gdn(xin) ou qsa(xin)   R = combiner(R, inj, y)
+      xin, inj = hc_mix(R, hc_ffn_*)       y = moe(xin)               R = combiner(R, inj, y)
+  logits = tete(R)                         (mixeur final puis output.weight)
+
+Les couches GDN sont celles où (l + 1) % full_attention_interval ≠ 0 ; les autres sont des attentions QSA.
+L'état d'une séquence (Etat) regroupe l'état de chaque couche, celui de la table n-gram et le nombre de jetons lus.
+
+Vitesse : en génération (≤ noyaux.NT_MAX jetons), les couches s'enchaînent sans mx.eval ; la seule attente par
+couche est celle du routeur (il faut connaître les experts pour les lire sur le SSD), et l'expert partagé part vers
+la puce pendant ce temps. Un long prompt (> SEUIL_COUCHE jetons) est lu couche par couche (_avancer_par_couche) :
+chaque couche d'experts n'est lue qu'une fois, en fond, pendant le calcul de la précédente.
+"""
+from __future__ import annotations
+
+import re
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import mlx.core as mx
+import numpy as np
+
+from .blocs.entree_sortie import plongements, tete
+from .blocs.gdn import EtatGDN, gdn
+from .blocs.hyper import combiner_mix, combiner_rapide, hc_mix_rapide
+from .blocs.moe import moe, moe_couche, moe_couche_generique
+from .blocs.ple import EtatPLE, TablePLE, ple
+from .blocs.qsa import CacheQSA, qsa
+from .cache_experts import ExpertsEnCache
+from .catalogue import ModeleNonPrisEnCharge, couches, diagnostic
+from .gguf import ouvrir
+from . import noyaux
+from .noyaux import NT_MAX
+from .poids import Lineaire, Poids
+
+
+LIMITE_POOL = 1 << 30          # octets de tampons libres que MLX peut garder pour les réutiliser
+# Deux réglages de mémoire (option --memoire du moteur, ou variable LUMEN_MEMOIRE) :
+#   rapide  : le plus de cache d'experts possible sans faire échanger macOS (≈ 20 Go au total avec Flash-Next) ;
+#   econome : viser 11 à 14 Go au total, comme Strata (cache d'experts réduit, moins d'instantanés de conversation,
+#             pool de tampons plus petit) ; plus de lectures sur le SSD, donc un peu moins de jetons/s.
+# experts_gio : arène des experts pour une partie dense de 3,5 Gio (Flash-Next), corrigée par budget_par_defaut.
+MODES_MEMOIRE = {
+    "rapide": {"experts_gio": 14.0, "pool": LIMITE_POOL, "instantanes": 4},
+    "econome": {"experts_gio": 6.5, "pool": 1 << 29, "instantanes": 2},
+}
+SEUIL_COUCHE = 64              # au-delà de ce nombre de jetons, lecture couche par couche (_avancer_par_couche)
+MORCEAU = 1024                 # jetons calculés ensemble dans une couche (mémoire bornée)
+GROUPE_MOE = 4096              # experts autres que Q2_0 : jetons calculés ensemble par le MoE d'une couche
+ADOPTES = 8                    # derniers jetons du prompt dont on garde les experts en cache
+DENSE = 1 << 40                # budget de l'indexeur « illimité » : attention dense quelle que soit la longueur
+
+
+@dataclass
+class Etat:
+    couches: list                    # EtatGDN ou CacheQSA, une entrée par couche
+    ple: EtatPLE
+    longueur: int = 0                # jetons déjà lus
+    ids: list[int] = field(default_factory=list)
+
+    def copie(self) -> "Etat":
+        e = Etat([c.copie() for c in self.couches], self.ple.copie(), self.longueur, list(self.ids))
+        mx.eval(e.tableaux())          # copie calculée tout de suite (voir tableaux)
+        return e
+
+    def tableaux(self) -> list:
+        """Tous les tableaux MLX de l'état. MLX attache chaque calcul paresseux au flux du fil qui l'a créé : un état
+        laissé paresseux par une requête (clés brutes de l'indexeur, copies d'instantanés…) ne pourrait pas être
+        calculé par la requête suivante, servie par un autre fil. On les évalue donc avant de rendre la main."""
+        sortie = [self.ple.hist]
+        for c in self.couches:
+            for nom in ("conv", "S", "K", "V", "k_brut", "K_blocs"):
+                a = getattr(c, nom, None)
+                if isinstance(a, mx.array):
+                    sortie.append(a)
+        return sortie
+
+
+class Modele:
+    def __init__(self, chemin: str, compact: bool = True, budget_experts_gio: float | None = None,
+                 memoire: str = "rapide"):
+        # 14 Gio pour Flash-Next (et non 16) : à 16, le moteur atteignait 23–24 Go avec les instantanés de conversation,
+        # au bord des 25 Go que macOS laisse à la puce graphique ; le système échangeait sur disque et tout ralentissait
+        # (×3 mesuré). Un modèle dont la partie dense est plus petite reçoit la différence (budget_par_defaut).
+        """
+        compact : partie dense gardée compressée sans perte (format affine de MLX) au lieu du float16.
+        budget_experts_gio : mémoire de l'arène des experts (cache + 2 zones tampon de 512 experts pour les longs
+                             prompts, prêtées au cache pendant la génération) ; le reste est lu sur le SSD à la demande.
+                             None : selon le mode (14 Gio en « rapide », 6,5 en « econome »), plus ce que la partie
+                             dense a de moins que celle de Flash-Next (3,5 Gio).
+        memoire : « rapide » ou « econome » (MODES_MEMOIRE).
+        """
+        if memoire not in MODES_MEMOIRE:
+            raise ValueError(f"réglage de mémoire « {memoire} » inconnu (rapide ou econome)")
+        self.memoire = memoire
+        mode = MODES_MEMOIRE[memoire]
+        self.instantanes = mode["instantanes"]                         # instantanés de conversation (generateur.py)
+        self.chemin = chemin
+        # Mémoire « câblée » : sans elle, macOS peut compresser ou sortir de la RAM des pages de l'arène des experts
+        # et des poids, que la puce doit alors remettre en place à chaque envoi de calcul (mesuré : 130 → 84 ms par
+        # jeton). Le pool de tampons recyclés de MLX est borné (sinon il gardait 5 à 7 Gio de tampons libres).
+        mx.set_wired_limit(int(mx.device_info()["max_recommended_working_set_size"]))
+        mx.set_cache_limit(mode["pool"])
+        self.gguf = ouvrir(chemin)
+        m = self.gguf.meta
+        # Tout se décide d'après l'en-tête : architecture, dimensions, format de chaque tenseur (catalogue.diagnostic).
+        # Un fichier illisible est refusé ici, avec la raison en français, plutôt qu'au milieu du calcul.
+        raison = diagnostic(self.gguf)
+        if raison:
+            self.gguf.fermer()
+            raise ModeleNonPrisEnCharge(raison)
+        arch = m["general.architecture"]
+        self.meta = m
+        # Couches de la passe avant : sans les couches MTP en plus (« blk.48 » de CYBER-FROST, nextn_predict_layers)
+        self.nb_couches = couches(m)
+        intervalle = int(m[f"{arch}.full_attention_interval"])
+        self.types = ["qsa" if (l + 1) % intervalle == 0 else "gdn" for l in range(self.nb_couches)]
+        self.couches_ple = set(int(l) for l in m.get(f"{arch}.ple.layers", []))
+        self.contexte_max = int(m[f"{arch}.context_length"])
+        # Indexeur de l'attention QSA : actif si compress_ratios vaut 4 pour la couche (Flash-Next). À 0 (CYBER-FROST),
+        # llama.cpp fait une attention dense à toute longueur : on fait de même (budget illimité).
+        ratios = [int(r) for r in (m.get(f"{arch}.attention.compress_ratios") or [])]
+        self.budgets = [None if (l < len(ratios) and ratios[l] > 0) or not ratios else DENSE
+                        for l in range(self.nb_couches)]
+        self.k = int(m.get(f"{arch}.expert_used_count", 10))
+        if budget_experts_gio is None:
+            budget_experts_gio = budget_par_defaut(self.gguf, self.nb_couches, mode["experts_gio"])
+        self.budget_experts_gio = budget_experts_gio
+        self.poids = Poids(self.gguf, compact=compact)
+        self.experts = ExpertsEnCache(self.gguf, budget_experts_gio, nb_couches=self.nb_couches)
+        self.table = TablePLE(self.gguf) if self.couches_ple else None
+
+    def charger(self, journal=print, prechauffer: bool = True) -> None:
+        """Charge (et décode) toute la partie dense en mémoire ; les experts restent sur le SSD. Si un profil
+        d'utilisation des experts existe (chemin_profil), le cache est rempli d'avance avec les plus demandés."""
+        t0 = time.perf_counter()
+        for l in range(self.nb_couches):
+            p = self.poids.couche(l)
+            mx.eval([v for v in _tableaux(p)])
+        mx.eval([v for v in _tableaux(self.poids.globaux())])
+        journal(f"partie dense chargée en {time.perf_counter() - t0:.1f} s "
+                f"({mx.get_active_memory() / 2**30:.1f} Gio en mémoire)")
+        chemin = self.chemin_profil()
+        if prechauffer and chemin.exists() and hasattr(self.experts, "prechauffer"):
+            t1 = time.perf_counter()
+            n = self.experts.prechauffer(np.load(chemin))
+            journal(f"cache d'experts préchauffé : {n} experts lus en {time.perf_counter() - t1:.1f} s "
+                    f"(profil {chemin.name})")
+
+    def chemin_profil(self) -> Path:
+        """Profil d'utilisation des experts de ce modèle (outils/profil.py --calibrer) : moteur/profils/<nom>.npy."""
+        nom = re.sub(r"-\d{5}-of-\d{5}$", "", Path(self.chemin).name.removesuffix(".gguf"))
+        return Path(__file__).resolve().parent.parent / "profils" / f"{nom}.npy"
+
+    def etat_neuf(self) -> Etat:
+        couches = [EtatGDN.nouveau() if t == "gdn" else CacheQSA.nouveau() for t in self.types]
+        return Etat(couches, EtatPLE.nouveau())
+
+    def avancer(self, ids: list[int], etat: Etat, tous_les_logits: bool = False) -> mx.array:
+        """
+        Lit les jetons `ids` à la suite de ce que contient `etat` (qu'il met à jour) et rend les logits :
+        (T, 248320) si tous_les_logits, sinon seulement ceux du dernier jeton (1, 248320). En float32.
+        """
+        if len(ids) > SEUIL_COUCHE and getattr(self.experts, "zones", 0) >= 2:
+            return self._avancer_par_couche(ids, etat, tous_les_logits)
+        x0 = plongements(self.gguf, ids)                                   # (T, 2560)
+        R = mx.broadcast_to(x0[:, None, :], (x0.shape[0], 4, x0.shape[1]))  # 4 flux identiques
+        # Génération (peu de jetons) : les couches s'enchaînent sans mx.eval ; la seule attente par couche est celle
+        # du routeur (il faut connaître les experts pour les lire). Prompt : une couche à la fois (mémoire bornée).
+        generation = len(ids) <= NT_MAX
+        xin = inj = None                                                   # mix d'attention déjà fait (fusionné)
+        n = self.nb_couches
+        for l in range(n):
+            p = self.poids.couche(l)
+            if l in self.couches_ple:
+                R = ple(R, ids, p, self.table, etat.ple, self.meta)
+                xin = None
+            if xin is None:
+                xin, inj = hc_mix_rapide(R, p["hc_attn_norm"], p["hc_attn_down"], p["hc_attn_up"], p["hc_attn_inject"])
+            y = (gdn(xin, p, etat.couches[l]) if self.types[l] == "gdn"
+                 else qsa(xin, p, etat.couches[l], blocs_max=self.budgets[l]))
+            R, xin, inj = combiner_mix(R, inj, y, p["hc_ffn_norm"], p["hc_ffn_down"], p["hc_ffn_up"], p["hc_ffn_inject"])
+            ym = moe(xin, p, self.experts, l)
+            if l + 1 < n and (l + 1) not in self.couches_ple:
+                q = self.poids.couche(l + 1)
+                R, xin, inj = combiner_mix(R, inj, ym, q["hc_attn_norm"], q["hc_attn_down"], q["hc_attn_up"],
+                                           q["hc_attn_inject"])
+            else:
+                R, xin = combiner_rapide(R, inj, ym), None
+            if generation:
+                mx.async_eval(R)                                           # la puce calcule pendant que Python avance
+            else:
+                mx.eval(R, xin) if xin is not None else mx.eval(R)
+        logits = tete(R if tous_les_logits else R[-1:], self.poids.globaux())
+        etat.longueur += len(ids)
+        etat.ids.extend(ids)
+        mx.async_eval(logits, *etat.tableaux())                            # état complet calculé dans ce fil
+        return logits
+
+    def _avancer_par_couche(self, ids: list[int], etat: Etat, tous_les_logits: bool) -> mx.array:
+        """
+        Long prompt, couche par couche : tous les jetons passent la couche l (par morceaux de MORCEAU jetons, dans
+        l'ordre, pour borner la mémoire) avant la couche l + 1. Chaque couche d'experts n'est donc lue qu'une fois
+        sur le SSD, en fond, pendant le calcul de la couche précédente (deux zones tampon en alternance), et les
+        experts déjà en cache ne sont pas relus. Même résultat que la lecture morceau par morceau.
+        """
+        T, n = len(ids), self.nb_couches
+        k = self.k
+        x0 = plongements(self.gguf, ids)
+        R = mx.contiguous(mx.broadcast_to(x0[:, None, :], (T, 4, x0.shape[1])))
+        bornes = [(a, min(T, a + MORCEAU)) for a in range(0, T, MORCEAU)]
+        ex = self.experts
+        ex.liberer_zones()
+        ex.lancer_couche(0, 0)
+        Lineaire.garder_deq = True
+        try:
+            return self._couches_du_prompt(ids, etat, tous_les_logits, R, bornes, k)
+        finally:
+            ex.rendre_zones()
+            Lineaire.garder_deq = False
+            for l in range(n):
+                for v in self.poids.couche(l).values():
+                    if isinstance(v, Lineaire):
+                        v.oublier()
+
+    def _couches_du_prompt(self, ids, etat, tous_les_logits, R, bornes, k) -> mx.array:
+        T, n, ex = len(ids), self.nb_couches, self.experts
+        for l in range(n):
+            p = self.poids.couche(l)
+            disp = ex.dispositions[l]
+            if l + 1 < n:
+                ex.lancer_couche(l + 1, (l + 1) % 2)                          # lecture en fond de la suivante
+            places = ex.places_couche(l, l % 2)
+            morceaux, derniers = [], None
+            if disp.q2_0_classique:
+                # Experts Q2_0 (Flash-Next) : les 512 de la couche au format affine de MLX, pour tous les morceaux
+                poids = noyaux.experts_affines(ex.arene, mx.array(places), disp)
+                for a, b in bornes:
+                    Rc, xin, inj = self._avant_moe(R[a:b], ids[a:b], p, etat, l)
+                    ym, derniers = moe_couche(xin, p, poids, k)
+                    Rc = combiner_rapide(Rc, inj, ym)
+                    mx.eval(Rc)
+                    morceaux.append(Rc)
+                del poids
+            else:
+                # Autres formats (CYBER-FROST) : l'attention par morceaux, puis les experts pour GROUPE_MOE jetons à la
+                # fois, chaque expert choisi étant déquantifié une seule fois pour tout le groupe.
+                for g0 in range(0, len(bornes), GROUPE_MOE // MORCEAU):
+                    parts = []
+                    for a, b in bornes[g0 : g0 + GROUPE_MOE // MORCEAU]:
+                        Rc, xin, inj = self._avant_moe(R[a:b], ids[a:b], p, etat, l)
+                        mx.eval(Rc, xin, inj)
+                        parts.append((Rc, xin, inj))
+                    Rg, Xg, Ig = (mx.concatenate([q[i] for q in parts], axis=0) if len(parts) > 1 else parts[0][i]
+                                  for i in range(3))
+                    ym, derniers = moe_couche_generique(Xg, p, ex, places, disp, k)
+                    Rg = combiner_rapide(Rg, Ig, ym)
+                    mx.eval(Rg)
+                    morceaux.append(Rg)
+            R = morceaux[0] if len(morceaux) == 1 else mx.concatenate(morceaux, axis=0)
+            for v in p.values():
+                if isinstance(v, Lineaire):
+                    v.oublier()
+            ex.adopter(l, l % 2, np.unique(derniers[-ADOPTES:]))              # pour les premiers mots de la réponse
+        logits = tete(R if tous_les_logits else R[-1:], self.poids.globaux())
+        etat.longueur += T
+        etat.ids.extend(ids)
+        mx.async_eval(logits, *etat.tableaux())
+        return logits
+
+    def _avant_moe(self, Rc, ids_c, p, etat, l):
+        """Un morceau de prompt jusqu'à l'entrée du MoE de la couche l : (PLE), mix, attention, combine, mix."""
+        if l in self.couches_ple:
+            Rc = ple(Rc, ids_c, p, self.table, etat.ple, self.meta)
+        xin, inj = hc_mix_rapide(Rc, p["hc_attn_norm"], p["hc_attn_down"], p["hc_attn_up"], p["hc_attn_inject"])
+        y = (gdn(xin, p, etat.couches[l]) if self.types[l] == "gdn"
+             else qsa(xin, p, etat.couches[l], blocs_max=self.budgets[l]))
+        return combiner_mix(Rc, inj, y, p["hc_ffn_norm"], p["hc_ffn_down"], p["hc_ffn_up"], p["hc_ffn_inject"])
+
+
+def budget_par_defaut(g, nb_couches: int, base: float = 14.0) -> float:
+    """Mémoire des experts par défaut : `base` (14 Gio en mode rapide, réglé sur Flash-Next dont la partie dense fait
+    3,5 Gio), plus ce que la partie dense de ce modèle a de moins (par pas de 0,25 Gio, 2 Gio au plus) : même mémoire
+    totale. CYBER-FROST : 15,75 Gio en mode rapide."""
+    dense = 0
+    for nom, t in g.tenseurs.items():
+        m = re.match(r"blk\.(\d+)\.", nom)
+        if (m and int(m.group(1)) >= nb_couches) or "_exps." in nom or nom in ("per_layer_token_embd.weight",
+                                                                                  "token_embd.weight"):
+            continue
+        dense += t.nb_octets
+    bonus = max(0.0, min(2.0, 3.5 - dense / 2**30))
+    return base + int(bonus / 0.25) * 0.25
+
+
+def _tableaux(d: dict):
+    for v in d.values():
+        if isinstance(v, mx.array):
+            yield v
+        elif getattr(v, "W", None) is not None:
+            yield v.W
+        elif getattr(v, "affine", None) is not None:
+            yield from v.affine
+        elif getattr(v, "brut", None) is not None:
+            yield v.brut

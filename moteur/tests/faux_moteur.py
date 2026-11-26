@@ -1,0 +1,115 @@
+# Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
+"""
+Faux moteur pour tester Lumen sans modèle réel ni puce graphique : le vrai serveur (serveur.py, même API que Strata)
+avec un générateur qui récite une phrase. Il ne lit que l'en-tête du GGUF (jetons et gabarit), jamais les poids.
+
+  .venv/bin/python tests/faux_moteur.py --port 18081 --nom lumen-… [--delai 3] [--pause 0.02] [--detache] [--fichier-pid F]
+                                        [--memoire rapide|econome]
+
+  --delai       attente avant d'écouter, comme le chargement du vrai modèle ;
+  --pause       attente entre deux jetons (génération lente) ;
+  --detache     lance le serveur en arrière-plan, attend qu'il réponde puis rend la main (comme « strata launch --no-tui ») ;
+  --fichier-pid y écrit le numéro du processus serveur (pour une commande d'arrêt « kill $(cat F) ») ;
+  --memoire     réglage de mémoire annoncé dans /props (« lumen_memoire »), comme le vrai moteur ; à défaut, la variable
+                d'environnement LUMEN_MEMOIRE (rien n'est annoncé sans l'une ni l'autre).
+
+Utilisé par scripts/test-moteurs.mjs (démarrage et arrêt automatiques des moteurs par Lumen).
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from lumen_moteur.gabarit import Gabarit  # noqa: E402
+from lumen_moteur.gguf import ouvrir  # noqa: E402
+from lumen_moteur.serveur import Serveur, servir  # noqa: E402
+from lumen_moteur.tokeniseur import Tokeniseur  # noqa: E402
+
+MODELE = os.environ.get(
+    "LUMEN_MODELE",
+    "~/modeles-geants/flash-next-q2_0/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-Q2_0-00001-of-00002.gguf",
+)
+
+
+class FauxGenerateur:
+    reutilises = 0
+
+    def __init__(self, tok: Tokeniseur, nom: str, contexte: int, chemin: str, pause: float, memoire: str | None = None):
+        self.tok, self.nom, self.contexte, self.chemin_modele, self.pause = tok, nom, contexte, chemin, pause
+        self.memoire = memoire                           # lu par Serveur.props() (« lumen_memoire »)
+
+    def generer(self, ids, max_jetons, ech, arret):
+        # Réflexion ouverte par le gabarit (« <think> » en fin de prompt) : une courte réflexion, puis la réponse
+        reflexion = self.tok.decoder(ids).rstrip("\n").endswith("<think>")
+        texte = ("Je réfléchis.\n</think>\n\n" if reflexion else "") + f"Bonjour de {self.nom} !<|im_end|>"
+        for n, i in enumerate(self.tok.encoder(texte)):
+            if n >= max_jetons:
+                return
+            if self.pause:
+                time.sleep(self.pause)
+            yield i
+
+
+def _detacher(a: argparse.Namespace) -> None:
+    """Lance le serveur dans sa propre session, attend qu'il réponde, puis rend la main (code 0), comme Strata."""
+    args = [x for x in sys.argv[1:] if x != "--detache"]
+    enfant = subprocess.Popen([sys.executable, __file__, *args], start_new_session=True, stdin=subprocess.DEVNULL)
+    limite = time.time() + a.delai + 30
+    while time.time() < limite:
+        if enfant.poll() is not None:
+            print(f"le serveur s'est arrêté (code {enfant.returncode})", flush=True)
+            sys.exit(1)
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{a.port}/v1/models", timeout=1):
+                print(f"Serveur prêt : http://127.0.0.1:{a.port}/v1", flush=True)
+                return
+        except OSError:
+            time.sleep(0.2)
+    print("le serveur n'a pas répondu à temps", flush=True)
+    sys.exit(1)
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--port", type=int, required=True)
+    p.add_argument("--nom", required=True, help="nom annoncé dans /v1/models")
+    p.add_argument("--modele", default=MODELE, help="GGUF dont on lit seulement l'en-tête (jetons, gabarit)")
+    p.add_argument("--contexte", type=int, default=32768)
+    p.add_argument("--delai", type=float, default=0.0)
+    p.add_argument("--pause", type=float, default=0.0)
+    p.add_argument("--detache", action="store_true")
+    p.add_argument("--fichier-pid")
+    p.add_argument("--memoire", choices=["rapide", "econome"], default=os.environ.get("LUMEN_MEMOIRE") or None)
+    a = p.parse_args()
+    if a.detache:
+        return _detacher(a)
+
+    t0 = time.perf_counter()
+    if a.fichier_pid:
+        Path(a.fichier_pid).write_text(str(os.getpid()))
+    chemin = Path(a.modele).expanduser()
+    m = ouvrir(chemin)
+    tok, gabarit = Tokeniseur(m.meta), Gabarit(m.meta)
+    m.fermer()
+    time.sleep(a.delai)                                  # « chargement » : un arrêt pendant ce temps est immédiat
+    # Comme le vrai moteur : Ctrl-C et arrêt bloqués avant de lancer les fils du serveur, puis attendus ici
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
+    gen = FauxGenerateur(tok, a.nom, a.contexte, str(chemin), a.pause, a.memoire)
+    http = servir(Serveur(gen, tok, gabarit, m.meta), "127.0.0.1", a.port)
+    print(f"Prêt en {time.perf_counter() - t0:.0f} s : http://127.0.0.1:{a.port}/v1 (modèle « {a.nom} », faux moteur)", flush=True)
+    signal.sigwait({signal.SIGINT, signal.SIGTERM})
+    http.shutdown()
+    if a.fichier_pid:
+        Path(a.fichier_pid).unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    main()

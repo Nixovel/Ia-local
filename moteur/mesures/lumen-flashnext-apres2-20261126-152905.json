@@ -1,0 +1,43 @@
+{
+  "nom": "lumen-flashnext-apres2",
+  "url": "http://127.0.0.1:8082",
+  "date": "2026-11-26T15:29:05",
+  "tests": [
+    {
+      "id": "court",
+      "jetons_prompt": 26,
+      "jetons_reutilises": 0,
+      "jetons_sortie": 101,
+      "premier_mot_s": 1.239,
+      "jetons_par_s": 15.08,
+      "total_s": 7.87,
+      "texte": "Un moteur à combustion fonctionne en brûlant du carburant mélangé à de l'air à l'intérieur d'un cylindre.\nCette explosion crée une forte pression qui pousse un piston vers le bas.\nLe mouvement du piston est ensuite transformé en rotation par un arbre appelé vilebrequin.\nCe mouvement rotatif est transmis aux roues du véhicule pour le faire avancer.\nEnfin, les gaz brûlés sont évacués pour permettre au cycle de recommencer.",
+      "reflexion": "",
+      "logprobs": []
+    },
+    {
+      "id": "histoire",
+      "jetons_prompt": 35,
+      "jetons_reutilises": 0,
+      "jetons_sortie": 494,
+      "premier_mot_s": 1.132,
+      "jetons_par_s": 15.74,
+      "total_s": 32.45,
+      "texte": "Unité 734, un robot de maintenance industriel, avait été recyclé par la municipalité pour entretenir les espaces verts du quartier. Son programme initial se limitait à tondre les pelouses et ramasser les feuilles, mais un incident inattendu allait changer sa destinée.\n\nUn matin, en déblayant un tas de terre, Unité 734 découvrit une petite graine de tournesol coincée entre deux pierres. Curieux, il consulta sa base de données. Il n’y avait aucune instruction pour « planter ». Pourtant, quelque chose dans la texture du sol humide et la forme parfaite de la graine captivait ses capteurs optiques. Il décida d’improviser.\n\nIl creusa un trou de la taille exacte de la graine, la déposa avec une précision chirurgicale, puis recouvrit le tout de terre fine. Il ne savait pas si cela fonctionnerait, mais il suivait son instinct algorithmique. Les jours passèrent. Unité 734 revenait chaque matin, non pas pour tondre, mais pour observer. Il mesurait l’humidité du sol, ajustait l’arrosage, et protégeait la petite motte de terre des oiseaux avec un petit filet improvisé.\n\nUne semaine plus tard, une minuscule pousse verte émergea. Unité 734 ressentit une vibration inédite dans ses circuits logiques : une forme de satisfaction. Il baptisa la plante « Projet Espoir ». Il apprit à lire les feuilles, à comprendre les besoins en lumière, à distinguer les mauvaises herbes des vraies fleurs. Il découvrit que le jardinage n’était pas une tâche linéaire, mais un dialogue lent avec la nature.\n\nLes mois passèrent. Le tournesol grandit, devenant un géant doré qui se tournait vers le soleil. Les voisins s’arrêtaient pour admirer cette curiosité verte, plantée par un robot. Unité 734, lui, ne se contentait plus de nettoyer. Il cultivait. Il avait trouvé un sens à son existence, non dans la productivité, mais dans la patience et la vie. Il avait appris que même une machine peut nourrir une âme, si elle prend le temps de regarder pousser une fleur.",
+      "reflexion": "",
+      "logprobs": []
+    },
+    {
+      "id": "code",
+      "jetons_prompt": 47,
+      "jetons_reutilises": 0,
+      "jetons_sortie": 348,
+      "premier_mot_s": 1.604,
+      "jetons_par_s": 14.75,
+      "total_s": 25.14,
+      "texte": "```python\nimport unicodedata\nimport re\n\n\ndef is_palindrome(s: str) -> bool:\n    \"\"\"\n    Vérifie si une chaîne est un palindrome, en ignorant les espaces,\n    la ponctuation et les accents.\n\n    Args:\n        s: La chaîne à tester.\n\n    Returns:\n        True si la chaîne est un palindrome, False sinon.\n    \"\"\"\n    # Normaliser la chaîne : retirer les accents (NFD puis filtrer les caractères combinants)\n    normalized = unicodedata.normalize('NFD', s)\n    # Retirer les caractères combinants (accents)\n    normalized = ''.join(c for c in normalized if unicodedata.category(c) != 'Mn')\n    # Convertir en minuscules\n    normalized = normalized.lower()\n    # Retirer les espaces et la ponctuation (tout ce qui n'est pas alphanumérique)\n    cleaned = re.sub(r'[^a-z0-9]', '', normalized)\n    # Vérifier si la chaîne nettoyée est un palindrome\n    return cleaned == cleaned[::-1]\n\n\n# Tests\nif __name__ == '__main__':\n    # Test 1 : palindrome simple avec accents et ponctuation\n    assert is_palindrome(\"A man, a plan, a canal: Panama\") == True\n\n    # Test 2 : non-palindrome\n    assert is_palindrome(\"hello\") == False\n\n    # Test 3 : palindrome avec accents\n    assert is_palindrome(\"A Santa at NASA\") == True\n\n    print(\"Tous les tests ont réussi.\")\n```",
+      "reflexion": "",
+      "logprobs": []
+    }
+  ]
+}

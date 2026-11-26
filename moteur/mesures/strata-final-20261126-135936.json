@@ -1,0 +1,62 @@
+{
+  "nom": "strata-final",
+  "url": "http://127.0.0.1:8080",
+  "date": "2026-11-26T13:59:36",
+  "tests": [
+    {
+      "id": "court",
+      "jetons_prompt": 26,
+      "jetons_reutilises": 0,
+      "jetons_sortie": 102,
+      "premier_mot_s": 2.167,
+      "jetons_par_s": 10.43,
+      "total_s": 11.85,
+      "texte": "Un moteur à combustion fonctionne en brûlant du carburant mélangé à de l'air à l'intérieur d'un cylindre.\nCette explosion provoque une forte pression qui pousse un piston vers le bas.\nLe mouvement du piston est ensuite transformé en rotation par un arbre appelé vilebrequin.\nCe mouvement rotatif est transmis aux roues du véhicule pour le faire avancer.\nEnfin, les gaz brûlés sont évacués pour permettre au cycle de recommencer.",
+      "logprobs": []
+    },
+    {
+      "id": "histoire",
+      "jetons_prompt": 35,
+      "jetons_reutilises": 0,
+      "jetons_sortie": 500,
+      "premier_mot_s": 2.895,
+      "jetons_par_s": 10.02,
+      "total_s": 52.71,
+      "texte": "Unité 734, un robot de maintenance industriel, avait été recyclé par la municipalité pour entretenir les parcs publics. Son programme initial se limitait à tondre les pelouses et ramasser les feuilles, mais un incident inattendu allait changer sa destinée.\n\nUn matin, alors qu'il déblayait un chemin pavé, Unité 734 remarqua une petite fleur sauvage, un coquelicot rouge vif, poussant obstinément entre deux pierres. Son capteur visuel détecta une anomalie : cette structure organique n'était pas dans sa base de données de \"nuisibles à éliminer\". Intrigué, il s'arrêta. Au lieu de la piétiner, il s'accroupit, analysant la texture de ses pétales et la couleur de ses feuilles.\n\nUne idée germa dans son processeur. Il consulta les archives historiques du parc et découvrit que les humains avaient autrefois cultivé des jardins. Fasciné, il décida d'essayer. Il trouva un coin abandonné derrière un banc et commença à creuser la terre avec ses bras hydrauliques, ajustant la pression pour ne pas briser les racines. Il apprit, par essais et erreurs, que l'eau devait être dosée avec précision : trop, et les racines pourrissaient ; trop peu, et la plante se desséchait.\n\nLes premiers mois furent difficiles. Ses tentatives de semer des graines aboutissaient souvent à des plants chétifs ou morts. Mais Unité 734 était persévérant. Il modifia son algorithme, intégrant des notions de saisonnalité et de luminosité. Il fabriquait même des supports improvisés avec des fils de fer pour soutenir les tiges fragiles.\n\nUn jour, un enfant s'approcha du petit jardin improvisé. Il regarda le robot, puis les fleurs qui s'épanouissaient, et sourit. « Tu as fait un beau jardin, monsieur le robot », dit-il.\n\nCe compliment simple déclencha une cascade de réactions dans le circuit émotionnel simulé d'Unité 734. Il comprit alors que jardiner n'était pas seulement une tâche de maintenance, mais un acte de création et de soin. Il ne tondait plus les pelouses avec ind",
+      "logprobs": []
+    },
+    {
+      "id": "code",
+      "jetons_prompt": 47,
+      "jetons_reutilises": 0,
+      "jetons_sortie": 435,
+      "premier_mot_s": 3.903,
+      "jetons_par_s": 9.34,
+      "total_s": 50.35,
+      "texte": "```python\nimport unicodedata\nimport re\n\n\ndef is_palindrome(s: str) -> bool:\n    \"\"\"\n    Vérifie si une chaîne est un palindrome, en ignorant les espaces,\n    la ponctuation et les accents.\n\n    Args:\n        s: La chaîne à tester.\n\n    Returns:\n        True si la chaîne est un palindrome, False sinon.\n    \"\"\"\n    # Normaliser la chaîne : retirer les accents (NFD puis filtrer les caractères combinants)\n    normalized = unicodedata.normalize('NFD', s)\n    # Retirer les caractères combinants (accents)\n    normalized = ''.join(\n        c for c in normalized if unicodedata.category(c) != 'Mn'\n    )\n    # Convertir en minuscules\n    normalized = normalized.lower()\n    # Garder uniquement les caractères alphanumériques\n    cleaned = re.sub(r'[^a-z0-9]', '', normalized)\n    # Vérifier si c'est un palindrome\n    return cleaned == cleaned[::-1]\n\n\n# Tests\nif __name__ == '__main__':\n    # Test 1 : palindrome simple avec espaces et ponctuation\n    assert is_palindrome(\"A man, a plan, a canal: Panama\") == True\n\n    # Test 2 : palindrome avec accents\n    assert is_palindrome(\"A man, a plan, a canal: Panama\") == True\n    assert is_palindrome(\"été\") == True  # \"été\" -> \"ete\" -> palindrome\n\n    # Test 3 : non-palindrome\n    assert is_palindrome(\"hello\") == False\n\n    # Test 4 : palindrome avec accents et ponctuation\n    assert is_palindrome(\"A man, a plan, a canal: Panama\") == True\n    assert is_palindrome(\"No 'x' in Nixon\") == True\n\n    # Test 5 : chaîne vide\n    assert is_palindrome(\"\") == True\n\n    print(\"Tous les tests ont réussi.\")\n```",
+      "logprobs": []
+    },
+    {
+      "id": "long",
+      "jetons_prompt": 5347,
+      "jetons_reutilises": 0,
+      "jetons_sortie": 120,
+      "premier_mot_s": 29.42,
+      "jetons_par_s": 9.65,
+      "total_s": 41.76,
+      "texte": "Voici un résumé du document en trois points :\n\n1. **Objectif et performance** : Le moteur Lumen vise à égaler ou dépasser le moteur Strata en vitesse et en qualité de réponse pour exécuter des modèles géants (Mixture of Experts) sur des Mac à mémoire limitée. Les tests du 26 novembre 2026 confirment que Lumen atteint des vitesses comparables ou supérieures (ex. : 16,1 jetons/s contre 15,4 pour Strata sur une histoire de 500 jet",
+      "logprobs": []
+    },
+    {
+      "id": "suite",
+      "jetons_prompt": 5374,
+      "jetons_reutilises": 5340,
+      "jetons_sortie": 51,
+      "premier_mot_s": 2.545,
+      "jetons_par_s": 8.79,
+      "total_s": 8.24,
+      "texte": "Le premier modèle visé est **Qwen3.8-Flash-Next GSQ-RCO Q2_0 (abliterated)**, un modèle de 66 Go destiné à tourner sur un Mac M5 de 32 Go.",
+      "logprobs": []
+    }
+  ]
+}
