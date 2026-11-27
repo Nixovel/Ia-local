@@ -93,14 +93,14 @@ class TestNoyaux(unittest.TestCase):
                 for a, b in zip(poids[proj], ref[proj]):
                     self.assertTrue(bool(mx.array_equal(a, b)), proj)
             ex.adopter(l, 1, [10, 11])
-            self.assertIn((l, 10), ex._places)
+            self.assertTrue(ex.en_cache(l, 10))
             ex.rendre_zones()
-            n = len(ex._libres)
+            n = ex.nb_libres()
             u = np.zeros((48, 512), np.int64)
             u[0, :5] = [5, 4, 3, 2, 1]
             self.assertEqual(ex.prechauffer(u), 5)
-            self.assertEqual(len(ex._libres), n - 5)
-            self.assertEqual(list(ex._places)[-1], (0, 0))                     # le plus demandé : le plus récent
+            self.assertEqual(ex.nb_libres(), n - 5)
+            self.assertEqual(ex.ordre()[-1], (0, 0))                     # le plus demandé : le plus récent
         finally:
             ex.fermer()
 

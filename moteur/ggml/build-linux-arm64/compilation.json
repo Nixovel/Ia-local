@@ -1,0 +1,255 @@
+{
+  "ggml": {
+    "depot": "https://github.com/ggml-org/ggml",
+    "etiquette": "v1.1.1",
+    "commit": "bb877c0c51f38c52ee2d5e41d58e3d0c20f3fed4",
+    "date": "2026-11-26T06:40:09Z",
+    "archive_sha256": "c8f34b9474cf802c2baa4c0f7eed11996ad38c08ac74b8a6060a07c31d154cf2",
+    "empreinte_arbre": "d8d4f2497b5b4cfe6e72b8bf3c2edcc0c37a163bc85ca5ddaa2316f069be89c9"
+  },
+  "systeme": "linux-arm64",
+  "cmake": "3.22.1",
+  "compilateur": "zig (aarch64-linux-gnu.2.28) : zig 0.17.1",
+  "chaine": {
+    "nom": "zig",
+    "cible": "aarch64-linux-gnu.2.28",
+    "hote": "darwin-arm64"
+  },
+  "variantes": {
+    "cpu": {
+      "options": [
+        "-G",
+        "Ninja",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DBUILD_SHARED_LIBS=ON",
+        "-DGGML_BACKEND_DL=ON",
+        "-DGGML_NATIVE=OFF",
+        "-DGGML_BUILD_TESTS=OFF",
+        "-DGGML_BUILD_EXAMPLES=OFF",
+        "-DGGML_CCACHE=OFF",
+        "-DGGML_OPENMP=OFF",
+        "-DGGML_OPENMP_FETCH=OFF",
+        "-DGGML_CPU_KLEIDIAI=OFF",
+        "-DGGML_BLAS=OFF",
+        "-DGGML_RPC=OFF",
+        "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
+        "-DGGML_METAL=OFF",
+        "-DGGML_VULKAN=OFF",
+        "-DGGML_CUDA=OFF",
+        "-DGGML_HIP=OFF",
+        "-DGGML_SYCL=OFF",
+        "-DGGML_MUSA=OFF",
+        "-DGGML_CANN=OFF",
+        "-DGGML_OPENCL=OFF",
+        "-DGGML_WEBGPU=OFF",
+        "-DGGML_ZDNN=OFF",
+        "-DGGML_ZENDNN=OFF",
+        "-DGGML_HEXAGON=OFF",
+        "-DGGML_VIRTGPU=OFF",
+        "-DGGML_OPENVINO=OFF",
+        "-DGGML_CPU=ON",
+        "-DGGML_CPU_ALL_VARIANTS=ON",
+        "-DCMAKE_TOOLCHAIN_FILE=/Users/arthur/Documents/projet/Ia-local/moteur/ggml/travail/linux-arm64/chaine-zig/chaine.cmake",
+        "-DCMAKE_SHARED_LINKER_FLAGS=-s",
+        "-DCMAKE_MODULE_LINKER_FLAGS=-s",
+        "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON",
+        "-DCMAKE_INSTALL_RPATH=$ORIGIN",
+        "-DCMAKE_MAKE_PROGRAM=/Users/arthur/Library/Android/sdk/cmake/3.22.1/bin/ninja"
+      ],
+      "fichiers": [
+        "libggml-cpu-armv8.0_1.so",
+        "libggml-cpu-armv8.2_1.so",
+        "libggml-cpu-armv8.2_2.so",
+        "libggml-cpu-armv8.2_3.so",
+        "libggml-cpu-armv8.6_1.so",
+        "libggml-cpu-armv8.6_2.so",
+        "libggml-cpu-armv9.2_1.so",
+        "libggml-cpu-armv9.2_2.so",
+        "libggml-base.so",
+        "libggml-base.so.1",
+        "libggml-base.so.1.1.1",
+        "libggml.so",
+        "libggml.so.1",
+        "libggml.so.1.1.1"
+      ],
+      "duree_s": 35.2,
+      "date": "2026-11-27T10:11:25+00:00"
+    }
+  },
+  "fichiers": {
+    "libggml-base.so.1.1.1": {
+      "octets": 898888,
+      "sha256": "37232d5e5931188afcff0a0b466b86a5f90f68d99c28e0667058a34ec731025c",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libm.so.6",
+          "libc.so.6",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.27"
+        }
+      }
+    },
+    "libggml-cpu-armv8.0_1.so": {
+      "octets": 969688,
+      "sha256": "98fbe002070d85dab426b40bbdce0e39e0ae90f6a03afa13ffb98dd1b804a75d",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libggml-base.so.1",
+          "libm.so.6",
+          "libc.so.6",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.27"
+        }
+      }
+    },
+    "libggml-cpu-armv8.2_1.so": {
+      "octets": 989224,
+      "sha256": "99ba4b5f85b6a6d20000662de509504b5bff129d696147a6cf58dc019578f137",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libggml-base.so.1",
+          "libm.so.6",
+          "libc.so.6",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.27"
+        }
+      }
+    },
+    "libggml-cpu-armv8.2_2.so": {
+      "octets": 987928,
+      "sha256": "bd33700a89b78be9190266bdfb88e3c1067b2bc578a8a67efe9d2446ad4da86a",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libggml-base.so.1",
+          "libm.so.6",
+          "libc.so.6",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.27"
+        }
+      }
+    },
+    "libggml-cpu-armv8.2_3.so": {
+      "octets": 995536,
+      "sha256": "527fe76a256d46a5f99835edd196eb723806f701e8863a477c0f378ba2565c4a",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libggml-base.so.1",
+          "libm.so.6",
+          "libc.so.6",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.27"
+        }
+      }
+    },
+    "libggml-cpu-armv8.6_1.so": {
+      "octets": 1014656,
+      "sha256": "acf3b3c6c53754c522016c344a3dd295f72c3d101478db471c4f835e8d6d374f",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libggml-base.so.1",
+          "libm.so.6",
+          "libc.so.6",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.27"
+        }
+      }
+    },
+    "libggml-cpu-armv8.6_2.so": {
+      "octets": 1013216,
+      "sha256": "571a8fbb0e97f69f5683ba79c12cfb0803433e335240a2a7420dccc968d25444",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libggml-base.so.1",
+          "libm.so.6",
+          "libc.so.6",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.27"
+        }
+      }
+    },
+    "libggml-cpu-armv9.2_1.so": {
+      "octets": 1013216,
+      "sha256": "6b55d8cbbb36856ec189897d389f08f74728d9d030011846e7af29bf50bf611f",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libggml-base.so.1",
+          "libm.so.6",
+          "libc.so.6",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.27"
+        }
+      }
+    },
+    "libggml-cpu-armv9.2_2.so": {
+      "octets": 1013216,
+      "sha256": "57cc29bf3adeb1ae09a3e8ade4b5cda8e1a30656b683dbffd3789dd4a02e923d",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libggml-base.so.1",
+          "libm.so.6",
+          "libc.so.6",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.27"
+        }
+      }
+    },
+    "libggml.so.1.1.1": {
+      "octets": 260960,
+      "sha256": "bd12a409f1c5023e2c7061d2d5f7eaf1131447dafc370039f2395ac50b80839e",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libggml-base.so.1",
+          "libc.so.6",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.17"
+        }
+      }
+    }
+  },
+  "liens": {
+    "libggml-base.so": "libggml-base.so.1",
+    "libggml-base.so.1": "libggml-base.so.1.1.1",
+    "libggml.so": "libggml.so.1",
+    "libggml.so.1": "libggml.so.1.1.1"
+  }
+}

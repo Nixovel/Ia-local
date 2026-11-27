@@ -1,0 +1,68 @@
+{
+  "date": "2026-11-27T00:31:51",
+  "machine": "arm64",
+  "processeur": "Apple M5",
+  "python": "3.15.2",
+  "lot": "C2",
+  "conditions": "nice -n 19, au plus 2 fils ; machine chargée pendant la mesure (charge moyenne 7 : un autre agent calculait sur le processeur à ~340 %)",
+  "mesure_precedente_machine_peu_chargee": {
+    "date": "2026-11-26T23:40",
+    "jetons": 300,
+    "fils=1": {"sans_rejeu_total_us": 3923.7, "rejoue_appel_us": 65.0, "rejoue_total_us": 203.1, "rejoue_calcul_us": 130.9, "rejoue_cadre_us": 72.2},
+    "fils=2": {"sans_rejeu_total_us": 4248.8, "rejoue_appel_us": 60.0, "rejoue_total_us": 248.1, "rejoue_calcul_us": 178.2, "rejoue_cadre_us": 69.9},
+    "reference_lot_S3": "mesures/ggml-ctypes-20261126.json : graphe ctypes brut de 28 couches réutilisé, 149,5 µs (1 fil) et 216,8 µs (2 fils)"
+  },
+  "lecture": "appel = l'étape rejouée rend la main (entrées, rebranchement, mise en file) ; total = jusqu'aux logits lus par vers_numpy ; calcul = temps dans le fil de calcul (ordonnanceur ggml compris) ; cadre = total − calcul. Sans rejeu, le Python reconstruit les ~1 000 nœuds à chaque jeton (8 à 9 ms ici) : c'est ce que le rejeu supprime.",
+  "modele": {
+    "couches": 28,
+    "d": 64,
+    "tetes": 2,
+    "tetes_kv": 1,
+    "dim_tete": 32,
+    "ffn": 128,
+    "vocab": 512,
+    "fenetre_kv": 256,
+    "poids": "Q8_0",
+    "cache": "f16"
+  },
+  "jetons": 600,
+  "mesures": {
+    "fils=1": {
+      "sans_rejeu": {
+        "appel_us": 2916.6,
+        "total_us": 8911.5,
+        "calcul_us": 417.8,
+        "cadre_us": 8493.7,
+        "premier_jeton_us": 11585.7
+      },
+      "rejoue": {
+        "appel_us": 93.0,
+        "total_us": 306.7,
+        "calcul_us": 188.4,
+        "cadre_us": 118.3,
+        "premier_jeton_us": 11628.7,
+        "noeuds_ggml": 996,
+        "tracages": 1
+      }
+    },
+    "fils=2": {
+      "sans_rejeu": {
+        "appel_us": 3237.0,
+        "total_us": 10175.3,
+        "calcul_us": 539.2,
+        "cadre_us": 9636.1,
+        "premier_jeton_us": 7312.3
+      },
+      "rejoue": {
+        "appel_us": 157.5,
+        "total_us": 554.7,
+        "calcul_us": 370.0,
+        "cadre_us": 184.7,
+        "premier_jeton_us": 13182.0,
+        "noeuds_ggml": 996,
+        "tracages": 1
+      }
+    }
+  },
+  "critere": "construction + lancement d'un graphe de génération réutilisé < 1 ms (total_us rejoué)"
+}

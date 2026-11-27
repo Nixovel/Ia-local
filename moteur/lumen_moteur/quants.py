@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import grilles_iq as G
 from .gguf import Gguf
 
 f32 = np.float32
@@ -56,6 +57,25 @@ def _q2_0(o):                    # 64 poids : d fp16, 16 octets de codes 2 bits 
     qs = b[:, 2:18]
     codes = np.stack([(qs >> s) & 3 for s in (0, 2, 4, 6)], axis=-1).reshape(-1, 64)   # poids j = octet j//4, bits 2·(j%4)
     return ((codes.astype(f32) - f32(1)) * _h(b[:, 0:2])).reshape(-1)
+
+
+# MXFP4 (gpt-oss, lot A7) : valeurs E2M1 doublées (0 ; 0,5 ; 1 ; 1,5 ; 2 ; 3 ; 4 ; 6, puis leurs opposés : bit 3 = signe)
+K_FP4 = np.array([0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12], f32)
+
+
+def _e8m0_moitie(e: np.ndarray) -> np.ndarray:
+    """Échelle E8M0 (un octet e : 2^(e − 127)) divisée par 2, pour aller avec K_FP4 doublée : 2^(e − 128) en float32,
+    exacte, sous-normale pour e = 0 et 1 (motifs 0x00200000 et 0x00400000), construite par ses bits comme dans ggml."""
+    e = e.astype(np.uint32)
+    bits = np.where(e < 2, np.uint32(0x00200000) << np.minimum(e, 1), (np.maximum(e, 2) - 1) << 23)
+    return bits.astype(np.uint32).view(f32)
+
+
+def _mxfp4(o):                   # 32 poids, 17 o : e (E8M0) | 16 o de quartets ; w = K_FP4[q]·2^(e − 128)
+    b = _blocs(o, 17)
+    qs = b[:, 1:17]
+    q = np.concatenate([qs & 0xF, qs >> 4], axis=1)          # quartets bas : poids 0 à 15, hauts : 16 à 31
+    return (K_FP4[q] * _e8m0_moitie(b[:, 0])[:, None]).reshape(-1)
 
 
 def _iq4_nl(o):                  # 32 poids : d fp16, 16 octets de quartets ; w = d·K[q]
@@ -224,11 +244,133 @@ def _q2_k(o):
     return (dl[:, :, None] * q - ml[:, :, None]).reshape(-1)
 
 
+# ---------- i-quants : super-blocs de 256 poids lus par paquets de 8 (IQ1, IQ2) ou de 4 (IQ3) dans une grille de
+# ggml (grilles_iq.py ; docs/formats.md, annexe C). Formules de dequantize_row_iq* de ggml, dans le même ordre :
+# échelle d·(0,5 + s)·0,25 (IQ2), d·(0,5 + s)·0,5 (IQ3_XXS), d·(1 + 2s) (IQ3_S), d·(2s + 1) (IQ1) ; puis
+# poids = échelle × (± valeur de la grille). Le signe est appliqué à la valeur de la grille avant le produit, ce qui
+# donne le même float32 que ggml, (échelle × valeur) × ±1 : l'arrondi au plus proche est symétrique.
+
+def _signes(octets: np.ndarray) -> np.ndarray:
+    """(n, k) octets de signes → (n, 8k) float32 ±1 : bit j de l'octet i = poids 8i + j (bit à 1 = négatif)."""
+    bits = np.unpackbits(np.ascontiguousarray(octets), axis=1, bitorder="little")
+    return f32(1) - f32(2) * bits.astype(f32)
+
+
+def _signes7(mots: np.ndarray, n: int) -> np.ndarray:
+    """IQ2_XXS, IQ3_XXS : 4 × 7 bits de signes par mot de 32 bits (n, 8) → (n, 256) float32 ±1 (ksigns_iq2xs)."""
+    s7 = (mots[:, :, None] >> np.array([0, 7, 14, 21], np.uint32)) & np.uint32(0x7F)
+    return _signes(G.signes7(s7).reshape(n, 32))
+
+
+def _echelles4(sc: np.ndarray) -> np.ndarray:
+    """(n, k) octets de deux échelles de 4 bits → (n, 2k) float32 : quartet bas puis quartet haut de chaque octet."""
+    return np.stack([sc & 0xF, sc >> 4], axis=2).reshape(sc.shape[0], -1).astype(f32)
+
+
+def _iq2_xxs(o):                 # 256 poids, 66 o : d | 8 × (4 indices de grille | 4 × 7 bits de signes + échelle 4 bits)
+    b = _blocs(o, 66)
+    n = b.shape[0]
+    mots = np.ascontiguousarray(b[:, 2:66]).view("<u4").reshape(n, 8, 2)
+    db = _h(b[:, 0:2]) * (f32(0.5) + (mots[:, :, 1] >> 28).astype(f32)) * f32(0.25)          # (n, 8) par 32 poids
+    idx = b[:, 2:66].reshape(n, 8, 8)[:, :, 0:4]                                               # (n, 8, 4)
+    v = G.grille("iq2xxs")[idx].reshape(n, 8, 32) * _signes7(mots[:, :, 1], n).reshape(n, 8, 32)
+    return (db[:, :, None] * v).reshape(-1)
+
+
+def _iq2_xs(o):                  # 256 poids, 74 o : d | 32 × u16 (9 bits d'indice, 7 bits de signes) | 8 o d'échelles
+    b = _blocs(o, 74)
+    n = b.shape[0]
+    q = np.ascontiguousarray(b[:, 2:66]).view("<u2")                                           # (n, 32)
+    db = _h(b[:, 0:2]) * (f32(0.5) + _echelles4(b[:, 66:74])) * f32(0.25)                      # (n, 16) par 16 poids
+    v = G.grille("iq2xs")[q & 511].reshape(n, 16, 16) * _signes(G.signes7(q >> 9)).reshape(n, 16, 16)
+    return (db[:, :, None] * v).reshape(-1)
+
+
+def _iq2_s(o):                   # 256 poids, 82 o : d | qs[32] | signes[32] | qh[8] (2 bits hauts) | échelles[8]
+    b = _blocs(o, 82)
+    n = b.shape[0]
+    hauts = (b[:, 66:74, None] >> np.array([0, 2, 4, 6], np.uint8)) & 3                        # (n, 8, 4)
+    idx = b[:, 2:34].astype(np.int32) | (hauts.reshape(n, 32).astype(np.int32) << 8)
+    db = _h(b[:, 0:2]) * (f32(0.5) + _echelles4(b[:, 74:82])) * f32(0.25)                      # (n, 16)
+    v = G.grille("iq2s")[idx].reshape(n, 16, 16) * _signes(b[:, 34:66]).reshape(n, 16, 16)
+    return (db[:, :, None] * v).reshape(-1)
+
+
+def _iq3_xxs(o):                 # 256 poids, 98 o : d | 64 indices de grille | 8 × u32 (4 × 7 bits de signes + échelle)
+    b = _blocs(o, 98)
+    n = b.shape[0]
+    mots = np.ascontiguousarray(b[:, 66:98]).view("<u4")                                       # (n, 8)
+    db = _h(b[:, 0:2]) * (f32(0.5) + (mots >> 28).astype(f32)) * f32(0.5)                      # (n, 8) par 32 poids
+    v = G.grille("iq3xxs")[b[:, 2:66]].reshape(n, 8, 32) * _signes7(mots, n).reshape(n, 8, 32)
+    return (db[:, :, None] * v).reshape(-1)
+
+
+def _iq3_s(o):                   # 256 poids, 110 o : d | qs[64] | qh[8] (9e bit) | signes[32] | échelles[4]
+    b = _blocs(o, 110)
+    n = b.shape[0]
+    neuvieme = np.unpackbits(np.ascontiguousarray(b[:, 66:74]), axis=1, bitorder="little")    # (n, 64)
+    idx = b[:, 2:66].astype(np.int32) | (neuvieme.astype(np.int32) << 8)
+    db = _h(b[:, 0:2]) * (f32(1) + f32(2) * _echelles4(b[:, 106:110]))                         # (n, 8) par 32 poids
+    v = G.grille("iq3s")[idx].reshape(n, 8, 32) * _signes(b[:, 74:106]).reshape(n, 8, 32)
+    return (db[:, :, None] * v).reshape(-1)
+
+
+def _iq1_s(o):                   # 256 poids, 50 o : d | qs[32] | 8 × u16 (4 × 3 bits hauts, échelle 3 bits, signe du décalage)
+    b = _blocs(o, 50)
+    n = b.shape[0]
+    qh = np.ascontiguousarray(b[:, 34:50]).view("<u2").astype(np.int32)                        # (n, 8)
+    dl = _h(b[:, 0:2]) * (2 * ((qh >> 12) & 7) + 1).astype(f32)                                # (n, 8) par 32 poids
+    decalage = np.where(qh & 0x8000, f32(-0.125), f32(0.125))
+    idx = b[:, 2:34].astype(np.int32).reshape(n, 8, 4) | (((qh[:, :, None] >> np.array([0, 3, 6, 9])) & 7) << 8)
+    v = G.grille("iq1s")[idx].reshape(n, 8, 32) + decalage[:, :, None]
+    return (dl[:, :, None] * v).reshape(-1)
+
+
+def _iq1_m(o):                   # 256 poids, 56 o : qs[32] | qh[16] (3 bits hauts + signe du décalage, par 8) | 4 × u16
+    b = _blocs(o, 56)
+    n = b.shape[0]
+    sc = np.ascontiguousarray(b[:, 48:56]).view("<u2")                                         # (n, 4)
+    bits_d = (sc[:, 0] >> 12) | ((sc[:, 1] >> 8) & 0xF0) | ((sc[:, 2] >> 4) & 0xF00) | (sc[:, 3] & 0xF000)
+    d = np.ascontiguousarray(bits_d.astype("<u2")).view("<f2").astype(f32)[:, None]            # d : 4 quartets hauts
+    s = (sc.astype(np.int32)[:, :, None] >> np.array([0, 3, 6, 9])) & 7                         # (n, 4, 4)
+    dl = d * (2 * s.reshape(n, 16) + 1).astype(f32)                                            # (n, 16) par 16 poids
+    qh = b[:, 32:48].astype(np.int32)
+    quartets = np.stack([qh & 0xF, qh >> 4], axis=2).reshape(n, 32)                            # un par entrée de 8
+    idx = b[:, 0:32].astype(np.int32) | ((quartets & 7) << 8)
+    v = G.grille("iq1s")[idx] + np.where(quartets & 8, f32(-0.125), f32(0.125))[:, :, None]    # (n, 32, 8)
+    return (dl[:, :, None] * v.reshape(n, 16, 16)).reshape(-1)
+
+
+def _par_paquets(fn, octets_bloc: int):
+    """Décodage par paquets d'environ 4 M de poids : les tableaux temporaires des i-quants (indices, signes, grille)
+    pèsent ~8 fois la sortie ; une grande matrice (tête de sortie, plongements) ne doit pas les créer d'un coup."""
+    def decode(o):
+        b = _blocs(o, octets_bloc)
+        pas = (1 << 22) // 256
+        if b.shape[0] <= pas:
+            return fn(b)
+        sortie = np.empty(b.shape[0] * 256, f32)
+        for a in range(0, b.shape[0], pas):
+            sortie[a * 256 : (a + pas) * 256] = fn(b[a : a + pas])
+        return sortie
+    return decode
+
+
+IQ_GRILLES = {"IQ2_XXS": (_iq2_xxs, 66), "IQ2_XS": (_iq2_xs, 74), "IQ2_S": (_iq2_s, 82), "IQ3_XXS": (_iq3_xxs, 98),
+              "IQ3_S": (_iq3_s, 110), "IQ1_S": (_iq1_s, 50), "IQ1_M": (_iq1_m, 56)}
+
 DECODEURS = {
     "F32": _f32, "F16": _f16, "BF16": _bf16, "Q8_0": _q8_0, "Q2_0": _q2_0, "IQ4_NL": _iq4_nl, "IQ4_XS": _iq4_xs,
     "Q3_K": _q3_k, "Q4_K": _q4_k, "Q5_K": _q5_k, "Q6_K": _q6_k,
     "Q4_0": _q4_0, "Q4_1": _q4_1, "Q5_0": _q5_0, "Q5_1": _q5_1, "Q8_1": _q8_1, "Q2_K": _q2_k,
+    **{nom: _par_paquets(fn, ob) for nom, (fn, ob) in IQ_GRILLES.items()},
+    "MXFP4": _mxfp4,
 }
+
+# Décodeurs écrits et vérifiés contre ggml mais pas encore inscrits dans DECODEURS (un format nouveau y passe d'abord,
+# le temps d'adapter tests/fabrique.py, qui tire ses formats « tous » de DECODEURS) : vide depuis l'inscription de
+# MXFP4 (lot A7, 27/11/2026 : tirage dans fabrique.poids_aleatoires, 25 formats).
+DECODEURS_A_INSCRIRE: dict = {}
 
 
 def decoder(nom_type: str, octets) -> np.ndarray:

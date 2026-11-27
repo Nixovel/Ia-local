@@ -1,0 +1,4232 @@
+{
+  "nom": "strata-iq3xxs",
+  "url": "http://127.0.0.1:8080",
+  "date": "2026-11-26T18:57:37",
+  "tests": [
+    {
+      "id": "court",
+      "jetons_prompt": 26,
+      "jetons_reutilises": 0,
+      "jetons_sortie": 103,
+      "premier_mot_s": 2.417,
+      "jetons_par_s": 10.0,
+      "total_s": 12.61,
+      "texte": "Le moteur à combustion fonctionne en aspirant un mélange d'air et de carburant dans un cylindre. Ce mélange est ensuite comprimé par un piston qui remonte. Une étincelle provoque alors une petite explosion qui pousse violemment le piston vers le bas. Ce mouvement de descente fait tourner un vilebrequin, transformant l'énergie de l'explosion en mouvement mécanique. Enfin, les gaz brûlés sont évacués pour laisser place à un nouveau cycle.",
+      "reflexion": "",
+      "logprobs": [
+        {
+          "jeton": "Le",
+          "logprob": -0.742916,
+          "top": [
+            [
+              "Le",
+              -0.742916
+            ],
+            [
+              "Un",
+              -0.801931
+            ],
+            [
+              "L",
+              -3.395521
+            ],
+            [
+              "1",
+              -4.838407
+            ],
+            [
+              "Dans",
+              -4.874195
+            ]
+          ]
+        },
+        {
+          "jeton": " moteur",
+          "logprob": -0.021692,
+          "top": [
+            [
+              " moteur",
+              -0.021692
+            ],
+            [
+              " cycle",
+              -5.042888
+            ],
+            [
+              " carbur",
+              -5.391945
+            ],
+            [
+              " processus",
+              -6.123406
+            ],
+            [
+              " mélange",
+              -6.240395
+            ]
+          ]
+        },
+        {
+          "jeton": " à",
+          "logprob": -0.345998,
+          "top": [
+            [
+              " à",
+              -0.345998
+            ],
+            [
+              " fonctionne",
+              -3.021115
+            ],
+            [
+              " aspire",
+              -3.090414
+            ],
+            [
+              " commence",
+              -3.207045
+            ],
+            [
+              " transform",
+              -3.208705
+            ]
+          ]
+        },
+        {
+          "jeton": " combustion",
+          "logprob": -0.003604,
+          "top": [
+            [
+              " combustion",
+              -0.003604
+            ],
+            [
+              " essence",
+              -6.220157
+            ],
+            [
+              " explosion",
+              -8.066926
+            ],
+            [
+              " combust",
+              -8.485419
+            ],
+            [
+              " combustible",
+              -8.579379
+            ]
+          ]
+        },
+        {
+          "jeton": " fonctionne",
+          "logprob": -0.81927,
+          "top": [
+            [
+              " fonctionne",
+              -0.81927
+            ],
+            [
+              " transform",
+              -1.690211
+            ],
+            [
+              " interne",
+              -1.88453
+            ],
+            [
+              " commence",
+              -2.833094
+            ],
+            [
+              " convert",
+              -3.268032
+            ]
+          ]
+        },
+        {
+          "jeton": " en",
+          "logprob": -0.234397,
+          "top": [
+            [
+              " en",
+              -0.234397
+            ],
+            [
+              " grâce",
+              -2.121804
+            ],
+            [
+              " principalement",
+              -3.391581
+            ],
+            [
+              " par",
+              -4.053074
+            ],
+            [
+              " selon",
+              -4.441789
+            ]
+          ]
+        },
+        {
+          "jeton": " aspir",
+          "logprob": -1.035293,
+          "top": [
+            [
+              " aspir",
+              -1.035293
+            ],
+            [
+              " brû",
+              -1.088478
+            ],
+            [
+              " transform",
+              -1.959156
+            ],
+            [
+              " quatre",
+              -4.03842
+            ],
+            [
+              " mélange",
+              -4.073742
+            ]
+          ]
+        },
+        {
+          "jeton": "ant",
+          "logprob": -0.0009,
+          "top": [
+            [
+              "ant",
+              -0.0009
+            ],
+            [
+              "ating",
+              -8.906265
+            ],
+            [
+              " un",
+              -9.293327
+            ],
+            [
+              "er",
+              -9.513673
+            ],
+            [
+              " de",
+              -9.967697
+            ]
+          ]
+        },
+        {
+          "jeton": " un",
+          "logprob": -0.092905,
+          "top": [
+            [
+              " un",
+              -0.092905
+            ],
+            [
+              " de",
+              -2.529576
+            ],
+            [
+              " dans",
+              -5.827742
+            ],
+            [
+              " une",
+              -6.863014
+            ],
+            [
+              " d",
+              -6.946578
+            ]
+          ]
+        },
+        {
+          "jeton": " mélange",
+          "logprob": -0.000579,
+          "top": [
+            [
+              " mélange",
+              -0.000579
+            ],
+            [
+              " air",
+              -9.152841
+            ],
+            [
+              " mixture",
+              -9.160947
+            ],
+            [
+              " mél",
+              -9.219546
+            ],
+            [
+              " mé",
+              -10.209166
+            ]
+          ]
+        },
+        {
+          "jeton": " d",
+          "logprob": -0.047743,
+          "top": [
+            [
+              " d",
+              -0.047743
+            ],
+            [
+              " de",
+              -3.131649
+            ],
+            [
+              " composé",
+              -6.891391
+            ],
+            [
+              " air",
+              -7.246307
+            ],
+            [
+              " précis",
+              -8.95622
+            ]
+          ]
+        },
+        {
+          "jeton": "'",
+          "logprob": -0.047517,
+          "top": [
+            [
+              "'",
+              -0.047517
+            ],
+            [
+              "’",
+              -3.099887
+            ],
+            [
+              " air",
+              -7.328372
+            ],
+            [
+              "air",
+              -9.127416
+            ],
+            [
+              "-air",
+              -9.372384
+            ]
+          ]
+        },
+        {
+          "jeton": "air",
+          "logprob": -0.008868,
+          "top": [
+            [
+              "air",
+              -0.008868
+            ],
+            [
+              "ess",
+              -4.79646
+            ],
+            [
+              "oxy",
+              -9.533914
+            ],
+            [
+              "airs",
+              -9.687162
+            ],
+            [
+              "aire",
+              -9.804489
+            ]
+          ]
+        },
+        {
+          "jeton": " et",
+          "logprob": -0.001129,
+          "top": [
+            [
+              " et",
+              -0.001129
+            ],
+            [
+              ",",
+              -7.81574
+            ],
+            [
+              " essence",
+              -8.16024
+            ],
+            [
+              " de",
+              -9.511286
+            ],
+            [
+              " frais",
+              -10.181328
+            ]
+          ]
+        },
+        {
+          "jeton": " de",
+          "logprob": -0.035643,
+          "top": [
+            [
+              " de",
+              -0.035643
+            ],
+            [
+              " d",
+              -3.363621
+            ],
+            [
+              " essence",
+              -8.577274
+            ],
+            [
+              " carbur",
+              -9.002762
+            ],
+            [
+              " combustible",
+              -11.262404
+            ]
+          ]
+        },
+        {
+          "jeton": " carbur",
+          "logprob": -0.019811,
+          "top": [
+            [
+              " carbur",
+              -0.019811
+            ],
+            [
+              " combustible",
+              -4.030885
+            ],
+            [
+              " essence",
+              -7.938755
+            ],
+            [
+              " fuel",
+              -8.251446
+            ],
+            [
+              " combust",
+              -8.306577
+            ]
+          ]
+        },
+        {
+          "jeton": "ant",
+          "logprob": -0.000613,
+          "top": [
+            [
+              "ant",
+              -0.000613
+            ],
+            [
+              "é",
+              -9.313634
+            ],
+            [
+              "ateur",
+              -9.521802
+            ],
+            [
+              "at",
+              -9.779195
+            ],
+            [
+              "ate",
+              -9.781836
+            ]
+          ]
+        },
+        {
+          "jeton": " dans",
+          "logprob": -0.068442,
+          "top": [
+            [
+              " dans",
+              -0.068442
+            ],
+            [
+              " à",
+              -3.013233
+            ],
+            [
+              ".",
+              -5.246478
+            ],
+            [
+              ",",
+              -5.403288
+            ],
+            [
+              " liquide",
+              -7.055353
+            ]
+          ]
+        },
+        {
+          "jeton": " un",
+          "logprob": -0.741063,
+          "top": [
+            [
+              " un",
+              -0.741063
+            ],
+            [
+              " une",
+              -1.33039
+            ],
+            [
+              " ses",
+              -2.291383
+            ],
+            [
+              " le",
+              -2.885388
+            ],
+            [
+              " la",
+              -2.952376
+            ]
+          ]
+        },
+        {
+          "jeton": " cyl",
+          "logprob": -0.014169,
+          "top": [
+            [
+              " cyl",
+              -0.014169
+            ],
+            [
+              " espace",
+              -5.727378
+            ],
+            [
+              " compart",
+              -5.810335
+            ],
+            [
+              " cylinder",
+              -6.020533
+            ],
+            [
+              " piston",
+              -6.106792
+            ]
+          ]
+        },
+        {
+          "jeton": "indre",
+          "logprob": -0.00027,
+          "top": [
+            [
+              "indre",
+              -0.00027
+            ],
+            [
+              "ind",
+              -9.557376
+            ],
+            [
+              "ondre",
+              -9.712954
+            ],
+            [
+              "itre",
+              -10.565728
+            ],
+            [
+              "indr",
+              -10.723623
+            ]
+          ]
+        },
+        {
+          "jeton": ".",
+          "logprob": -0.087013,
+          "top": [
+            [
+              ".",
+              -0.087013
+            ],
+            [
+              " fermé",
+              -2.923307
+            ],
+            [
+              " pour",
+              -5.523846
+            ],
+            [
+              " grâce",
+              -5.557735
+            ],
+            [
+              ",",
+              -5.584068
+            ]
+          ]
+        },
+        {
+          "jeton": " Ce",
+          "logprob": -0.709985,
+          "top": [
+            [
+              " Ce",
+              -0.709985
+            ],
+            [
+              "\n",
+              -0.866968
+            ],
+            [
+              " Ensuite",
+              -3.281072
+            ],
+            [
+              " Une",
+              -4.616671
+            ],
+            [
+              "\n\n",
+              -4.651441
+            ]
+          ]
+        },
+        {
+          "jeton": " mélange",
+          "logprob": -0.004011,
+          "top": [
+            [
+              " mélange",
+              -0.004011
+            ],
+            [
+              " mixture",
+              -6.869739
+            ],
+            [
+              " piston",
+              -7.186329
+            ],
+            [
+              " gaz",
+              -7.550941
+            ],
+            [
+              " pist",
+              -8.52103
+            ]
+          ]
+        },
+        {
+          "jeton": " est",
+          "logprob": -0.003973,
+          "top": [
+            [
+              " est",
+              -0.003973
+            ],
+            [
+              " ensuite",
+              -6.845127
+            ],
+            [
+              " se",
+              -7.733405
+            ],
+            [
+              " gaze",
+              -8.200858
+            ],
+            [
+              " comprim",
+              -8.33965
+            ]
+          ]
+        },
+        {
+          "jeton": " ensuite",
+          "logprob": -0.002974,
+          "top": [
+            [
+              " ensuite",
+              -0.002974
+            ],
+            [
+              " comprim",
+              -6.557164
+            ],
+            [
+              " alors",
+              -6.953429
+            ],
+            [
+              " compress",
+              -9.103612
+            ],
+            [
+              " fortement",
+              -9.439892
+            ]
+          ]
+        },
+        {
+          "jeton": " comprim",
+          "logprob": -0.106087,
+          "top": [
+            [
+              " comprim",
+              -0.106087
+            ],
+            [
+              " compress",
+              -2.699353
+            ],
+            [
+              " fortement",
+              -3.798786
+            ],
+            [
+              " vio",
+              -6.224854
+            ],
+            [
+              " écr",
+              -6.664532
+            ]
+          ]
+        },
+        {
+          "jeton": "é",
+          "logprob": -0.000804,
+          "top": [
+            [
+              "é",
+              -0.000804
+            ],
+            [
+              "ée",
+              -8.417593
+            ],
+            [
+              " par",
+              -8.668966
+            ],
+            [
+              "ier",
+              -9.985172
+            ],
+            [
+              "ét",
+              -10.067498
+            ]
+          ]
+        },
+        {
+          "jeton": " par",
+          "logprob": -0.427792,
+          "top": [
+            [
+              " par",
+              -0.427792
+            ],
+            [
+              " pour",
+              -1.960341
+            ],
+            [
+              " fortement",
+              -3.135744
+            ],
+            [
+              " à",
+              -3.633888
+            ],
+            [
+              ",",
+              -3.672159
+            ]
+          ]
+        },
+        {
+          "jeton": " un",
+          "logprob": -0.26704,
+          "top": [
+            [
+              " un",
+              -0.26704
+            ],
+            [
+              " le",
+              -1.870031
+            ],
+            [
+              " la",
+              -2.657558
+            ],
+            [
+              " une",
+              -5.218265
+            ],
+            [
+              " l",
+              -5.62408
+            ]
+          ]
+        },
+        {
+          "jeton": " piston",
+          "logprob": -0.009967,
+          "top": [
+            [
+              " piston",
+              -0.009967
+            ],
+            [
+              " pist",
+              -4.734437
+            ],
+            [
+              " mouvement",
+              -7.503373
+            ],
+            [
+              "活塞",
+              -8.086312
+            ],
+            [
+              " Pist",
+              -10.136011
+            ]
+          ]
+        },
+        {
+          "jeton": " qui",
+          "logprob": -0.620041,
+          "top": [
+            [
+              " qui",
+              -0.620041
+            ],
+            [
+              " pour",
+              -1.006548
+            ],
+            [
+              ",",
+              -3.342708
+            ],
+            [
+              " afin",
+              -3.759266
+            ],
+            [
+              " avant",
+              -3.977417
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "histoire",
+      "jetons_prompt": 35,
+      "jetons_reutilises": 0,
+      "jetons_sortie": 500,
+      "premier_mot_s": 2.638,
+      "jetons_par_s": 10.02,
+      "total_s": 52.45,
+      "texte": "Unit 734, un modèle de maintenance industrielle, n’était pas conçu pour la délicatesse. Ses bras hydrauliques pouvaient soulever des tonnes de métal, mais ils tremblaient légèrement lorsqu’ils tenaient une simple graine de basilic. Son propriétaire, un vieux botaniste nommé Élias, avait décidé de lui confier le jardin abandonné derrière sa maison.\n\n« La vie n’est pas une équation, Unit 734 », disait Élias en ajustant ses lunettes. « C’est une conversation. »\n\nAu début, le robot suivait les instructions à la lettre. Il mesurait l’humidité du sol au millimètre près, calculait l’angle d’incidence du soleil et arrosait les plants avec une précision chirurgicale. Les tomates poussaient, mais elles étaient fades, sans saveur. Élias secouait la tête. « Tu nourris le sol, mais tu n’écoutes pas la plante. »\n\nUn matin, après une pluie inattendue, Unit 734 remarqua que les feuilles de menthe étaient courbées vers le bas, non pas par manque d’eau, mais par excès. Son algorithme lui ordonnait d’arroser davantage, mais ses capteurs tactiles détectèrent la lourdeur humide de la terre. Pour la première fois, il ignora la directive logique. Il retira ses mains de la terre et attendit. Il observa. Il écouta le craquement léger des tiges sous le vent.\n\nIl comprit alors que le jardinage n’était pas une tâche à accomplir, mais un rythme à suivre. Il commença à toucher les feuilles avec une pression minimale, presque comme une caresse. Il apprit à sentir la différence entre une feuille saine, ferme et brillante, et une feuille malade, molle et terne. Il découvrit que certaines plantes aimaient l’ombre, d’autres le soleil brûlant, et qu’il devait adapter son approche à chaque individu, pas à une moyenne statistique.\n\nUn jour, Élias cueillit une tomate cerise, la mordit et sourit. « Ça a du goût, Unit 734. Ça a de la vie. »\n\nLe robot regarda ses mains, couvertes de terre noire. Il ne voyait plus de la",
+      "reflexion": "",
+      "logprobs": [
+        {
+          "jeton": "Unit",
+          "logprob": -0.386853,
+          "top": [
+            [
+              "Unit",
+              -0.386853
+            ],
+            [
+              "Dans",
+              -2.39964
+            ],
+            [
+              "L",
+              -3.266929
+            ],
+            [
+              "Le",
+              -3.342276
+            ],
+            [
+              "S",
+              -3.760926
+            ]
+          ]
+        },
+        {
+          "jeton": " ",
+          "logprob": -0.640511,
+          "top": [
+            [
+              " ",
+              -0.640511
+            ],
+            [
+              "é",
+              -0.88226
+            ],
+            [
+              "-",
+              -3.872395
+            ],
+            [
+              "és",
+              -5.723902
+            ],
+            [
+              ",",
+              -5.735066
+            ]
+          ]
+        },
+        {
+          "jeton": "7",
+          "logprob": -0.001591,
+          "top": [
+            [
+              "7",
+              -0.001591
+            ],
+            [
+              "0",
+              -7.33183
+            ],
+            [
+              "4",
+              -7.567971
+            ],
+            [
+              "8",
+              -8.65299
+            ],
+            [
+              "1",
+              -9.614815
+            ]
+          ]
+        },
+        {
+          "jeton": "3",
+          "logprob": -0.196916,
+          "top": [
+            [
+              "3",
+              -0.196916
+            ],
+            [
+              ",",
+              -2.263645
+            ],
+            [
+              " était",
+              -4.492909
+            ],
+            [
+              "-",
+              -4.597798
+            ],
+            [
+              "4",
+              -5.025341
+            ]
+          ]
+        },
+        {
+          "jeton": "4",
+          "logprob": -0.001349,
+          "top": [
+            [
+              "4",
+              -0.001349
+            ],
+            [
+              "1",
+              -7.504397
+            ],
+            [
+              "2",
+              -8.359548
+            ],
+            [
+              "3",
+              -8.901895
+            ],
+            [
+              ",",
+              -8.995421
+            ]
+          ]
+        },
+        {
+          "jeton": ",",
+          "logprob": -0.165289,
+          "top": [
+            [
+              ",",
+              -0.165289
+            ],
+            [
+              " n",
+              -2.565339
+            ],
+            [
+              " était",
+              -3.146285
+            ],
+            [
+              " s",
+              -5.376635
+            ],
+            [
+              "-",
+              -5.426064
+            ]
+          ]
+        },
+        {
+          "jeton": " un",
+          "logprob": -1.062597,
+          "top": [
+            [
+              " un",
+              -1.062597
+            ],
+            [
+              " ou",
+              -1.769328
+            ],
+            [
+              " que",
+              -2.374035
+            ],
+            [
+              " dés",
+              -2.581514
+            ],
+            [
+              " connu",
+              -2.898642
+            ]
+          ]
+        },
+        {
+          "jeton": " modèle",
+          "logprob": -1.340839,
+          "top": [
+            [
+              " modèle",
+              -1.340839
+            ],
+            [
+              " and",
+              -1.446796
+            ],
+            [
+              " robot",
+              -1.484586
+            ],
+            [
+              " automate",
+              -2.173124
+            ],
+            [
+              " android",
+              -3.841173
+            ]
+          ]
+        },
+        {
+          "jeton": " de",
+          "logprob": -1.016536,
+          "top": [
+            [
+              " de",
+              -1.016536
+            ],
+            [
+              " d",
+              -1.335527
+            ],
+            [
+              " industriel",
+              -2.450353
+            ],
+            [
+              " agricole",
+              -3.517004
+            ],
+            [
+              " standard",
+              -3.522983
+            ]
+          ]
+        },
+        {
+          "jeton": " maintenance",
+          "logprob": -0.622835,
+          "top": [
+            [
+              " maintenance",
+              -0.622835
+            ],
+            [
+              " précision",
+              -2.302778
+            ],
+            [
+              " jardin",
+              -2.962463
+            ],
+            [
+              " service",
+              -3.223019
+            ],
+            [
+              " logistique",
+              -3.262968
+            ]
+          ]
+        },
+        {
+          "jeton": " industrielle",
+          "logprob": -0.722902,
+          "top": [
+            [
+              " industrielle",
+              -0.722902
+            ],
+            [
+              " industriel",
+              -1.643808
+            ],
+            [
+              " domest",
+              -2.727712
+            ],
+            [
+              " agricole",
+              -3.620429
+            ],
+            [
+              " standard",
+              -3.697471
+            ]
+          ]
+        },
+        {
+          "jeton": ",",
+          "logprob": -1.345891,
+          "top": [
+            [
+              ",",
+              -1.345891
+            ],
+            [
+              " conçu",
+              -1.887149
+            ],
+            [
+              " standard",
+              -2.068074
+            ],
+            [
+              " de",
+              -2.225968
+            ],
+            [
+              " à",
+              -3.4586
+            ]
+          ]
+        },
+        {
+          "jeton": " n",
+          "logprob": -0.550928,
+          "top": [
+            [
+              " n",
+              -0.550928
+            ],
+            [
+              " ne",
+              -2.156022
+            ],
+            [
+              " était",
+              -2.288576
+            ],
+            [
+              " avait",
+              -2.539215
+            ],
+            [
+              " poss",
+              -2.643573
+            ]
+          ]
+        },
+        {
+          "jeton": "’ét",
+          "logprob": -0.530694,
+          "top": [
+            [
+              "’ét",
+              -0.530694
+            ],
+            [
+              "’av",
+              -1.217176
+            ],
+            [
+              "'était",
+              -3.00241
+            ],
+            [
+              "'av",
+              -3.286075
+            ],
+            [
+              "’a",
+              -4.045575
+            ]
+          ]
+        },
+        {
+          "jeton": "ait",
+          "logprob": -0.000122,
+          "top": [
+            [
+              "ait",
+              -0.000122
+            ],
+            [
+              "ant",
+              -9.516845
+            ],
+            [
+              "ia",
+              -11.557077
+            ],
+            [
+              "at",
+              -12.255222
+            ],
+            [
+              "udia",
+              -12.601878
+            ]
+          ]
+        },
+        {
+          "jeton": " pas",
+          "logprob": -0.245608,
+          "top": [
+            [
+              " pas",
+              -0.245608
+            ],
+            [
+              " programm",
+              -2.335839
+            ],
+            [
+              " conçu",
+              -3.063334
+            ],
+            [
+              " prévu",
+              -4.46397
+            ],
+            [
+              " jamais",
+              -4.525869
+            ]
+          ]
+        },
+        {
+          "jeton": " conçu",
+          "logprob": -0.200038,
+          "top": [
+            [
+              " conçu",
+              -0.200038
+            ],
+            [
+              " programm",
+              -2.242809
+            ],
+            [
+              " fait",
+              -3.860246
+            ],
+            [
+              " cens",
+              -4.246009
+            ],
+            [
+              " prévu",
+              -4.398982
+            ]
+          ]
+        },
+        {
+          "jeton": " pour",
+          "logprob": -0.000994,
+          "top": [
+            [
+              " pour",
+              -0.000994
+            ],
+            [
+              " la",
+              -7.885642
+            ],
+            [
+              " avec",
+              -9.378122
+            ],
+            [
+              " les",
+              -9.945662
+            ],
+            [
+              "pour",
+              -10.042221
+            ]
+          ]
+        },
+        {
+          "jeton": " la",
+          "logprob": -0.194485,
+          "top": [
+            [
+              " la",
+              -0.194485
+            ],
+            [
+              " les",
+              -3.095364
+            ],
+            [
+              " le",
+              -3.64197
+            ],
+            [
+              " sentir",
+              -4.26788
+            ],
+            [
+              " cont",
+              -4.383337
+            ]
+          ]
+        },
+        {
+          "jeton": " délic",
+          "logprob": -1.07239,
+          "top": [
+            [
+              " délic",
+              -1.07239
+            ],
+            [
+              " tend",
+              -1.681883
+            ],
+            [
+              " patience",
+              -2.560896
+            ],
+            [
+              " douceur",
+              -2.677992
+            ],
+            [
+              " frag",
+              -2.875348
+            ]
+          ]
+        },
+        {
+          "jeton": "ates",
+          "logprob": -0.000429,
+          "top": [
+            [
+              "ates",
+              -0.000429
+            ],
+            [
+              "at",
+              -8.766066
+            ],
+            [
+              "ATES",
+              -9.981437
+            ],
+            [
+              "icates",
+              -11.201595
+            ],
+            [
+              "ater",
+              -11.206396
+            ]
+          ]
+        },
+        {
+          "jeton": "se",
+          "logprob": -0.000204,
+          "top": [
+            [
+              "se",
+              -0.000204
+            ],
+            [
+              "ce",
+              -10.499013
+            ],
+            [
+              "ser",
+              -10.617462
+            ],
+            [
+              ".",
+              -11.2642
+            ],
+            [
+              "esse",
+              -11.858413
+            ]
+          ]
+        },
+        {
+          "jeton": ".",
+          "logprob": -0.014877,
+          "top": [
+            [
+              ".",
+              -0.014877
+            ],
+            [
+              " de",
+              -4.560562
+            ],
+            [
+              " ses",
+              -6.258128
+            ],
+            [
+              ",",
+              -7.985713
+            ],
+            [
+              " du",
+              -8.072996
+            ]
+          ]
+        },
+        {
+          "jeton": " Ses",
+          "logprob": -0.051022,
+          "top": [
+            [
+              " Ses",
+              -0.051022
+            ],
+            [
+              " Sa",
+              -3.987618
+            ],
+            [
+              " Son",
+              -4.9041
+            ],
+            [
+              " Il",
+              -5.031502
+            ],
+            [
+              " Avec",
+              -5.538579
+            ]
+          ]
+        },
+        {
+          "jeton": " bras",
+          "logprob": -1.01293,
+          "top": [
+            [
+              " bras",
+              -1.01293
+            ],
+            [
+              " doigts",
+              -1.876967
+            ],
+            [
+              " serv",
+              -2.165611
+            ],
+            [
+              " mains",
+              -2.548619
+            ],
+            [
+              " pist",
+              -3.254448
+            ]
+          ]
+        },
+        {
+          "jeton": " hydraul",
+          "logprob": -0.477965,
+          "top": [
+            [
+              " hydraul",
+              -0.477965
+            ],
+            [
+              " en",
+              -1.793757
+            ],
+            [
+              ",",
+              -2.958036
+            ],
+            [
+              " mécan",
+              -3.88419
+            ],
+            [
+              " articul",
+              -3.901715
+            ]
+          ]
+        },
+        {
+          "jeton": "iques",
+          "logprob": -0.000515,
+          "top": [
+            [
+              "iques",
+              -0.000515
+            ],
+            [
+              "ique",
+              -7.992935
+            ],
+            [
+              "ics",
+              -9.844287
+            ],
+            [
+              "iqu",
+              -10.616456
+            ],
+            [
+              "iciens",
+              -11.234071
+            ]
+          ]
+        },
+        {
+          "jeton": " pou",
+          "logprob": -0.702176,
+          "top": [
+            [
+              " pou",
+              -0.702176
+            ],
+            [
+              ",",
+              -1.067772
+            ],
+            [
+              " étaient",
+              -2.584805
+            ],
+            [
+              " avaient",
+              -4.335023
+            ],
+            [
+              " sou",
+              -4.434796
+            ]
+          ]
+        },
+        {
+          "jeton": "va",
+          "logprob": -0.003434,
+          "top": [
+            [
+              "va",
+              -0.003434
+            ],
+            [
+              "ssa",
+              -6.173257
+            ],
+            [
+              "issa",
+              -8.68236
+            ],
+            [
+              "vais",
+              -8.949186
+            ],
+            [
+              "la",
+              -9.172972
+            ]
+          ]
+        },
+        {
+          "jeton": "ient",
+          "logprob": -0.000117,
+          "top": [
+            [
+              "ient",
+              -0.000117
+            ],
+            [
+              " sou",
+              -10.694615
+            ],
+            [
+              "ic",
+              -11.231602
+            ],
+            [
+              "ux",
+              -11.536462
+            ],
+            [
+              "it",
+              -11.75509
+            ]
+          ]
+        },
+        {
+          "jeton": " sou",
+          "logprob": -0.117195,
+          "top": [
+            [
+              " sou",
+              -0.117195
+            ],
+            [
+              " lever",
+              -3.637302
+            ],
+            [
+              " t",
+              -4.275497
+            ],
+            [
+              " écr",
+              -4.332942
+            ],
+            [
+              " press",
+              -4.99961
+            ]
+          ]
+        },
+        {
+          "jeton": "lever",
+          "logprob": -0.001481,
+          "top": [
+            [
+              "lever",
+              -0.001481
+            ],
+            [
+              "lev",
+              -7.817532
+            ],
+            [
+              " lever",
+              -8.178817
+            ],
+            [
+              "mettre",
+              -8.501331
+            ],
+            [
+              "der",
+              -8.909006
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "code",
+      "jetons_prompt": 47,
+      "jetons_reutilises": 0,
+      "jetons_sortie": 356,
+      "premier_mot_s": 3.672,
+      "jetons_par_s": 9.26,
+      "total_s": 41.99,
+      "texte": "```python\nimport unicodedata\nimport re\n\n\ndef is_palindrome(s: str) -> bool:\n    \"\"\"\n    Vérifie si une chaîne est un palindrome, en ignorant les espaces,\n    la ponctuation et les accents.\n    \n    Args:\n        s: La chaîne à vérifier.\n        \n    Returns:\n        True si la chaîne est un palindrome, False sinon.\n    \"\"\"\n    # Normaliser la chaîne : supprimer les accents, convertir en minuscules\n    # et ne garder que les caractères alphanumériques\n    normalized = unicodedata.normalize('NFD', s.lower())\n    # Supprimer les caractères combinants (accents)\n    normalized = ''.join(\n        char for char in normalized\n        if unicodedata.category(char) != 'Mn'\n    )\n    # Ne garder que les caractères alphanumériques\n    normalized = re.sub(r'[^a-z0-9]', '', normalized)\n    \n    # Vérifier si c'est un palindrome\n    return normalized == normalized[::-1]\n\n\n# Tests\ndef test_is_palindrome():\n    # Test 1 : palindrome simple avec espaces et ponctuation\n    assert is_palindrome(\"A man, a plan, a canal: Panama\") == True\n    \n    # Test 2 : palindrome avec accents\n    assert is_palindrome(\"Ésope reste ici et se repose\") == True\n    \n    # Test 3 : non-palindrome\n    assert is_palindrome(\"hello world\") == False\n    \n    print(\"Tous les tests ont réussi !\")\n\n\nif __name__ == \"__main__\":\n    test_is_palindrome()\n```",
+      "reflexion": "",
+      "logprobs": [
+        {
+          "jeton": "```",
+          "logprob": -0.083526,
+          "top": [
+            [
+              "```",
+              -0.083526
+            ],
+            [
+              "Vo",
+              -2.70898
+            ],
+            [
+              "#",
+              -4.697263
+            ],
+            [
+              "Je",
+              -7.60864
+            ],
+            [
+              "##",
+              -8.075026
+            ]
+          ]
+        },
+        {
+          "jeton": "python",
+          "logprob": -7.1e-05,
+          "top": [
+            [
+              "python",
+              -7.1e-05
+            ],
+            [
+              " python",
+              -11.724015
+            ],
+            [
+              "json",
+              -11.894544
+            ],
+            [
+              "py",
+              -11.94152
+            ],
+            [
+              "java",
+              -12.093896
+            ]
+          ]
+        },
+        {
+          "jeton": "\n",
+          "logprob": -4.2e-05,
+          "top": [
+            [
+              "\n",
+              -4.2e-05
+            ],
+            [
+              " import",
+              -11.866781
+            ],
+            [
+              "\n\n",
+              -12.176413
+            ],
+            [
+              "import",
+              -12.42868
+            ],
+            [
+              "<|im_end|>",
+              -13.06436
+            ]
+          ]
+        },
+        {
+          "jeton": "import",
+          "logprob": -0.138176,
+          "top": [
+            [
+              "import",
+              -0.138176
+            ],
+            [
+              "def",
+              -2.062674
+            ],
+            [
+              "\"\"\"",
+              -7.013741
+            ],
+            [
+              "from",
+              -8.083726
+            ],
+            [
+              "#",
+              -8.686656
+            ]
+          ]
+        },
+        {
+          "jeton": " unic",
+          "logprob": -0.035692,
+          "top": [
+            [
+              " unic",
+              -0.035692
+            ],
+            [
+              " re",
+              -3.416937
+            ],
+            [
+              " string",
+              -7.620689
+            ],
+            [
+              " unittest",
+              -7.814597
+            ],
+            [
+              " un",
+              -8.260416
+            ]
+          ]
+        },
+        {
+          "jeton": "oded",
+          "logprob": -0.000421,
+          "top": [
+            [
+              "oded",
+              -0.000421
+            ],
+            [
+              "ata",
+              -9.055636
+            ],
+            [
+              "odes",
+              -10.813277
+            ],
+            [
+              "idata",
+              -11.16216
+            ],
+            [
+              "atra",
+              -11.263122
+            ]
+          ]
+        },
+        {
+          "jeton": "ata",
+          "logprob": -0.000162,
+          "top": [
+            [
+              "ata",
+              -0.000162
+            ],
+            [
+              "a",
+              -9.5208
+            ],
+            [
+              "ta",
+              -10.89628
+            ],
+            [
+              "at",
+              -11.103851
+            ],
+            [
+              "\n",
+              -11.233588
+            ]
+          ]
+        },
+        {
+          "jeton": "\n",
+          "logprob": -0.12027,
+          "top": [
+            [
+              "\n",
+              -0.12027
+            ],
+            [
+              "\n\n\n",
+              -2.395333
+            ],
+            [
+              "\n\n",
+              -3.826248
+            ],
+            [
+              " as",
+              -9.455583
+            ],
+            [
+              " import",
+              -9.933899
+            ]
+          ]
+        },
+        {
+          "jeton": "import",
+          "logprob": -0.000751,
+          "top": [
+            [
+              "import",
+              -0.000751
+            ],
+            [
+              "from",
+              -7.850498
+            ],
+            [
+              "def",
+              -8.327823
+            ],
+            [
+              "\"\"\"",
+              -10.574261
+            ],
+            [
+              "```",
+              -10.727182
+            ]
+          ]
+        },
+        {
+          "jeton": " re",
+          "logprob": -0.195754,
+          "top": [
+            [
+              " re",
+              -0.195754
+            ],
+            [
+              " string",
+              -1.750815
+            ],
+            [
+              " regex",
+              -6.679278
+            ],
+            [
+              " unic",
+              -6.99298
+            ],
+            [
+              " unittest",
+              -8.106581
+            ]
+          ]
+        },
+        {
+          "jeton": "\n\n\n",
+          "logprob": -0.213051,
+          "top": [
+            [
+              "\n\n\n",
+              -0.213051
+            ],
+            [
+              "\n\n",
+              -1.936625
+            ],
+            [
+              "\n",
+              -3.049212
+            ],
+            [
+              "<|im_end|>",
+              -10.472753
+            ],
+            [
+              "\n\n\n\n",
+              -10.691171
+            ]
+          ]
+        },
+        {
+          "jeton": "def",
+          "logprob": -9.9e-05,
+          "top": [
+            [
+              "def",
+              -9.9e-05
+            ],
+            [
+              "class",
+              -10.801978
+            ],
+            [
+              "is",
+              -11.30945
+            ],
+            [
+              "import",
+              -11.455116
+            ],
+            [
+              "#",
+              -11.480827
+            ]
+          ]
+        },
+        {
+          "jeton": " is",
+          "logprob": -0.015805,
+          "top": [
+            [
+              " is",
+              -0.015805
+            ],
+            [
+              " normalize",
+              -4.699019
+            ],
+            [
+              " est",
+              -5.517685
+            ],
+            [
+              " remove",
+              -7.497462
+            ],
+            [
+              " clean",
+              -8.563419
+            ]
+          ]
+        },
+        {
+          "jeton": "_pal",
+          "logprob": -0.001065,
+          "top": [
+            [
+              "_pal",
+              -0.001065
+            ],
+            [
+              "_valid",
+              -8.312008
+            ],
+            [
+              "Palindrome",
+              -8.862105
+            ],
+            [
+              " palindrome",
+              -9.495102
+            ],
+            [
+              "_p",
+              -9.809054
+            ]
+          ]
+        },
+        {
+          "jeton": "indrome",
+          "logprob": -0.000126,
+          "top": [
+            [
+              "indrome",
+              -0.000126
+            ],
+            [
+              "ind",
+              -9.235031
+            ],
+            [
+              "indre",
+              -12.545193
+            ],
+            [
+              "id",
+              -12.820518
+            ],
+            [
+              "(s",
+              -13.377371
+            ]
+          ]
+        },
+        {
+          "jeton": "(s",
+          "logprob": -0.08563,
+          "top": [
+            [
+              "(s",
+              -0.08563
+            ],
+            [
+              "(text",
+              -2.586603
+            ],
+            [
+              "(string",
+              -6.199472
+            ],
+            [
+              "(sentence",
+              -6.427481
+            ],
+            [
+              "(input",
+              -7.276425
+            ]
+          ]
+        },
+        {
+          "jeton": ":",
+          "logprob": -0.000189,
+          "top": [
+            [
+              ":",
+              -0.000189
+            ],
+            [
+              "):",
+              -8.684508
+            ],
+            [
+              "str",
+              -12.557156
+            ],
+            [
+              ":str",
+              -13.339962
+            ],
+            [
+              " :",
+              -13.456836
+            ]
+          ]
+        },
+        {
+          "jeton": " str",
+          "logprob": -1.1e-05,
+          "top": [
+            [
+              " str",
+              -1.1e-05
+            ],
+            [
+              " string",
+              -11.976318
+            ],
+            [
+              " int",
+              -14.423755
+            ],
+            [
+              " bool",
+              -14.465597
+            ],
+            [
+              " float",
+              -15.061264
+            ]
+          ]
+        },
+        {
+          "jeton": ")",
+          "logprob": -8.8e-05,
+          "top": [
+            [
+              ")",
+              -8.8e-05
+            ],
+            [
+              ",",
+              -9.746554
+            ],
+            [
+              "):",
+              -11.087098
+            ],
+            [
+              " =",
+              -11.468234
+            ],
+            [
+              " |",
+              -13.886655
+            ]
+          ]
+        },
+        {
+          "jeton": " ->",
+          "logprob": -1.4e-05,
+          "top": [
+            [
+              " ->",
+              -1.4e-05
+            ],
+            [
+              " -",
+              -12.10872
+            ],
+            [
+              " bool",
+              -12.545718
+            ],
+            [
+              " →",
+              -13.177963
+            ],
+            [
+              " =>",
+              -13.455638
+            ]
+          ]
+        },
+        {
+          "jeton": " bool",
+          "logprob": -0.000125,
+          "top": [
+            [
+              " bool",
+              -0.000125
+            ],
+            [
+              "bool",
+              -10.216539
+            ],
+            [
+              " str",
+              -10.600153
+            ],
+            [
+              " boolean",
+              -11.176502
+            ],
+            [
+              " int",
+              -11.572193
+            ]
+          ]
+        },
+        {
+          "jeton": ":",
+          "logprob": -4.5e-05,
+          "top": [
+            [
+              ":",
+              -4.5e-05
+            ],
+            [
+              "\n",
+              -10.28563
+            ],
+            [
+              " ->",
+              -12.034932
+            ],
+            [
+              " :",
+              -14.476369
+            ],
+            [
+              " =>",
+              -14.535418
+            ]
+          ]
+        },
+        {
+          "jeton": "\n",
+          "logprob": -7.6e-05,
+          "top": [
+            [
+              "\n",
+              -7.6e-05
+            ],
+            [
+              "<|im_end|>",
+              -11.060981
+            ],
+            [
+              " ",
+              -11.605087
+            ],
+            [
+              " \n",
+              -11.791292
+            ],
+            [
+              "\n\n",
+              -12.179379
+            ]
+          ]
+        },
+        {
+          "jeton": "   ",
+          "logprob": -3.5e-05,
+          "top": [
+            [
+              "   ",
+              -3.5e-05
+            ],
+            [
+              "       ",
+              -11.408826
+            ],
+            [
+              "\"\"\"",
+              -11.977965
+            ],
+            [
+              "```",
+              -12.076876
+            ],
+            [
+              "    \n",
+              -12.474082
+            ]
+          ]
+        },
+        {
+          "jeton": " \"\"\"",
+          "logprob": -0.002804,
+          "top": [
+            [
+              " \"\"\"",
+              -0.002804
+            ],
+            [
+              " #",
+              -6.01566
+            ],
+            [
+              " normalized",
+              -9.062953
+            ],
+            [
+              " cleaned",
+              -9.515917
+            ],
+            [
+              " def",
+              -10.645158
+            ]
+          ]
+        },
+        {
+          "jeton": "\n",
+          "logprob": -0.005975,
+          "top": [
+            [
+              "\n",
+              -0.005975
+            ],
+            [
+              "V",
+              -5.18795
+            ],
+            [
+              "Check",
+              -8.358661
+            ],
+            [
+              "Verify",
+              -10.022678
+            ],
+            [
+              " Vér",
+              -11.10366
+            ]
+          ]
+        },
+        {
+          "jeton": "   ",
+          "logprob": -0.001921,
+          "top": [
+            [
+              "   ",
+              -0.001921
+            ],
+            [
+              " Vér",
+              -6.822465
+            ],
+            [
+              "       ",
+              -8.597776
+            ],
+            [
+              "    ",
+              -8.64535
+            ],
+            [
+              " ",
+              -8.743852
+            ]
+          ]
+        },
+        {
+          "jeton": " Vér",
+          "logprob": -0.003626,
+          "top": [
+            [
+              " Vér",
+              -0.003626
+            ],
+            [
+              " Check",
+              -6.366259
+            ],
+            [
+              " Checks",
+              -7.673875
+            ],
+            [
+              " Verify",
+              -7.733914
+            ],
+            [
+              " V",
+              -7.814658
+            ]
+          ]
+        },
+        {
+          "jeton": "ifie",
+          "logprob": -0.001247,
+          "top": [
+            [
+              "ifie",
+              -0.001247
+            ],
+            [
+              "ifier",
+              -6.783367
+            ],
+            [
+              "ife",
+              -10.821922
+            ],
+            [
+              "ie",
+              -10.826016
+            ],
+            [
+              "if",
+              -11.130676
+            ]
+          ]
+        },
+        {
+          "jeton": " si",
+          "logprob": -5.1e-05,
+          "top": [
+            [
+              " si",
+              -5.1e-05
+            ],
+            [
+              " if",
+              -10.352304
+            ],
+            [
+              "if",
+              -12.776271
+            ],
+            [
+              " une",
+              -13.027719
+            ],
+            [
+              "si",
+              -13.229041
+            ]
+          ]
+        },
+        {
+          "jeton": " une",
+          "logprob": -0.000609,
+          "top": [
+            [
+              " une",
+              -0.000609
+            ],
+            [
+              " la",
+              -7.727359
+            ],
+            [
+              " una",
+              -9.447249
+            ],
+            [
+              "'une",
+              -10.30384
+            ],
+            [
+              " chaîne",
+              -10.737411
+            ]
+          ]
+        },
+        {
+          "jeton": " chaîne",
+          "logprob": -8.6e-05,
+          "top": [
+            [
+              " chaîne",
+              -8.6e-05
+            ],
+            [
+              " string",
+              -10.398636
+            ],
+            [
+              " chaînes",
+              -10.730049
+            ],
+            [
+              " ch",
+              -11.01693
+            ],
+            [
+              " cadena",
+              -12.557183
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "long",
+      "jetons_prompt": 9739,
+      "jetons_reutilises": 0,
+      "jetons_sortie": 120,
+      "premier_mot_s": 65.118,
+      "jetons_par_s": 9.53,
+      "total_s": 77.61,
+      "texte": "Voici un résumé du document en trois points :\n\n1.  **Objectif et Performance** : Le moteur Lumen est conçu pour exécuter des modèles géants « mélange d'experts » (MoE) sur des Mac à mémoire limitée (ex. 32 Go) en chargeant dynamiquement les experts depuis le SSD. Il vise à égaler ou surpasser le moteur concurrent « Strata » en vitesse et en qualité de réponse. Les tests confirment que Lumen atteint des vitesses comparables ou supérieures (ex. 15-16",
+      "reflexion": "",
+      "logprobs": [
+        {
+          "jeton": "Vo",
+          "logprob": -0.036487,
+          "top": [
+            [
+              "Vo",
+              -0.036487
+            ],
+            [
+              "Le",
+              -4.5984
+            ],
+            [
+              "**",
+              -4.632761
+            ],
+            [
+              "1",
+              -5.576556
+            ],
+            [
+              "Bas",
+              -6.118134
+            ]
+          ]
+        },
+        {
+          "jeton": "ici",
+          "logprob": -0.000682,
+          "top": [
+            [
+              "ici",
+              -0.000682
+            ],
+            [
+              "is",
+              -9.007
+            ],
+            [
+              "ic",
+              -9.188788
+            ],
+            [
+              "ICI",
+              -10.204286
+            ],
+            [
+              "ilà",
+              -10.313384
+            ]
+          ]
+        },
+        {
+          "jeton": " un",
+          "logprob": -0.688346,
+          "top": [
+            [
+              " un",
+              -0.688346
+            ],
+            [
+              " le",
+              -0.905294
+            ],
+            [
+              " la",
+              -3.116371
+            ],
+            [
+              " les",
+              -3.268198
+            ],
+            [
+              " trois",
+              -4.970151
+            ]
+          ]
+        },
+        {
+          "jeton": " résumé",
+          "logprob": -0.000261,
+          "top": [
+            [
+              " résumé",
+              -0.000261
+            ],
+            [
+              " resume",
+              -8.770192
+            ],
+            [
+              " condens",
+              -11.151208
+            ],
+            [
+              " resumen",
+              -11.672186
+            ],
+            [
+              " synthèse",
+              -11.673426
+            ]
+          ]
+        },
+        {
+          "jeton": " du",
+          "logprob": -0.009091,
+          "top": [
+            [
+              " du",
+              -0.009091
+            ],
+            [
+              " en",
+              -5.411914
+            ],
+            [
+              " technique",
+              -6.29112
+            ],
+            [
+              " de",
+              -6.616691
+            ],
+            [
+              " des",
+              -6.908223
+            ]
+          ]
+        },
+        {
+          "jeton": " document",
+          "logprob": -0.003957,
+          "top": [
+            [
+              " document",
+              -0.003957
+            ],
+            [
+              " projet",
+              -6.490331
+            ],
+            [
+              " M",
+              -7.730769
+            ],
+            [
+              " moteur",
+              -8.032569
+            ],
+            [
+              " **",
+              -8.431207
+            ]
+          ]
+        },
+        {
+          "jeton": " en",
+          "logprob": -0.171086,
+          "top": [
+            [
+              " en",
+              -0.171086
+            ],
+            [
+              " de",
+              -3.350308
+            ],
+            [
+              " «",
+              -3.482192
+            ],
+            [
+              " **",
+              -3.879323
+            ],
+            [
+              " L",
+              -4.07429
+            ]
+          ]
+        },
+        {
+          "jeton": " trois",
+          "logprob": -0.000181,
+          "top": [
+            [
+              " trois",
+              -0.000181
+            ],
+            [
+              " three",
+              -10.013372
+            ],
+            [
+              " ",
+              -10.595955
+            ],
+            [
+              " points",
+              -10.993969
+            ],
+            [
+              " **",
+              -11.008329
+            ]
+          ]
+        },
+        {
+          "jeton": " points",
+          "logprob": -9.2e-05,
+          "top": [
+            [
+              " points",
+              -9.2e-05
+            ],
+            [
+              " principaux",
+              -11.267513
+            ],
+            [
+              " point",
+              -11.276531
+            ],
+            [
+              " Points",
+              -11.477892
+            ],
+            [
+              " axes",
+              -11.74709
+            ]
+          ]
+        },
+        {
+          "jeton": " :",
+          "logprob": -0.370207,
+          "top": [
+            [
+              " :",
+              -0.370207
+            ],
+            [
+              " clés",
+              -1.384725
+            ],
+            [
+              " essenti",
+              -3.465654
+            ],
+            [
+              " principaux",
+              -4.034174
+            ],
+            [
+              " maje",
+              -5.561228
+            ]
+          ]
+        },
+        {
+          "jeton": "\n\n",
+          "logprob": -0.000494,
+          "top": [
+            [
+              "\n\n",
+              -0.000494
+            ],
+            [
+              "<|im_end|>",
+              -8.705404
+            ],
+            [
+              " **",
+              -10.110552
+            ],
+            [
+              "\n",
+              -10.42205
+            ],
+            [
+              " \n\n",
+              -10.608538
+            ]
+          ]
+        },
+        {
+          "jeton": "1",
+          "logprob": -0.046413,
+          "top": [
+            [
+              "1",
+              -0.046413
+            ],
+            [
+              "**",
+              -3.448982
+            ],
+            [
+              "*",
+              -4.386989
+            ],
+            [
+              "-",
+              -7.286901
+            ],
+            [
+              "###",
+              -9.709864
+            ]
+          ]
+        },
+        {
+          "jeton": ".",
+          "logprob": -0.000113,
+          "top": [
+            [
+              ".",
+              -0.000113
+            ],
+            [
+              ")",
+              -10.615998
+            ],
+            [
+              " ",
+              -10.906264
+            ],
+            [
+              " **",
+              -11.06242
+            ],
+            [
+              ".**",
+              -11.074611
+            ]
+          ]
+        },
+        {
+          "jeton": " ",
+          "logprob": -0.295747,
+          "top": [
+            [
+              " ",
+              -0.295747
+            ],
+            [
+              " **",
+              -1.372195
+            ],
+            [
+              " Object",
+              -7.516675
+            ],
+            [
+              " L",
+              -8.318314
+            ],
+            [
+              " Un",
+              -8.632069
+            ]
+          ]
+        },
+        {
+          "jeton": " **",
+          "logprob": -0.000903,
+          "top": [
+            [
+              " **",
+              -0.000903
+            ],
+            [
+              " Object",
+              -8.345244
+            ],
+            [
+              " Un",
+              -9.648184
+            ],
+            [
+              " L",
+              -9.757144
+            ],
+            [
+              " Le",
+              -10.067047
+            ]
+          ]
+        },
+        {
+          "jeton": "Object",
+          "logprob": -1.292254,
+          "top": [
+            [
+              "Object",
+              -1.292254
+            ],
+            [
+              "Pr",
+              -1.56919
+            ],
+            [
+              "Un",
+              -2.285679
+            ],
+            [
+              "Performance",
+              -2.292834
+            ],
+            [
+              "M",
+              -2.644719
+            ]
+          ]
+        },
+        {
+          "jeton": "if",
+          "logprob": -0.003466,
+          "top": [
+            [
+              "if",
+              -0.003466
+            ],
+            [
+              "ifs",
+              -5.7787
+            ],
+            [
+              " et",
+              -8.920439
+            ],
+            [
+              "iv",
+              -9.689589
+            ],
+            [
+              " if",
+              -11.048104
+            ]
+          ]
+        },
+        {
+          "jeton": " et",
+          "logprob": -0.008933,
+          "top": [
+            [
+              " et",
+              -0.008933
+            ],
+            [
+              " de",
+              -6.159339
+            ],
+            [
+              " technique",
+              -6.16165
+            ],
+            [
+              " du",
+              -7.234395
+            ],
+            [
+              ",",
+              -7.300222
+            ]
+          ]
+        },
+        {
+          "jeton": " Performance",
+          "logprob": -1.130667,
+          "top": [
+            [
+              " Performance",
+              -1.130667
+            ],
+            [
+              " performance",
+              -1.255705
+            ],
+            [
+              " performances",
+              -1.377199
+            ],
+            [
+              " Perform",
+              -3.482075
+            ],
+            [
+              " architecture",
+              -4.11446
+            ]
+          ]
+        },
+        {
+          "jeton": "**",
+          "logprob": -0.446773,
+          "top": [
+            [
+              "**",
+              -0.446773
+            ],
+            [
+              " :**",
+              -1.369282
+            ],
+            [
+              " du",
+              -2.741491
+            ],
+            [
+              " vis",
+              -5.042015
+            ],
+            [
+              " (",
+              -5.190477
+            ]
+          ]
+        },
+        {
+          "jeton": " :",
+          "logprob": -0.024526,
+          "top": [
+            [
+              " :",
+              -0.024526
+            ],
+            [
+              "\n",
+              -3.954557
+            ],
+            [
+              " Le",
+              -6.014379
+            ],
+            [
+              " L",
+              -6.303663
+            ],
+            [
+              " :**",
+              -7.853483
+            ]
+          ]
+        },
+        {
+          "jeton": " Le",
+          "logprob": -0.650978,
+          "top": [
+            [
+              " Le",
+              -0.650978
+            ],
+            [
+              " L",
+              -0.758436
+            ],
+            [
+              " Ce",
+              -6.337543
+            ],
+            [
+              "\n",
+              -6.366525
+            ],
+            [
+              " M",
+              -6.917011
+            ]
+          ]
+        },
+        {
+          "jeton": " moteur",
+          "logprob": -0.164052,
+          "top": [
+            [
+              " moteur",
+              -0.164052
+            ],
+            [
+              " projet",
+              -2.77564
+            ],
+            [
+              " M",
+              -3.181005
+            ],
+            [
+              " L",
+              -4.180402
+            ],
+            [
+              " «",
+              -4.455001
+            ]
+          ]
+        },
+        {
+          "jeton": " L",
+          "logprob": -0.292121,
+          "top": [
+            [
+              " L",
+              -0.292121
+            ],
+            [
+              " «",
+              -1.994195
+            ],
+            [
+              " **",
+              -2.598421
+            ],
+            [
+              " \"",
+              -3.482885
+            ],
+            [
+              " de",
+              -4.973156
+            ]
+          ]
+        },
+        {
+          "jeton": "umen",
+          "logprob": -0.00148,
+          "top": [
+            [
+              "umen",
+              -0.00148
+            ],
+            [
+              " a",
+              -8.333841
+            ],
+            [
+              "ume",
+              -9.244473
+            ],
+            [
+              "uma",
+              -9.507441
+            ],
+            [
+              "uren",
+              -9.854004
+            ]
+          ]
+        },
+        {
+          "jeton": " est",
+          "logprob": -0.671549,
+          "top": [
+            [
+              " est",
+              -0.671549
+            ],
+            [
+              " vise",
+              -0.932943
+            ],
+            [
+              " permet",
+              -3.176355
+            ],
+            [
+              " a",
+              -3.402841
+            ],
+            [
+              ",",
+              -4.629901
+            ]
+          ]
+        },
+        {
+          "jeton": " conçu",
+          "logprob": -0.018266,
+          "top": [
+            [
+              " conçu",
+              -0.018266
+            ],
+            [
+              " un",
+              -4.707639
+            ],
+            [
+              " une",
+              -5.25122
+            ],
+            [
+              " conç",
+              -6.524643
+            ],
+            [
+              " développé",
+              -6.900846
+            ]
+          ]
+        },
+        {
+          "jeton": " pour",
+          "logprob": -0.000731,
+          "top": [
+            [
+              " pour",
+              -0.000731
+            ],
+            [
+              " ex",
+              -8.663693
+            ],
+            [
+              " faire",
+              -9.132703
+            ],
+            [
+              " comme",
+              -9.574429
+            ],
+            [
+              "pour",
+              -9.683334
+            ]
+          ]
+        },
+        {
+          "jeton": " ex",
+          "logprob": -0.245504,
+          "top": [
+            [
+              " ex",
+              -0.245504
+            ],
+            [
+              " faire",
+              -1.558872
+            ],
+            [
+              " exéc",
+              -6.041878
+            ],
+            [
+              " permettre",
+              -7.682425
+            ],
+            [
+              " effectuer",
+              -8.291648
+            ]
+          ]
+        },
+        {
+          "jeton": "é",
+          "logprob": -0.000194,
+          "top": [
+            [
+              "é",
+              -0.000194
+            ],
+            [
+              "écution",
+              -8.778212
+            ],
+            [
+              "cut",
+              -12.046857
+            ],
+            [
+              "poser",
+              -12.633873
+            ],
+            [
+              "ect",
+              -13.361537
+            ]
+          ]
+        },
+        {
+          "jeton": "cut",
+          "logprob": -0.000249,
+          "top": [
+            [
+              "cut",
+              -0.000249
+            ],
+            [
+              " cut",
+              -8.753995
+            ],
+            [
+              "Cut",
+              -10.117185
+            ],
+            [
+              "cul",
+              -10.992623
+            ],
+            [
+              "uter",
+              -11.428737
+            ]
+          ]
+        },
+        {
+          "jeton": "er",
+          "logprob": -0.00145,
+          "top": [
+            [
+              "er",
+              -0.00145
+            ],
+            [
+              " des",
+              -8.792725
+            ],
+            [
+              "iter",
+              -9.64434
+            ],
+            [
+              "ter",
+              -9.780126
+            ],
+            [
+              "uer",
+              -9.973661
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "suite",
+      "jetons_prompt": 9766,
+      "jetons_reutilises": 9732,
+      "jetons_sortie": 57,
+      "premier_mot_s": 2.466,
+      "jetons_par_s": 8.45,
+      "total_s": 9.09,
+      "texte": "Le premier modèle visé est **Qwen3.8-Flash-Next GSQ-RCO Q2_0 (abliterated)**, d'une taille de 66 Go, destiné à tourner sur un Mac M5 disposant de 32 Go de mémoire.",
+      "reflexion": "",
+      "logprobs": [
+        {
+          "jeton": "Le",
+          "logprob": -0.072019,
+          "top": [
+            [
+              "Le",
+              -0.072019
+            ],
+            [
+              "**",
+              -4.077098
+            ],
+            [
+              "D",
+              -4.167322
+            ],
+            [
+              "Q",
+              -4.429929
+            ],
+            [
+              "Prem",
+              -5.810114
+            ]
+          ]
+        },
+        {
+          "jeton": " premier",
+          "logprob": -0.004741,
+          "top": [
+            [
+              " premier",
+              -0.004741
+            ],
+            [
+              " document",
+              -5.837718
+            ],
+            [
+              " modèle",
+              -7.474814
+            ],
+            [
+              " **",
+              -8.21515
+            ],
+            [
+              " moteur",
+              -8.596309
+            ]
+          ]
+        },
+        {
+          "jeton": " modèle",
+          "logprob": -0.001171,
+          "top": [
+            [
+              " modèle",
+              -0.001171
+            ],
+            [
+              " vis",
+              -8.314522
+            ],
+            [
+              " model",
+              -8.634102
+            ],
+            [
+              " moteur",
+              -8.974921
+            ],
+            [
+              " objectif",
+              -9.349999
+            ]
+          ]
+        },
+        {
+          "jeton": " vis",
+          "logprob": -0.002912,
+          "top": [
+            [
+              " vis",
+              -0.002912
+            ],
+            [
+              " pris",
+              -7.208301
+            ],
+            [
+              " que",
+              -7.881394
+            ],
+            [
+              " spéc",
+              -8.113744
+            ],
+            [
+              " cible",
+              -8.369639
+            ]
+          ]
+        },
+        {
+          "jeton": "é",
+          "logprob": -0.000613,
+          "top": [
+            [
+              "é",
+              -0.000613
+            ],
+            [
+              " est",
+              -8.105328
+            ],
+            [
+              " par",
+              -9.318908
+            ],
+            [
+              "<|im_end|>",
+              -10.801782
+            ],
+            [
+              "isé",
+              -11.057363
+            ]
+          ]
+        },
+        {
+          "jeton": " est",
+          "logprob": -0.199956,
+          "top": [
+            [
+              " est",
+              -0.199956
+            ],
+            [
+              " par",
+              -1.758569
+            ],
+            [
+              " pour",
+              -5.664529
+            ],
+            [
+              " dans",
+              -6.744538
+            ],
+            [
+              " le",
+              -7.133809
+            ]
+          ]
+        },
+        {
+          "jeton": " **",
+          "logprob": -0.433386,
+          "top": [
+            [
+              " **",
+              -0.433386
+            ],
+            [
+              " le",
+              -1.079351
+            ],
+            [
+              " :",
+              -4.972395
+            ],
+            [
+              " Q",
+              -5.896443
+            ],
+            [
+              " la",
+              -7.189766
+            ]
+          ]
+        },
+        {
+          "jeton": "Q",
+          "logprob": -0.001438,
+          "top": [
+            [
+              "Q",
+              -0.001438
+            ],
+            [
+              "Flash",
+              -7.556204
+            ],
+            [
+              "q",
+              -9.161406
+            ],
+            [
+              "`",
+              -10.147019
+            ],
+            [
+              "**",
+              -10.726383
+            ]
+          ]
+        },
+        {
+          "jeton": "wen",
+          "logprob": -4.7e-05,
+          "top": [
+            [
+              "wen",
+              -4.7e-05
+            ],
+            [
+              "3",
+              -10.880779
+            ],
+            [
+              "<|im_end|>",
+              -11.130417
+            ],
+            [
+              "we",
+              -13.101898
+            ],
+            [
+              " wen",
+              -13.305478
+            ]
+          ]
+        },
+        {
+          "jeton": "3",
+          "logprob": -0.000299,
+          "top": [
+            [
+              "3",
+              -0.000299
+            ],
+            [
+              " ",
+              -8.542795
+            ],
+            [
+              "<|im_end|>",
+              -10.390346
+            ],
+            [
+              ".",
+              -11.13011
+            ],
+            [
+              "2",
+              -12.164793
+            ]
+          ]
+        },
+        {
+          "jeton": ".",
+          "logprob": -0.001035,
+          "top": [
+            [
+              ".",
+              -0.001035
+            ],
+            [
+              "<|im_end|>",
+              -8.430454
+            ],
+            [
+              "-",
+              -8.630413
+            ],
+            [
+              ",",
+              -9.021755
+            ],
+            [
+              "8",
+              -9.831445
+            ]
+          ]
+        },
+        {
+          "jeton": "8",
+          "logprob": -0.000395,
+          "top": [
+            [
+              "8",
+              -0.000395
+            ],
+            [
+              "<|im_end|>",
+              -8.158836
+            ],
+            [
+              "6",
+              -11.512796
+            ],
+            [
+              "5",
+              -11.807056
+            ],
+            [
+              " ",
+              -11.889288
+            ]
+          ]
+        },
+        {
+          "jeton": "-",
+          "logprob": -0.000664,
+          "top": [
+            [
+              "-",
+              -0.000664
+            ],
+            [
+              " Flash",
+              -8.224256
+            ],
+            [
+              "‑",
+              -8.980183
+            ],
+            [
+              "-flash",
+              -9.529099
+            ],
+            [
+              "<|im_end|>",
+              -9.660389
+            ]
+          ]
+        },
+        {
+          "jeton": "Flash",
+          "logprob": -6.3e-05,
+          "top": [
+            [
+              "Flash",
+              -6.3e-05
+            ],
+            [
+              " Flash",
+              -10.615818
+            ],
+            [
+              "Fl",
+              -11.860736
+            ],
+            [
+              "<|im_end|>",
+              -12.116381
+            ],
+            [
+              "...",
+              -13.442178
+            ]
+          ]
+        },
+        {
+          "jeton": "-",
+          "logprob": -0.000149,
+          "top": [
+            [
+              "-",
+              -0.000149
+            ],
+            [
+              "‑",
+              -10.293051
+            ],
+            [
+              " Next",
+              -10.474828
+            ],
+            [
+              "<|im_end|>",
+              -11.664277
+            ],
+            [
+              "Next",
+              -11.981249
+            ]
+          ]
+        },
+        {
+          "jeton": "Next",
+          "logprob": -9.5e-05,
+          "top": [
+            [
+              "Next",
+              -9.5e-05
+            ],
+            [
+              " Next",
+              -9.971131
+            ],
+            [
+              "Net",
+              -11.992081
+            ],
+            [
+              "...",
+              -12.957777
+            ],
+            [
+              "Note",
+              -13.1946
+            ]
+          ]
+        },
+        {
+          "jeton": " GS",
+          "logprob": -0.000951,
+          "top": [
+            [
+              " GS",
+              -0.000951
+            ],
+            [
+              " Q",
+              -8.335698
+            ],
+            [
+              "**",
+              -8.62677
+            ],
+            [
+              " G",
+              -9.243759
+            ],
+            [
+              ",",
+              -9.833507
+            ]
+          ]
+        },
+        {
+          "jeton": "Q",
+          "logprob": -0.000639,
+          "top": [
+            [
+              "Q",
+              -0.000639
+            ],
+            [
+              "<|im_end|>",
+              -7.657513
+            ],
+            [
+              " Q",
+              -9.847509
+            ],
+            [
+              "QC",
+              -12.103343
+            ],
+            [
+              "RC",
+              -12.263062
+            ]
+          ]
+        },
+        {
+          "jeton": "-",
+          "logprob": -0.001875,
+          "top": [
+            [
+              "-",
+              -0.001875
+            ],
+            [
+              "<|im_end|>",
+              -7.244732
+            ],
+            [
+              " RC",
+              -8.29517
+            ],
+            [
+              "RC",
+              -8.544348
+            ],
+            [
+              "‑",
+              -8.623382
+            ]
+          ]
+        },
+        {
+          "jeton": "RC",
+          "logprob": -0.000279,
+          "top": [
+            [
+              "RC",
+              -0.000279
+            ],
+            [
+              " RC",
+              -8.767971
+            ],
+            [
+              "rc",
+              -10.598998
+            ],
+            [
+              "<|im_end|>",
+              -11.439971
+            ],
+            [
+              "_RC",
+              -11.558078
+            ]
+          ]
+        },
+        {
+          "jeton": "O",
+          "logprob": -0.001609,
+          "top": [
+            [
+              "O",
+              -0.001609
+            ],
+            [
+              "Q",
+              -6.935799
+            ],
+            [
+              "<|im_end|>",
+              -8.619464
+            ],
+            [
+              " O",
+              -9.031659
+            ],
+            [
+              " Q",
+              -9.08138
+            ]
+          ]
+        },
+        {
+          "jeton": " Q",
+          "logprob": -0.001274,
+          "top": [
+            [
+              " Q",
+              -0.001274
+            ],
+            [
+              " ab",
+              -8.284287
+            ],
+            [
+              "<|im_end|>",
+              -8.393702
+            ],
+            [
+              "**",
+              -8.834311
+            ],
+            [
+              " abl",
+              -9.317009
+            ]
+          ]
+        },
+        {
+          "jeton": "2",
+          "logprob": -0.000371,
+          "top": [
+            [
+              "2",
+              -0.000371
+            ],
+            [
+              "<|im_end|>",
+              -8.611035
+            ],
+            [
+              "₂",
+              -10.122502
+            ],
+            [
+              "**",
+              -11.468457
+            ],
+            [
+              "Q",
+              -11.801845
+            ]
+          ]
+        },
+        {
+          "jeton": "_",
+          "logprob": -0.001092,
+          "top": [
+            [
+              "_",
+              -0.001092
+            ],
+            [
+              "<|im_end|>",
+              -8.025288
+            ],
+            [
+              "\\_",
+              -8.838212
+            ],
+            [
+              "0",
+              -9.354859
+            ],
+            [
+              "₀",
+              -9.44856
+            ]
+          ]
+        },
+        {
+          "jeton": "0",
+          "logprob": -0.000333,
+          "top": [
+            [
+              "0",
+              -0.000333
+            ],
+            [
+              "<|im_end|>",
+              -9.104128
+            ],
+            [
+              " (",
+              -10.030183
+            ],
+            [
+              "**",
+              -10.869801
+            ],
+            [
+              "8",
+              -11.331916
+            ]
+          ]
+        },
+        {
+          "jeton": " (",
+          "logprob": -0.002806,
+          "top": [
+            [
+              " (",
+              -0.002806
+            ],
+            [
+              "**",
+              -6.803857
+            ],
+            [
+              " abl",
+              -7.659848
+            ],
+            [
+              "**,",
+              -7.772913
+            ],
+            [
+              " **(",
+              -9.212906
+            ]
+          ]
+        },
+        {
+          "jeton": "abl",
+          "logprob": -0.001743,
+          "top": [
+            [
+              "abl",
+              -0.001743
+            ],
+            [
+              "d",
+              -7.963817
+            ],
+            [
+              "ab",
+              -8.227985
+            ],
+            [
+              "A",
+              -8.82776
+            ],
+            [
+              "ABL",
+              -8.990845
+            ]
+          ]
+        },
+        {
+          "jeton": "iterated",
+          "logprob": -0.000166,
+          "top": [
+            [
+              "iterated",
+              -0.000166
+            ],
+            [
+              "iterate",
+              -9.824762
+            ],
+            [
+              "ibrated",
+              -10.678514
+            ],
+            [
+              "itated",
+              -10.787001
+            ],
+            [
+              "ilated",
+              -11.406038
+            ]
+          ]
+        },
+        {
+          "jeton": ")**,",
+          "logprob": -0.335302,
+          "top": [
+            [
+              ")**,",
+              -0.335302
+            ],
+            [
+              ")**.",
+              -1.889875
+            ],
+            [
+              ")**",
+              -2.035332
+            ],
+            [
+              "**,",
+              -7.164692
+            ],
+            [
+              "),",
+              -8.010757
+            ]
+          ]
+        },
+        {
+          "jeton": " d",
+          "logprob": -0.971442,
+          "top": [
+            [
+              " d",
+              -0.971442
+            ],
+            [
+              " un",
+              -1.224088
+            ],
+            [
+              " qui",
+              -2.122432
+            ],
+            [
+              " de",
+              -2.153733
+            ],
+            [
+              " avec",
+              -3.087392
+            ]
+          ]
+        },
+        {
+          "jeton": "'une",
+          "logprob": -0.042778,
+          "top": [
+            [
+              "'une",
+              -0.042778
+            ],
+            [
+              "'un",
+              -3.784803
+            ],
+            [
+              "’une",
+              -4.07885
+            ],
+            [
+              "une",
+              -7.12946
+            ],
+            [
+              "’un",
+              -7.209452
+            ]
+          ]
+        },
+        {
+          "jeton": " taille",
+          "logprob": -0.000423,
+          "top": [
+            [
+              " taille",
+              -0.000423
+            ],
+            [
+              " poids",
+              -9.049745
+            ],
+            [
+              " tailles",
+              -9.330525
+            ],
+            [
+              " size",
+              -10.162745
+            ],
+            [
+              " masse",
+              -10.625419
+            ]
+          ]
+        }
+      ]
+    }
+  ]
+}

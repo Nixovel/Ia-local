@@ -2,8 +2,8 @@
 import { create } from 'zustand'
 import { persist, type PersistStorage, type StorageValue } from 'zustand/middleware'
 import { del as idbDel, get as idbGet, set as idbSet } from 'idb-keyval'
-import { ollama, setBaseUrl as setApiBase, type ModelInfo, type RunningModel } from './lib/ollama'
-import { isChatModel } from './lib/models'
+import { ollama, type ModelInfo, type RunningModel, type Versions } from './lib/ollama'
+import { isChatModel, resolveModel, retenirModeles } from './lib/models'
 import type { Strength } from './lib/strengths'
 import type { Variant } from './lib/hardware'
 import { DEFAULT_VOICE_PREFS, type VoicePrefs } from './voice/catalog'
@@ -102,8 +102,11 @@ export type ToastItem = { id: string; text: string; tone: 'neutral' | 'success' 
 export type PullState = { status: string; completed?: number; total?: number; error?: string }
 
 type Runtime = {
+  /** Le moteur de Lumen répond (/lumen). */
   connected: boolean | null
+  /** Version de Lumen, et celle de son moteur (calcul, Python). */
   version?: string
+  moteur?: Versions['moteur']
   models: ModelInfo[]
   running: RunningModel[]
   error?: string
@@ -115,7 +118,6 @@ type Persisted = {
   activeId: string | null
   selectedModel: string
   modelSettings: Record<string, ModelSettings>
-  baseUrl: string
   tpsHistory: number[]
   sidebarOpen: boolean
   agentMode: boolean
@@ -155,12 +157,14 @@ export type State = Persisted & {
   patchMessage: (convId: string, msgId: string, patch: Partial<Message>) => void
   removeMessage: (convId: string, msgId: string) => void
   setModel: (name: string) => void
+  /** Réglages d'un modèle : ceux de l'utilisateur (sous son nom, ou sous son ancien nom), sinon defaultsFor. */
   settingsFor: (model: string) => ModelSettings
+  /** Réglages par défaut d'un modèle : ceux de Lumen, puis ceux de sa fiche (température, top_p, contexte…). */
+  defaultsFor: (model: string) => ModelSettings
   updateSettings: (model: string, patch: Partial<ModelSettings>) => void
   resetSettings: (model: string) => void
   setView: (v: View) => void
   openPanel: (p: Panel) => void
-  setBaseUrl: (url: string) => void
   toggleSidebar: () => void
   setDraft: (patch: Partial<State['draft']>) => void
   addDraftAttachments: (a: Attachment[]) => void
@@ -235,7 +239,6 @@ export const useStore = create<State>()(
       activeId: null,
       selectedModel: '',
       modelSettings: {},
-      baseUrl: '/ollama',
       tpsHistory: [],
       sidebarOpen: true,
       agentMode: false,
@@ -270,8 +273,9 @@ export const useStore = create<State>()(
       openConversation: (id) => {
         const c = get().conversations[id]
         if (!c) return
-        const installed = get().runtime.models.some((m) => m.name === c.model)
-        set({ activeId: id, view: 'chat', panel: null, ...(installed ? { selectedModel: c.model } : {}) })
+        // Son modèle, retrouvé aussi sous son ancien nom (la conversation n'est pas réécrite pour autant)
+        const installed = resolveModel(c.model, get().runtime.models)
+        set({ activeId: id, view: 'chat', panel: null, ...(installed ? { selectedModel: installed.name } : {}) })
       },
 
       createConversation: (model) => {
@@ -317,19 +321,41 @@ export const useStore = create<State>()(
       removeMessage: (convId, msgId) =>
         set((s) => mapConv(s, convId, (c) => ({ ...c, messages: c.messages.filter((m) => m.id !== msgId) }))),
 
-      setModel: (name) => {
+      setModel: (choisi) => {
+        // Un ancien nom (« hf.co/…:UD-Q4_K_XL », « mon-ia:latest ») désigne le modèle du moteur qui porte cet identifiant
+        const name = resolveModel(choisi, get().runtime.models)?.name ?? choisi
         set({ selectedModel: name })
         const id = get().activeId
         if (id && get().conversations[id]) get().updateConversation(id, { model: name })
       },
 
-      settingsFor: (model) => get().modelSettings[model] ?? get().defaultSettings(),
+      settingsFor: (model) => {
+        const { modelSettings } = get()
+        if (modelSettings[model]) return modelSettings[model]
+        // Réglés avant le passage au moteur : gardés sous le nom d'origine du modèle (« mon-ia:latest » ou « mon-ia »)
+        const origine = resolveModel(model, get().runtime.models)?.identifiant
+        const ancien = origine && (modelSettings[origine] ?? modelSettings[origine.replace(/:latest$/, '')])
+        return ancien || get().defaultsFor(model)
+      },
+
+      defaultsFor: (model) => {
+        const base = get().defaultSettings()
+        const p = resolveModel(model, get().runtime.models)?.params ?? {}
+        const num = (k: string) => (typeof p[k] === 'number' ? (p[k] as number) : undefined)
+        return {
+          ...base,
+          temperature: num('temperature') ?? base.temperature,
+          top_p: num('top_p') ?? base.top_p,
+          repeat_penalty: num('repeat_penalty') ?? base.repeat_penalty,
+          // Petite machine : son contexte réduit passe avant celui de la fiche
+          num_ctx: get().lowMemory ? base.num_ctx : (num('num_ctx') ?? base.num_ctx),
+        }
+      },
 
       defaultSettings: () => (get().lowMemory ? { ...DEFAULT_SETTINGS, num_ctx: 4096 } : DEFAULT_SETTINGS),
       setLowMemory: (lowMemory) => set({ lowMemory }),
 
-      updateSettings: (model, patch) =>
-        set((s) => ({ modelSettings: { ...s.modelSettings, [model]: { ...(s.modelSettings[model] ?? s.defaultSettings()), ...patch } } })),
+      updateSettings: (model, patch) => set((s) => ({ modelSettings: { ...s.modelSettings, [model]: { ...s.settingsFor(model), ...patch } } })),
 
       resetSettings: (model) =>
         set((s) => {
@@ -340,13 +366,6 @@ export const useStore = create<State>()(
 
       setView: (view) => set({ view, panel: view === 'chat' ? get().panel : null }),
       openPanel: (panel) => set({ panel }),
-
-      setBaseUrl: (url) => {
-        const clean = url.trim().replace(/\/+$/, '') || '/ollama'
-        setApiBase(clean)
-        set({ baseUrl: clean, runtime: { connected: null, models: [], running: [] } })
-        void get().refreshRuntime(true)
-      },
 
       toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
       setDraft: (patch) => set((s) => ({ draft: { ...s.draft, ...patch } })),
@@ -369,12 +388,16 @@ export const useStore = create<State>()(
           const [v, running] = await Promise.all([ollama.version(), ollama.ps()])
           let models = get().runtime.models
           if (full || !models.length) models = await ollama.tags()
-          set({ runtime: { connected: true, version: v.version, models, running } })
+          retenirModeles(models)
+          set({ runtime: { connected: true, version: v.version, moteur: v.moteur, models, running } })
           if (get().hydrated) {
             const chat = models.filter(isChatModel)
-            if (chat.length && !chat.some((m) => m.name === get().selectedModel)) {
+            const choisi = get().selectedModel
+            if (chat.length && !chat.some((m) => m.name === choisi)) {
+              // Choisi sous un ancien nom : le même modèle, sous son nom dans le moteur ; sinon un modèle chargé, sinon le 1er
+              const meme = resolveModel(choisi, chat)
               const loaded = running.find((r) => chat.some((c) => c.name === r.name))
-              set({ selectedModel: loaded?.name ?? chat[0].name })
+              set({ selectedModel: meme?.name ?? loaded?.name ?? chat[0].name })
             }
           }
         } catch (e) {
@@ -432,7 +455,6 @@ export const useStore = create<State>()(
         activeId: s.activeId,
         selectedModel: s.selectedModel,
         modelSettings: s.modelSettings,
-        baseUrl: s.baseUrl,
         tpsHistory: s.tpsHistory,
         sidebarOpen: s.sidebarOpen,
         agentMode: s.agentMode,
@@ -455,7 +477,6 @@ export const useStore = create<State>()(
 
 function onHydrated() {
   const s = useStore.getState()
-  setApiBase(s.baseUrl)
   // Une génération interrompue par un rechargement de page ne doit pas rester « en cours ».
   const conversations = { ...s.conversations }
   const interrupted = (t: ToolCall) => t.status === 'pending' || t.status === 'running'

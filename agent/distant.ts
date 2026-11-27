@@ -1,0 +1,925 @@
+// Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
+/**
+ * Accès depuis le téléphone (appli « Lumen mobile », dossier mobile/) : discuter avec les modèles du moteur de Lumen
+ * depuis un iPhone ou un Android, à la maison (même Wi-Fi) ou dehors (Internet, en direct). Aucun service tiers.
+ *
+ * ARRÊTÉ PAR DÉFAUT. Il s'active dans Réglages → « Accès depuis le téléphone » (src/components/AccesDistant.tsx).
+ *
+ * Un serveur HTTPS à part (port 5180 par défaut, toutes les interfaces), distinct du serveur de Lumen (qui reste sur
+ * 127.0.0.1:5173) :
+ *  - TLS avec un certificat propre à ce Mac (agent/distant-certificat.ts), épinglé par le téléphone : l'empreinte
+ *    SHA-256 voyage dans le QR code, lu sur l'écran du Mac ;
+ *  - jumelage : QR code (agent/distant-qr.ts) avec un code à usage unique valable 5 min, échangé contre un jeton propre
+ *    à l'appareil (256 bits). Le Mac n'en garde que l'empreinte SHA-256. Révocation immédiate : les réponses en cours
+ *    de cet appareil sont coupées ;
+ *  - LISTE BLANCHE : seules les routes ci-dessous existent. Elles relaient vers le moteur de Lumen (/lumen/api/…, sur
+ *    127.0.0.1) des requêtes reconstruites champ par champ. Tout le reste est refusé (404) : jamais /agent/* (commandes,
+ *    fichiers, VPN), jamais /strata, jamais les fichiers servis par Vite, et pour le moteur ni pull, ni delete, ni
+ *    bibliotheque (seule la progression des téléchargements est lue). Outils de l'assistant : le téléphone décrit ses
+ *    outils au modèle (du texte, rien n'est exécuté ici : appels, rappels, itinéraires… se font SUR LE TÉLÉPHONE) ; le
+ *    seul travail fait ici pour lui est la lecture du web public (recherche, page, avec les garde-fous d'agent/web.ts),
+ *    qui se coupe dans les Réglages. Jamais de commande, de fichier ni de VPN ;
+ *  - limites : 60 requêtes par minute et par appareil, une réponse à la fois par appareil (la nouvelle remplace
+ *    l'ancienne), 10 échecs (jeton ou code faux) par minute et par adresse → adresse bloquée 15 min, corps ≤ 32 Mo ;
+ *  - journal des connexions (~/.lumen/distant/journal.jsonl) : date, adresse, appareil, route, statut, durée, modèle.
+ *    Jamais le contenu des messages.
+ *
+ * Accès depuis Internet (deuxième interrupteur, ARRÊTÉ par défaut), sans compte ni service tiers :
+ *  - IPv4 : Lumen demande à la box d'ouvrir le port (UPnP, agent/distant-upnp.ts) et lit l'adresse publique auprès
+ *    d'elle ; sans UPnP, on redirige le port soi-même dans la box et on indique son adresse publique ou son nom ;
+ *  - IPv6 : les adresses publiques de cet ordinateur (le serveur écoute en IPv4 et en IPv6), joignables si le pare-feu
+ *    de la box laisse entrer le port ;
+ *  - le JUMELAGE reste réservé au réseau local (adresse source privée) : depuis Internet, seuls les appareils déjà
+ *    jumelés passent ; au-delà de 300 échecs en 10 min, toutes les adresses Internet sont refusées 10 min.
+ *
+ * Routes du téléphone (HTTPS, en-tête Authorization: Bearer <jeton>, sauf le jumelage) :
+ *   POST /v1/jumeler {"code", "nom", "plateforme"}  → 200 {"jeton", "appareil": {id, nom}, "pc"}
+ *   GET  /v1/etat                                   → 200 {"pc", "appareil", "adresses", "memoire", "charges"}
+ *   POST /v1/oublier                                → 200 {} : l'appareil se retire lui-même (« Oublier ce PC »)
+ *   GET  /lumen/api/tags                            → modèles de discussion du moteur de Lumen
+ *   GET  /lumen/api/ps                              → modèles chargés
+ *   POST /lumen/api/chat                            → discussion en flux NDJSON (images et outils du téléphone compris)
+ *   GET  /lumen/api/reglages, POST {"memoire"}      → mode mémoire « rapide » ou « econome » (appliqué à chaud)
+ *   GET  /lumen/api/telechargements                 → progression des téléchargements, en lecture seule
+ *   POST /v1/web/recherche {"question", "max", "ville", "meteo"} → {"ok", "output", "resultats"} (si permis)
+ *   POST /v1/web/page {"url"}                       → {"ok", "url", "titre", "output"} : pages publiques seulement
+ *
+ * Routes de la page Réglages, sur le serveur de Lumen : connexion venue de 127.0.0.1 (adresse de la socket), Host local,
+ * en-tête x-lumen-distant obligatoire (une page web tierce ne peut ni les lire ni les appeler) :
+ *   GET  /distant/etat · POST /distant/activer {"actif"} · POST /distant/internet {"actif", "publique"}
+ *   POST /distant/jumelage · POST /distant/revoquer {"id"} · POST /distant/web {"actif"}
+ *
+ * Fichiers : ~/.lumen/distant/ — etat.json (activé, port, appareils, web), cle.pem + certificat.pem (droits 600),
+ * journal.jsonl (≤ 2 Mo, puis journal.1.jsonl).
+ */
+import type { Connect, Plugin } from 'vite'
+import http, { type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import https from 'node:https'
+import type { Socket } from 'node:net'
+import { spawnSync } from 'node:child_process'
+import { createHash, randomBytes } from 'node:crypto'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { creerCertificat, empreinteDe } from './distant-certificat'
+import { qrSvg } from './distant-qr'
+import { adresseNonPublique, adressePublique, fermerPort, ouvrirPort, trouverBox, type Box } from './distant-upnp'
+import { lirePage, NOMS, rechercher } from './web'
+
+const DOSSIER = path.join(os.homedir(), '.lumen', 'distant')
+const F_ETAT = path.join(DOSSIER, 'etat.json')
+const F_CLE = path.join(DOSSIER, 'cle.pem')
+const F_CERT = path.join(DOSSIER, 'certificat.pem')
+const F_JOURNAL = path.join(DOSSIER, 'journal.jsonl')
+
+const PORT_DEFAUT = 5180
+const MAX_CORPS = 32 * 1024 * 1024
+const DUREE_CODE = 5 * 60_000
+const REQUETES_PAR_MINUTE = 60
+const ECHECS_PAR_MINUTE = 10
+const BLOCAGE = 15 * 60_000
+const JOURNAL_MAX = 2 * 1024 * 1024
+
+type Obj = Record<string, unknown>
+
+type Appareil = {
+  id: string
+  nom: string
+  plateforme: string
+  /** SHA-256 (hex) du jeton : le jeton lui-même n'est gardé que par le téléphone. */
+  jeton: string
+  cree: string
+  vu: string | null
+  ip: string | null
+}
+
+type Etat = {
+  actif: boolean
+  port: number
+  appareils: Appareil[]
+  /** Accès depuis Internet (UPnP, IPv6, adresse indiquée). */
+  internet: boolean
+  /** Adresse publique ou nom indiqué par l'utilisateur (box sans UPnP, port redirigé à la main). */
+  publique: string
+  /** Lumen a ouvert un port dans la box (règle UPnP) : à retirer, même après un arrêt brutal (au démarrage suivant). */
+  regle: boolean
+  /** Les téléphones peuvent chercher sur Internet et lire des pages publiques par cet ordinateur (outils de l'assistant). */
+  web: boolean
+}
+
+type Ligne = { t: string; ip: string; appareil: string | null; nom?: string; methode: string; route: string; statut: number; ms: number; modele?: string; internet?: boolean }
+
+export type Adresse = { ip: string; type: 'reseau' | 'prive' | 'nom' | 'internet' }
+
+// ---------- état sur disque
+
+let etat: Etat = { actif: false, port: PORT_DEFAUT, appareils: [], internet: false, publique: '', regle: false, web: true }
+let etatLu: Promise<void> | null = null
+
+function lireEtat(): Promise<void> {
+  etatLu ??= fs
+    .readFile(F_ETAT, 'utf8')
+    .then((t) => {
+      const e = JSON.parse(t) as Partial<Etat>
+      etat = {
+        actif: e.actif === true,
+        port: Number.isInteger(e.port) && e.port! > 1023 && e.port! < 65536 ? e.port! : PORT_DEFAUT,
+        appareils: Array.isArray(e.appareils) ? e.appareils.filter((a) => a && typeof a.id === 'string' && /^[0-9a-f]{64}$/.test(a.jeton)) : [],
+        internet: e.internet === true,
+        regle: e.regle === true,
+        publique: typeof e.publique === 'string' && NOM_PUBLIC.test(e.publique) ? e.publique : '',
+        web: e.web !== false,
+      }
+    })
+    .catch(() => undefined)
+  return etatLu
+}
+
+let ecriture: Promise<void> = Promise.resolve()
+function ecrireEtat(): Promise<void> {
+  ecriture = ecriture.then(async () => {
+    await fs.mkdir(DOSSIER, { recursive: true, mode: 0o700 })
+    const tmp = `${F_ETAT}.${process.pid}.tmp`
+    await fs.writeFile(tmp, JSON.stringify(etat, null, 2), { mode: 0o600 })
+    await fs.rename(tmp, F_ETAT)
+  })
+  return ecriture.catch(() => undefined)
+}
+
+/** « vu » change à chaque requête : écrit au plus une fois par minute. */
+let vuEnAttente: ReturnType<typeof setTimeout> | null = null
+function noterVu(a: Appareil, ip: string) {
+  a.vu = new Date().toISOString()
+  a.ip = ip
+  vuEnAttente ??= setTimeout(() => {
+    vuEnAttente = null
+    void ecrireEtat()
+  }, 60_000)
+}
+
+async function certificat(): Promise<{ cle: string; cert: string; empreinte: string }> {
+  try {
+    const [cle, cert] = await Promise.all([fs.readFile(F_CLE, 'utf8'), fs.readFile(F_CERT, 'utf8')])
+    return { cle, cert, empreinte: empreinteDe(cert) }
+  } catch {
+    const c = creerCertificat(`Lumen sur ${nomDuPc()}`, adresses().filter((a) => a.type !== 'nom').map((a) => a.ip))
+    await fs.mkdir(DOSSIER, { recursive: true, mode: 0o700 })
+    await fs.writeFile(F_CLE, c.cle, { mode: 0o600 })
+    await fs.writeFile(F_CERT, c.certificat, { mode: 0o600 })
+    return { cle: c.cle, cert: c.certificat, empreinte: c.empreinte }
+  }
+}
+
+// ---------- journal
+
+const recents: Ligne[] = []
+let tailleJournal = -1
+
+function journaliser(l: Ligne) {
+  recents.push(l)
+  if (recents.length > 200) recents.shift()
+  const texte = `${JSON.stringify(l)}\n`
+  void (async () => {
+    try {
+      await fs.mkdir(DOSSIER, { recursive: true, mode: 0o700 })
+      if (tailleJournal < 0) tailleJournal = await fs.stat(F_JOURNAL).then((s) => s.size, () => 0)
+      if (tailleJournal > JOURNAL_MAX) {
+        await fs.rename(F_JOURNAL, path.join(DOSSIER, 'journal.1.jsonl')).catch(() => undefined)
+        tailleJournal = 0
+      }
+      await fs.appendFile(F_JOURNAL, texte, { mode: 0o600 })
+      tailleJournal += Buffer.byteLength(texte)
+    } catch {
+      /* journal indisponible : la ligne reste en mémoire */
+    }
+  })()
+}
+
+async function journalRecent(n: number): Promise<Ligne[]> {
+  if (recents.length >= n) return recents.slice(-n)
+  try {
+    const t = await fs.readFile(F_JOURNAL, 'utf8')
+    const lignes = t.trim().split('\n').slice(-n).map((x) => JSON.parse(x) as Ligne)
+    return lignes.length >= recents.length ? lignes : recents.slice(-n)
+  } catch {
+    return recents.slice(-n)
+  }
+}
+
+// ---------- réseau
+
+let nomEnCache = ''
+function nomDuPc(): string {
+  if (nomEnCache) return nomEnCache
+  if (process.platform === 'darwin') {
+    const r = spawnSync('scutil', ['--get', 'ComputerName'], { encoding: 'utf8', timeout: 2000 })
+    if (r.status === 0 && r.stdout.trim()) return (nomEnCache = r.stdout.trim())
+  }
+  return (nomEnCache = os.hostname().replace(/\.local$/i, ''))
+}
+
+const estPrive100 = (ip: string) => {
+  const [a, b] = ip.split('.').map(Number)
+  return a === 100 && b >= 64 && b <= 127 // 100.64.0.0/10
+}
+
+/** Adresse publique indiquée par l'utilisateur : IPv4, IPv6 ou nom de domaine. */
+const NOM_PUBLIC = /^(?=.{1,253}$)([A-Za-z0-9-]+\.)*[A-Za-z0-9-]+$|^[0-9a-fA-F:]{2,39}$/
+
+/** Source d'une requête sur un réseau local (jumelage permis) : boucle, IPv4 privée, 100.64/10, lien local, ULA. */
+export function estAdresseLocale(ip: string): boolean {
+  const v = ip.replace(/^::ffff:/, '').toLowerCase()
+  if (v === '::1') return true
+  if (v.includes(':')) return /^(fe[89ab]|f[cd])/.test(v)
+  return adresseNonPublique(v)
+}
+
+/** IPv6 publiques de cet ordinateur (2000::/3), au plus 3. */
+function ipv6Publiques(): string[] {
+  const sortie: string[] = []
+  for (const [nom, liste] of Object.entries(os.networkInterfaces())) {
+    if (/^(utun|awdl|llw|bridge|docker|vmnet|veth)/.test(nom)) continue // VPN, AirDrop, machines virtuelles
+    for (const i of liste ?? []) if (i.family === 'IPv6' && !i.internal && /^[23]/.test(i.address) && !sortie.includes(i.address)) sortie.push(i.address)
+  }
+  return sortie.slice(0, 3)
+}
+
+/**
+ * Adresses où le téléphone peut joindre ce Mac : réseau local d'abord (Wi-Fi), puis réseau privé, puis le nom Bonjour,
+ * puis, si l'accès depuis Internet est activé, l'adresse publique de la box, celle indiquée, et les IPv6 publiques.
+ */
+export function adresses(): Adresse[] {
+  const reseau: Adresse[] = []
+  const prives: Adresse[] = []
+  const interfaces = os.networkInterfaces()
+  // en0 (Wi-Fi ou Ethernet du Mac) en tête
+  const noms = Object.keys(interfaces).sort((a, b) => (a === 'en0' ? -1 : b === 'en0' ? 1 : a.localeCompare(b)))
+  for (const nom of noms) {
+    for (const i of interfaces[nom] ?? []) {
+      if (i.family !== 'IPv4' || i.internal || i.address.startsWith('169.254.')) continue
+      if (/^(docker|br-|veth|vmnet|bridge|vboxnet)/.test(nom)) continue
+      if (estPrive100(i.address)) prives.push({ ip: i.address, type: 'prive' })
+      else reseau.push({ ip: i.address, type: 'reseau' })
+    }
+  }
+  const sorties: Adresse[] = [...reseau, ...prives]
+  const hote = os.hostname()
+  if (process.platform === 'darwin' && hote) sorties.push({ ip: hote.endsWith('.local') ? hote : `${hote}.local`, type: 'nom' })
+  if (etat.internet && G.instance?.serveur) {
+    const publiques = [G.instance.internet.ip, etat.publique, ...ipv6Publiques()].filter((x): x is string => !!x)
+    for (const ip of new Set(publiques)) sorties.push({ ip, type: 'internet' })
+  }
+  return sorties
+}
+
+const ipDe = (req: IncomingMessage) => (req.socket.remoteAddress ?? '?').replace(/^::ffff:/, '')
+
+// ---------- limites
+
+const echecs = new Map<string, { n: number; depuis: number; bloqueJusqua: number }>()
+const debits = new Map<string, { n: number; depuis: number }>()
+
+/** Secondes de blocage restantes pour cette adresse (0 = libre). */
+/** Échecs venus d'Internet, toutes adresses confondues (10 min glissantes) : au-delà de 300, Internet attend 10 min. */
+const internetEchecs = { n: 0, depuis: 0, bloqueJusqua: 0 }
+
+function bloquee(ip: string): number {
+  const now = Date.now()
+  if (!estAdresseLocale(ip) && internetEchecs.bloqueJusqua > now) return Math.ceil((internetEchecs.bloqueJusqua - now) / 1000)
+  const e = echecs.get(ip)
+  return e && e.bloqueJusqua > now ? Math.ceil((e.bloqueJusqua - now) / 1000) : 0
+}
+
+function echec(ip: string) {
+  const now = Date.now()
+  if (!estAdresseLocale(ip)) {
+    if (now - internetEchecs.depuis > 10 * 60_000) Object.assign(internetEchecs, { n: 0, depuis: now })
+    if (++internetEchecs.n >= 300) internetEchecs.bloqueJusqua = now + 10 * 60_000
+  }
+  const e = echecs.get(ip)
+  if (!e || now - e.depuis > 60_000) echecs.set(ip, { n: 1, depuis: now, bloqueJusqua: 0 })
+  else if (++e.n >= ECHECS_PAR_MINUTE) e.bloqueJusqua = now + BLOCAGE
+}
+
+function depasse(id: string): boolean {
+  const now = Date.now()
+  const d = debits.get(id)
+  if (!d || now - d.depuis > 60_000) {
+    debits.set(id, { n: 1, depuis: now })
+    return false
+  }
+  return ++d.n > REQUETES_PAR_MINUTE
+}
+
+// ---------- serveur HTTPS
+
+type Instance = {
+  serveur: https.Server | null
+  sockets: Set<Socket>
+  /** Réponses en cours par appareil (coupées à la révocation). */
+  actives: Map<string, Set<ServerResponse>>
+  /** Discussion en cours par appareil (une seule : la nouvelle remplace l'ancienne). */
+  discussions: Map<string, ServerResponse>
+  portLocal: () => number
+  erreur: string | null
+  /** Accès depuis Internet : box UPnP trouvée, adresse publique, port ouvert, renouvellement. */
+  internet: { box: Box | null; ip: string | null; ouvert: boolean; bail: number; erreur: string | null; minuterie: ReturnType<typeof setInterval> | null }
+}
+
+type Global = { instance?: Instance }
+const G = ((globalThis as Obj).__lumenDistant ??= {}) as Global
+
+/** Code de jumelage en cours (un seul à la fois) : son empreinte et son échéance. */
+let codeEnCours: { empreinte: string; expire: number } | null = null
+
+const hacher = (s: string) => createHash('sha256').update(s).digest('hex')
+
+function envoyer(res: ServerResponse, statut: number, donnees: unknown, entetes: Record<string, string> = {}) {
+  if (res.headersSent) return void res.end()
+  res.writeHead(statut, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...entetes })
+  res.end(JSON.stringify(donnees))
+}
+
+function lireCorps(req: IncomingMessage, max = MAX_CORPS): Promise<Obj> {
+  return new Promise((resolve, reject) => {
+    const morceaux: Buffer[] = []
+    let taille = 0
+    req.on('data', (c: Buffer) => {
+      taille += c.length
+      if (taille > max) {
+        reject(Object.assign(new Error(`Requête trop volumineuse (${Math.round(max / 1024 / 1024) || 1} Mo au plus)`), { statut: 413 }))
+        req.destroy()
+      } else morceaux.push(c)
+    })
+    req.on('end', () => {
+      try {
+        const t = Buffer.concat(morceaux).toString('utf8')
+        const v = t ? JSON.parse(t) : {}
+        resolve(v && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : {})
+      } catch {
+        reject(Object.assign(new Error('JSON illisible'), { statut: 400 }))
+      }
+    })
+    req.on('error', reject)
+  })
+}
+
+/** Requête vers le serveur de Lumen (127.0.0.1), sans Origin : le moteur la voit comme locale. */
+function versLumen(inst: Instance, methode: string, chemin: string, corps?: unknown): Promise<IncomingMessage> {
+  return new Promise((resolve, reject) => {
+    const donnees = corps === undefined ? undefined : Buffer.from(JSON.stringify(corps))
+    const port = inst.portLocal()
+    const r = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        method: methode,
+        path: chemin,
+        headers: { Host: `127.0.0.1:${port}`, Accept: 'application/json', ...(donnees ? { 'Content-Type': 'application/json', 'Content-Length': String(donnees.length) } : {}) },
+      },
+      resolve,
+    )
+    r.on('error', reject)
+    r.end(donnees)
+  })
+}
+
+async function jsonDeLumen(inst: Instance, methode: string, chemin: string, corps?: unknown): Promise<{ statut: number; json: Obj }> {
+  const r = await versLumen(inst, methode, chemin, corps)
+  const morceaux: Buffer[] = []
+  for await (const c of r) morceaux.push(c as Buffer)
+  let json: Obj
+  try {
+    json = JSON.parse(Buffer.concat(morceaux).toString('utf8')) as Obj
+  } catch {
+    json = { error: 'Réponse illisible du moteur de Lumen' }
+  }
+  return { statut: r.statusCode ?? 502, json }
+}
+
+const MODES_REFLEXION = new Set<unknown>([true, false, 'low', 'medium', 'high'])
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
+
+/** Discussion reconstruite champ par champ : texte, images, réflexion. Ni outils ni appels d'outils. */
+const NOM_OUTIL = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
+const ID_APPEL = /^[A-Za-z0-9_-]{1,64}$/
+const tailleJson = (v: unknown) => {
+  try {
+    return JSON.stringify(v)?.length ?? 0
+  } catch {
+    return Infinity
+  }
+}
+
+/** Outils décrits par le téléphone : du texte pour le modèle (nom, description, paramètres), jamais exécuté ici. */
+function nettoyerOutils(v: unknown): Obj[] | string {
+  if (!Array.isArray(v) || v.length > 24) return 'Outils invalides (24 au plus).'
+  const sortie: Obj[] = []
+  for (const t of v as Obj[]) {
+    const f = (t && typeof t === 'object' ? t.function : null) as Obj | null
+    if (!f || t.type !== 'function' || typeof f !== 'object' || typeof f.name !== 'string' || !NOM_OUTIL.test(f.name)) return 'Outil invalide.'
+    if (f.description !== undefined && (typeof f.description !== 'string' || f.description.length > 2000)) return 'Description d’outil invalide ou trop longue.'
+    const p = f.parameters ?? { type: 'object', properties: {} }
+    if (!p || typeof p !== 'object' || Array.isArray(p) || tailleJson(p) > 8000) return 'Paramètres d’outil invalides.'
+    sortie.push({ type: 'function', function: { name: f.name, ...(f.description ? { description: f.description } : {}), parameters: JSON.parse(JSON.stringify(p)) } })
+  }
+  return sortie
+}
+
+/** Appels d'outils d'une réponse précédente (le téléphone les a exécutés et renvoie leurs résultats). */
+function nettoyerAppels(v: unknown): Obj[] | string {
+  if (!Array.isArray(v) || v.length > 8) return 'Appels d’outils invalides (8 au plus).'
+  const sortie: Obj[] = []
+  for (const c of v as Obj[]) {
+    const f = (c && typeof c === 'object' ? c.function : null) as Obj | null
+    if (!f || typeof f !== 'object' || typeof f.name !== 'string' || !NOM_OUTIL.test(f.name)) return 'Appel d’outil invalide.'
+    const args = f.arguments ?? {}
+    if ((typeof args !== 'string' && (typeof args !== 'object' || Array.isArray(args))) || tailleJson(args) > 20_000) return 'Arguments d’outil invalides.'
+    sortie.push({ ...(typeof c.id === 'string' && ID_APPEL.test(c.id) ? { id: c.id } : {}), function: { name: f.name, arguments: typeof args === 'string' ? args : JSON.parse(JSON.stringify(args)) } })
+  }
+  return sortie
+}
+
+function nettoyerDiscussion(b: Obj): Obj | string {
+  const modele = b.model
+  if (typeof modele !== 'string' || !modele.startsWith('lumen/') || modele.length > 300) return 'Modèle invalide : seuls les modèles du moteur de Lumen (lumen/…) sont permis.'
+  if (!Array.isArray(b.messages) || !b.messages.length || b.messages.length > 500) return 'Messages manquants ou trop nombreux (500 au plus).'
+  const messages: Obj[] = []
+  let images = 0
+  for (const m of b.messages as Obj[]) {
+    if (!m || typeof m !== 'object') return 'Message invalide.'
+    if (m.role !== 'user' && m.role !== 'assistant' && m.role !== 'system' && m.role !== 'tool') return 'Rôle de message invalide.'
+    if (typeof m.content !== 'string' || m.content.length > 400_000) return 'Contenu de message invalide ou trop long.'
+    const sortie: Obj = { role: m.role, content: m.content }
+    if (m.role === 'assistant' && typeof m.thinking === 'string' && m.thinking.length <= 400_000) sortie.thinking = m.thinking
+    if (m.role === 'assistant' && m.tool_calls !== undefined) {
+      const appels = nettoyerAppels(m.tool_calls)
+      if (typeof appels === 'string') return appels
+      if (appels.length) sortie.tool_calls = appels
+    }
+    if (m.role === 'tool') {
+      if (m.tool_name !== undefined && (typeof m.tool_name !== 'string' || !NOM_OUTIL.test(m.tool_name))) return 'Résultat d’outil invalide.'
+      if (m.tool_name) sortie.tool_name = m.tool_name
+      if (typeof m.tool_call_id === 'string' && ID_APPEL.test(m.tool_call_id)) sortie.tool_call_id = m.tool_call_id
+    }
+    if (Array.isArray(m.images) && m.images.length) {
+      if (m.role !== 'user') return 'Seuls vos messages peuvent porter des images.'
+      for (const i of m.images) if (typeof i !== 'string' || i.length > 16 * 1024 * 1024 || !BASE64.test(i)) return 'Image invalide (JPEG ou PNG en base64 attendu).'
+      images += m.images.length
+      sortie.images = m.images
+    }
+    messages.push(sortie)
+  }
+  if (images > 16) return 'Trop d’images dans la discussion (16 au plus).'
+  const outils = b.tools === undefined ? [] : nettoyerOutils(b.tools)
+  if (typeof outils === 'string') return outils
+  const options: Obj = {}
+  const o = (b.options ?? {}) as Obj
+  for (const k of ['temperature', 'top_p', 'top_k', 'num_predict', 'seed', 'repeat_penalty']) if (typeof o[k] === 'number' && Number.isFinite(o[k])) options[k] = o[k]
+  return {
+    model: modele,
+    messages,
+    stream: true,
+    ...(outils.length ? { tools: outils } : {}),
+    ...(MODES_REFLEXION.has(b.think) ? { think: b.think } : {}),
+    ...(Object.keys(options).length ? { options } : {}),
+  }
+}
+
+async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerResponse) {
+  const debut = Date.now()
+  const ip = ipDe(req)
+  const route = (req.url ?? '/').split('?')[0]
+  const methode = req.method ?? 'GET'
+  const ligne: Ligne = { t: new Date().toISOString(), ip, appareil: null, methode, route: route.slice(0, 80), statut: 0, ms: 0, ...(estAdresseLocale(ip) ? {} : { internet: true }) }
+  res.on('close', () => {
+    ligne.statut = res.writableEnded ? res.statusCode : 499 // 499 : coupé avant la fin (arrêt, réseau, révocation)
+    ligne.ms = Date.now() - debut
+    journaliser(ligne)
+  })
+
+  const attente = bloquee(ip)
+  if (attente) return envoyer(res, 429, { error: `Trop d’essais refusés : réessayez dans ${Math.ceil(attente / 60)} min.` }, { 'Retry-After': String(attente) })
+
+  try {
+    // ---- jumelage (sans jeton)
+    if (route === '/v1/jumeler' && methode === 'POST') {
+      // Jamais depuis Internet : le QR code se scanne à la maison, sur le réseau de l'ordinateur
+      if (!estAdresseLocale(ip)) return envoyer(res, 403, { error: 'Le jumelage se fait à la maison, sur le même réseau que l’ordinateur.' })
+      const b = await lireCorps(req, 4096)
+      const code = typeof b.code === 'string' ? b.code : ''
+      if (!codeEnCours || codeEnCours.expire < Date.now() || hacher(code) !== codeEnCours.empreinte) {
+        echec(ip)
+        return envoyer(res, 401, { error: 'Code de jumelage invalide ou expiré : affichez un nouveau QR code dans Lumen (Réglages).' })
+      }
+      codeEnCours = null // usage unique
+      const jeton = randomBytes(32).toString('base64url')
+      const nom = (typeof b.nom === 'string' && b.nom.trim() ? b.nom.trim() : 'Téléphone').slice(0, 60)
+      const plateforme = b.plateforme === 'ios' || b.plateforme === 'android' ? b.plateforme : 'autre'
+      const a: Appareil = { id: randomBytes(6).toString('hex'), nom, plateforme, jeton: hacher(jeton), cree: new Date().toISOString(), vu: new Date().toISOString(), ip }
+      etat.appareils.push(a)
+      await ecrireEtat()
+      ligne.appareil = a.id
+      ligne.nom = a.nom
+      return envoyer(res, 200, { jeton, appareil: { id: a.id, nom: a.nom }, pc: nomDuPc() })
+    }
+
+    // ---- tout le reste : jeton d'un appareil jumelé
+    const m = /^Bearer ([A-Za-z0-9_-]{20,100})$/.exec(req.headers.authorization ?? '')
+    const appareil = m ? etat.appareils.find((x) => x.jeton === hacher(m[1])) : undefined
+    if (!appareil) {
+      echec(ip)
+      return envoyer(res, 401, { error: 'Ce téléphone n’est plus autorisé par l’ordinateur : jumelez-le à nouveau depuis Lumen (Réglages).', revoque: true })
+    }
+    ligne.appareil = appareil.id
+    ligne.nom = appareil.nom
+    if (depasse(appareil.id)) return envoyer(res, 429, { error: 'Trop de requêtes : patientez une minute.' }, { 'Retry-After': '60' })
+    noterVu(appareil, ip)
+    let actives = inst.actives.get(appareil.id)
+    if (!actives) inst.actives.set(appareil.id, (actives = new Set()))
+    const miennes = actives
+    miennes.add(res)
+    res.on('close', () => miennes.delete(res))
+
+    if (route === '/v1/etat' && methode === 'GET') {
+      const [ps, reglages] = await Promise.all([jsonDeLumen(inst, 'GET', '/lumen/api/ps'), jsonDeLumen(inst, 'GET', '/lumen/api/reglages')])
+      const charges = Array.isArray(ps.json.models)
+        ? (ps.json.models as Obj[]).map((x) => ({ name: x.name, size: x.size, size_vram: x.size_vram, expires_at: x.expires_at, context_length: x.context_length, attente: x.lumen_attente ?? 0 }))
+        : []
+      return envoyer(res, 200, {
+        pc: nomDuPc(),
+        appareil: { id: appareil.id, nom: appareil.nom },
+        adresses: adresses(),
+        port: etat.port,
+        memoire: reglages.json.memoire ?? null,
+        charges,
+        web: etat.web,
+      })
+    }
+
+    if (route === '/v1/oublier' && methode === 'POST') {
+      etat.appareils = etat.appareils.filter((x) => x.id !== appareil.id)
+      await ecrireEtat()
+      return envoyer(res, 200, {})
+    }
+
+    if (route === '/lumen/api/tags' && methode === 'GET') {
+      const r = await jsonDeLumen(inst, 'GET', '/lumen/api/tags')
+      const modeles = Array.isArray(r.json.models)
+        ? (r.json.models as Obj[]).map((x) => ({ name: x.name, model: x.model, size: x.size, modified_at: x.modified_at, details: x.details, capabilities: x.capabilities, memoire: x.memoire }))
+        : []
+      return envoyer(res, r.statut, r.statut === 200 ? { models: modeles } : r.json)
+    }
+
+    if (route === '/lumen/api/ps' && methode === 'GET') {
+      const r = await jsonDeLumen(inst, 'GET', '/lumen/api/ps')
+      const modeles = Array.isArray(r.json.models)
+        ? (r.json.models as Obj[]).map((x) => ({ name: x.name, model: x.model, size: x.size, size_vram: x.size_vram, expires_at: x.expires_at, context_length: x.context_length, details: x.details }))
+        : []
+      return envoyer(res, r.statut, r.statut === 200 ? { models: modeles } : r.json)
+    }
+
+    if (route === '/lumen/api/reglages' && methode === 'GET') {
+      const r = await jsonDeLumen(inst, 'GET', '/lumen/api/reglages')
+      return envoyer(res, r.statut, r.json)
+    }
+    if (route === '/lumen/api/reglages' && methode === 'POST') {
+      const b = await lireCorps(req, 1024)
+      if (b.memoire !== 'rapide' && b.memoire !== 'econome') return envoyer(res, 400, { error: 'Mode de mémoire inconnu : « rapide » ou « econome ».' })
+      const r = await jsonDeLumen(inst, 'POST', '/lumen/api/reglages', { memoire: b.memoire })
+      return envoyer(res, r.statut, r.json)
+    }
+
+    if (route === '/lumen/api/telechargements' && methode === 'GET') {
+      const r = await jsonDeLumen(inst, 'GET', '/lumen/api/bibliotheque')
+      return envoyer(res, r.statut, r.statut === 200 ? { telechargements: r.json.telechargements ?? [] } : r.json)
+    }
+
+    if (route === '/lumen/api/chat' && methode === 'POST') {
+      const corps = nettoyerDiscussion(await lireCorps(req))
+      if (typeof corps === 'string') return envoyer(res, 400, { error: corps })
+      ligne.modele = String(corps.model)
+      // Une réponse à la fois par appareil : la nouvelle remplace l'ancienne (appli relancée, réseau changé…)
+      inst.discussions.get(appareil.id)?.destroy()
+      inst.discussions.set(appareil.id, res)
+      const amont = await versLumen(inst, 'POST', '/lumen/api/chat', corps)
+      // Téléphone parti (bouton « Arrêter », réseau perdu, révocation) : on coupe aussi le moteur
+      res.on('close', () => {
+        if (inst.discussions.get(appareil.id) === res) inst.discussions.delete(appareil.id)
+        if (!res.writableEnded) amont.destroy()
+      })
+      if (res.destroyed) return void amont.destroy()
+      res.writeHead(amont.statusCode ?? 502, {
+        'Content-Type': String(amont.headers['content-type'] ?? 'application/x-ndjson'),
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      })
+      res.flushHeaders()
+      amont.pipe(res)
+      return
+    }
+
+    // ---- Internet par cet ordinateur, pour les outils du téléphone : recherche, lecture d'une page publique
+    if ((route === '/v1/web/recherche' || route === '/v1/web/page') && methode === 'POST') {
+      if (!etat.web) return envoyer(res, 403, { error: 'Recherche sur Internet désactivée dans Lumen (Réglages → Accès depuis le téléphone).' })
+      const b = await lireCorps(req, 8192)
+      // Téléphone parti (« Arrêter », réseau perdu, révocation) : la recherche s'arrête aussi
+      const ctl = new AbortController()
+      res.on('close', () => {
+        if (!res.writableEnded) ctl.abort()
+      })
+      if (route === '/v1/web/recherche') {
+        const question = typeof b.question === 'string' ? b.question.trim().slice(0, 400) : ''
+        if (!question) return envoyer(res, 400, { error: 'Question manquante.' })
+        const r = await rechercher(question, {
+          max: Math.min(8, Math.max(1, Math.round(Number(b.max)) || 5)),
+          ville: typeof b.ville === 'string' ? b.ville.trim().slice(0, 100) : undefined,
+          signal: ctl.signal,
+          ...(b.meteo === true ? { sources: ['open-meteo' as const] } : {}),
+        })
+        return envoyer(res, 200, { ok: r.ok, output: r.output, resultats: r.resultats.map((x) => ({ titre: x.titre, url: x.url, source: NOMS[x.source] })) })
+      }
+      const p = await lirePage(typeof b.url === 'string' ? b.url.trim().slice(0, 2000) : '', { signal: ctl.signal })
+      return envoyer(res, 200, p.ok ? { ok: true, url: p.url, titre: p.titre, output: p.output } : { ok: false, output: p.output })
+    }
+
+    return envoyer(res, 404, { error: 'Route inconnue ou interdite depuis le téléphone.' })
+  } catch (e) {
+    const statut = (e as { statut?: number }).statut
+    if (statut) return envoyer(res, statut, { error: (e as Error).message })
+    if ((e as { code?: string }).code === 'ECONNREFUSED') return envoyer(res, 503, { error: 'Lumen ne répond pas sur cet ordinateur.' })
+    return envoyer(res, 500, { error: `Erreur de l’accès distant : ${(e as Error).message}` })
+  }
+}
+
+async function demarrer(inst: Instance): Promise<void> {
+  if (inst.serveur) return
+  const { cle, cert } = await certificat()
+  const serveur = https.createServer({ key: cle, cert, minVersion: 'TLSv1.2' }, (req, res) => void routeTelephone(inst, req, res))
+  serveur.headersTimeout = 20_000
+  serveur.maxConnections = 64
+  serveur.requestTimeout = 120_000 // réception de la requête (images comprises) ; la réponse en flux n'a pas de limite
+  serveur.on('connection', (s: Socket) => {
+    inst.sockets.add(s)
+    s.on('close', () => inst.sockets.delete(s))
+  })
+  // IPv4 et IPv6 (« :: », double pile) ; IPv4 seulement si l'IPv6 est coupé sur cet ordinateur
+  const ecouter = (hote: string) =>
+    new Promise<void>((resolve, reject) => {
+      serveur.once('error', reject)
+      serveur.listen({ port: etat.port, host: hote, ipv6Only: false }, () => {
+        serveur.off('error', reject)
+        resolve()
+      })
+    })
+  await ecouter('::').catch((e: Error & { code?: string }) => {
+    if (e.code === 'EADDRINUSE') throw e
+    return ecouter('0.0.0.0')
+  })
+  serveur.on('error', (e) => (inst.erreur = e.message))
+  inst.serveur = serveur
+  inst.erreur = null
+  if (etat.internet) void ouvrirInternet(inst)
+}
+
+/**
+ * Accès depuis Internet : trouve la box (UPnP), lit son adresse publique, redirige le port vers cet ordinateur, et
+ * recommence toutes les 20 min (bail d'une heure renouvelé, adresse publique tenue à jour). Sans box UPnP : l'IPv6 et
+ * l'adresse indiquée par l'utilisateur restent proposées au téléphone.
+ */
+async function ouvrirInternet(inst: Instance): Promise<void> {
+  const n = inst.internet
+  n.minuterie ??= setInterval(() => void ouvrirInternet(inst), 20 * 60_000)
+  try {
+    n.box ??= await trouverBox()
+    if (!n.box) {
+      n.erreur = 'Box sans UPnP (ou UPnP désactivé) : redirigez vous-même le port dans la box, ou passez par l’IPv6.'
+      return
+    }
+    const ip = await adressePublique(n.box)
+    if (adresseNonPublique(ip)) {
+      n.ip = null
+      n.erreur = `La box n’a pas d’adresse publique propre (${ip} : réseau partagé de l’opérateur). Demandez une IPv4 publique à votre opérateur, ou passez par l’IPv6.`
+      return
+    }
+    n.bail = await ouvrirPort(n.box, etat.port)
+    n.ip = ip
+    n.ouvert = true
+    if (!etat.regle) {
+      etat.regle = true
+      await ecrireEtat()
+    }
+    n.erreur = null
+  } catch (e) {
+    n.box = null // box changée ou redémarrée : nouvelle découverte la prochaine fois
+    n.erreur = `Box : ${(e as Error).message}`
+  }
+}
+
+/** Referme le port de la box (si Lumen l'avait ouvert) et arrête le renouvellement. */
+async function fermerInternet(inst: Instance): Promise<void> {
+  const n = inst.internet
+  if (n.minuterie) clearInterval(n.minuterie)
+  n.minuterie = null
+  if (n.ouvert || etat.regle) {
+    // Box retrouvée si besoin (règle laissée par un arrêt brutal) ; règle oubliée seulement une fois retirée
+    const box = n.box ?? (await trouverBox().catch(() => null))
+    const retiree = box ? await fermerPort(box, etat.port).then(() => true, () => false) : false
+    if (retiree && etat.regle) {
+      etat.regle = false
+      await ecrireEtat()
+    }
+  }
+  Object.assign(n, { ouvert: false, ip: null, erreur: null, bail: 0 })
+}
+
+async function arreter(inst: Instance): Promise<void> {
+  const s = inst.serveur
+  inst.serveur = null
+  await fermerInternet(inst)
+  if (!s) return
+  for (const sock of inst.sockets) sock.destroy()
+  inst.sockets.clear()
+  inst.discussions.clear()
+  inst.actives.clear()
+  await new Promise<void>((r) => s.close(() => r()))
+}
+
+const messagePort = (e: Error & { code?: string }) => (e.code === 'EADDRINUSE' ? `Le port ${etat.port} est déjà utilisé par un autre programme.` : e.message)
+
+// ---------- page Réglages (serveur de Lumen, 127.0.0.1)
+
+const LOCAL = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/
+const BOUCLE = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
+
+function estLocal(req: IncomingMessage): boolean {
+  // La connexion elle-même vient de cet ordinateur (adresse de la socket : un en-tête Host se falsifie, elle non),
+  // même si le serveur de Lumen écoutait un jour sur le réseau (vite --host)
+  if (!BOUCLE.has(req.socket.remoteAddress ?? '')) return false
+  if (!LOCAL.test(req.headers.host ?? '')) return false // pas de « DNS rebinding »
+  const origine = req.headers.origin
+  if (origine && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(origine)) return false
+  // En-tête personnalisé : un autre site ne peut pas l'envoyer sans pré-vérification CORS, que l'on ne donne jamais
+  return req.headers['x-lumen-distant'] === '1'
+}
+
+async function vueEtat(inst: Instance) {
+  let empreinte: string | null = null
+  try {
+    empreinte = empreinteDe(await fs.readFile(F_CERT, 'utf8'))
+  } catch {
+    /* pas encore créé */
+  }
+  // L'appli ouverte demande l'état du PC toutes les 15 s : vu il y a moins de 45 s = en ligne
+  const enLigne = (a: Appareil) => (inst.actives.get(a.id)?.size ?? 0) > 0 || (!!a.vu && Date.now() - Date.parse(a.vu) < 45_000)
+  return {
+    actif: !!inst.serveur,
+    demande: etat.actif,
+    port: etat.port,
+    pc: nomDuPc(),
+    adresses: adresses(),
+    empreinte,
+    erreur: inst.erreur,
+    appareils: etat.appareils.map((a) => ({ id: a.id, nom: a.nom, plateforme: a.plateforme, cree: a.cree, vu: a.vu, ip: a.ip, enLigne: enLigne(a) })),
+    web: etat.web,
+    internet: {
+      demande: etat.internet,
+      box: inst.internet.box?.nom ?? null,
+      ip: inst.internet.ip,
+      ouvert: inst.internet.ouvert,
+      bail: inst.internet.bail,
+      erreur: inst.internet.erreur,
+      ipv6: etat.internet ? ipv6Publiques() : [],
+      publique: etat.publique,
+      ipLocale: inst.internet.box?.ipLocale ?? adresses().find((a) => a.type === 'reseau')?.ip ?? null,
+    },
+    journal: (await journalRecent(60)).reverse(),
+  }
+}
+
+async function routeReglages(inst: Instance, req: Connect.IncomingMessage, res: ServerResponse) {
+  if (!estLocal(req)) return envoyer(res, 403, { error: 'Réservé à la page Réglages de Lumen sur cet ordinateur.' })
+  const route = (req.url ?? '/').split('?')[0]
+  try {
+    await lireEtat()
+    if (req.method === 'GET' && route === '/etat') return envoyer(res, 200, await vueEtat(inst))
+    if (req.method !== 'POST') return envoyer(res, 405, { error: 'Méthode non prise en charge' })
+    const b = await lireCorps(req, 4096)
+
+    if (route === '/activer') {
+      etat.actif = b.actif === true
+      await ecrireEtat()
+      if (etat.actif) await demarrer(inst).catch((e: Error) => void (inst.erreur = messagePort(e)))
+      else {
+        codeEnCours = null
+        await arreter(inst)
+        inst.erreur = null
+      }
+      return envoyer(res, 200, await vueEtat(inst))
+    }
+
+    if (route === '/internet') {
+      if (typeof b.publique === 'string') {
+        const p = b.publique.trim()
+        if (p && !NOM_PUBLIC.test(p)) return envoyer(res, 400, { error: 'Adresse publique invalide : une adresse IP ou un nom de domaine.' })
+        etat.publique = p
+      }
+      if (typeof b.actif === 'boolean') etat.internet = b.actif
+      await ecrireEtat()
+      if (!etat.internet) await fermerInternet(inst)
+      else if (inst.serveur) await ouvrirInternet(inst)
+      return envoyer(res, 200, await vueEtat(inst))
+    }
+
+    if (route === '/jumelage') {
+      if (!inst.serveur) return envoyer(res, 409, { error: 'Activez d’abord l’accès depuis le téléphone.' })
+      const { empreinte } = await certificat()
+      const code = randomBytes(16).toString('base64url')
+      codeEnCours = { empreinte: hacher(code), expire: Date.now() + DUREE_CODE }
+      const lien = new URL('lumen://jumeler')
+      lien.searchParams.set('v', '1')
+      lien.searchParams.set('n', nomDuPc().slice(0, 40))
+      // QR code lisible facilement : au plus 2 adresses locales, le nom Bonjour, l'adresse publique (box ou indiquée)
+      // et 1 IPv6 ; le téléphone reçoit les autres à sa première connexion (/v1/etat)
+      const toutes = adresses()
+      const choisies = [
+        ...toutes.filter((a) => a.type === 'reseau').slice(0, 2),
+        ...toutes.filter((a) => a.type === 'prive').slice(0, 1),
+        ...toutes.filter((a) => a.type === 'nom').slice(0, 1),
+        ...toutes.filter((a) => a.type === 'internet' && !a.ip.includes(':')).slice(0, 2),
+        ...toutes.filter((a) => a.type === 'internet' && a.ip.includes(':')).slice(0, 1),
+      ]
+      lien.searchParams.set('a', choisies.map((a) => a.ip).join(','))
+      lien.searchParams.set('p', String(etat.port))
+      lien.searchParams.set('e', empreinte)
+      lien.searchParams.set('c', code)
+      const texte = lien.toString()
+      return envoyer(res, 200, { lien: texte, svg: qrSvg(texte), expire: new Date(codeEnCours.expire).toISOString() })
+    }
+
+    if (route === '/web') {
+      etat.web = b.actif === true
+      await ecrireEtat()
+      return envoyer(res, 200, await vueEtat(inst))
+    }
+
+    if (route === '/revoquer') {
+      const id = typeof b.id === 'string' ? b.id : ''
+      const avant = etat.appareils.length
+      etat.appareils = etat.appareils.filter((a) => a.id !== id)
+      if (etat.appareils.length === avant) return envoyer(res, 404, { error: 'Appareil inconnu' })
+      await ecrireEtat()
+      // Effet immédiat : ses réponses en cours sont coupées
+      for (const r of inst.actives.get(id) ?? []) r.destroy()
+      inst.actives.delete(id)
+      inst.discussions.delete(id)
+      debits.delete(id)
+      return envoyer(res, 200, await vueEtat(inst))
+    }
+
+    return envoyer(res, 404, { error: 'Introuvable' })
+  } catch (e) {
+    return envoyer(res, (e as { statut?: number }).statut ?? 500, { error: (e as Error).message })
+  }
+}
+
+type ServeurVite = { middlewares: Connect.Server; httpServer: unknown; config: { server: { port?: number }; preview: { port?: number } } }
+
+/**
+ * Monte l'accès depuis le téléphone dans le serveur Vite (dev et preview) : routes de la page Réglages sous /distant,
+ * et serveur HTTPS démarré si l'utilisateur l'a activé. Un redémarrage du serveur Vite (fichier agent/*.ts modifié)
+ * arrête le serveur HTTPS de l'instance précédente avant d'ouvrir le sien (même port).
+ */
+export function accesDistant(): Plugin {
+  const monter = (server: ServeurVite, apercu: boolean) => {
+    const local = server.httpServer as Server | null
+    const precedente = G.instance
+    const inst: Instance = {
+      serveur: null,
+      sockets: new Set(),
+      actives: new Map(),
+      discussions: new Map(),
+      erreur: null,
+      internet: { box: null, ip: null, ouvert: false, bail: 0, erreur: null, minuterie: null },
+      portLocal: () => {
+        const a = local?.address()
+        return a && typeof a === 'object' ? a.port : ((apercu ? server.config.preview.port : server.config.server.port) ?? (apercu ? 4173 : 5173))
+      },
+    }
+    G.instance = inst
+    server.middlewares.use('/distant', (req, res) => void routeReglages(inst, req, res))
+    local?.on('close', () => void arreter(inst))
+    void (async () => {
+      if (precedente) await arreter(precedente)
+      await lireEtat()
+      // Règle UPnP laissée par un arrêt brutal alors que l'accès Internet n'est plus voulu : retirée tout de suite
+      if (etat.regle && !(etat.actif && etat.internet)) await fermerInternet(inst)
+      if (etat.actif && G.instance === inst) await demarrer(inst).catch((e: Error) => void (inst.erreur = messagePort(e)))
+    })()
+  }
+  return {
+    name: 'lumen-acces-distant',
+    configureServer: (s) => monter(s, false),
+    configurePreviewServer: (s) => monter(s, true),
+  }
+}

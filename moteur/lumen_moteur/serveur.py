@@ -3,21 +3,45 @@
 Serveur HTTP du moteur, compatible avec le sous-ensemble de l'API OpenAI qu'utilise Lumen (comme Strata) :
   GET  /v1/models, /props, /health
   POST /v1/chat/completions  (flux SSE ou réponse unique ; réflexion séparée ; appels d'outils)
+  POST /lumen/memoire {"memoire": "rapide"|"econome"}   (propre à Lumen) change le réglage de mémoire À CHAUD, sans
+       recharger le modèle ni perdre les conversations gardées : attend la fin de la génération en cours, puis
+       → 200 {"memoire", "applique": true, "duree_s", "attente_s", "empreinte_avant_octets", "empreinte_apres_octets", …}
+       → 400 mode inconnu ; 501 générateur sans ce réglage (faux moteur des tests, par exemple)
+  POST /v1/embeddings (OpenAI), /api/embed et /lumen/api/embed (Ollama)   plongements : lumen_moteur/embeddings.py ;
+       un processus de discussion y répond 503 (aucun modèle d'embeddings chargé)
+
+Un modèle d'embeddings (nomic-bert : drapeau Architecture.embeddings) a son propre processus, servi par
+ServeurEmbeddings : les routes d'embeddings, /v1/models et /props ("embeddings": true) ; /v1/chat/completions y
+répond 400 (« modèle d'embeddings : pas de discussion »), /lumen/memoire 501.
 
 La génération elle-même est fournie par un « générateur » (voir Generateur) : notre moteur, ou un faux
 générateur pour les tests. Le serveur s'occupe du reste : gabarit, jetons, découpage de la sortie.
 
-Découpage de la sortie, jeton par jeton (les balises sont des jetons uniques chez Qwen3.8) :
+Découpage de la sortie, jeton par jeton : par l'analyseur de la famille du modèle (lumen_moteur/outils_appel/, choisi
+d'après l'en-tête GGUF), qui donne aussi les jetons d'arrêt et les réglages de réflexion du gabarit. Chez Qwen3.8 :
   <think> … </think>          → reasoning_content
   <tool_call> … </tool_call>  → tool_calls (format XML du modèle : <function=nom><parameter=clé>valeur</parameter>)
   le reste                    → content
+
+Réflexion : chat_template_kwargs.enable_thinking (booléen) et reasoning_effort (niveau), comme les envoie
+agent/strata.ts ; à défaut, « think » (booléen ou niveau, comme chez Ollama). L'analyseur les traduit dans les
+variables que son gabarit comprend.
+Prompt plus long que le contexte : erreur 400 « … exceeds the available context size … » (libellé de llama-server,
+que src/chat.ts reconnaît), avant toute réponse, même en flux.
+
+Images (lot V1, lumen_moteur/vision/) : avec un projecteur de vision (fichier mmproj, chargé par __main__.py),
+/props annonce modalities.vision et /v1/models input_modalities ["text", "image"]. Un message porte ses images en
+contenu OpenAI ({"type": "image_url", "image_url": {"url": "data:image/png;base64,…"}}, ou une url en chaîne ; le
+champ « images » d'Ollama est traduit ainsi par agent/strata.ts, texte d'abord). Le contenu reste une liste pour le
+gabarit, qui écrit <|vision_start|><|image_pad|><|vision_end|> par image ; les images sont décodées
+(erreur 400 si l'une est illisible, ou si le modèle n'a pas de projecteur), encodées dans l'ordre, puis placées
+(chaque <|image_pad|> → n jetons) avant la vérification du contexte. Le générateur les reçoit pour la lecture du
+prompt et ne reprend un instantané que si ses images sont les mêmes.
 """
 from __future__ import annotations
 
-import codecs
 import json
 import os
-import re
 import threading
 import time
 import uuid
@@ -25,7 +49,9 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Iterator, Protocol
 
+from . import embeddings, outils_appel
 from .gabarit import Gabarit
+from .outils_appel.qwen35 import Decoupeur, lire_appel_outil  # noqa: F401  (anciens noms de ce module)
 from .tokeniseur import Tokeniseur
 
 
@@ -35,6 +61,7 @@ class Echantillonnage:
     top_p: float = 0.95
     top_k: int = 20
     graine: int | None = None
+    brouillon: int | None = None     # MTP (lot M1) : jetons de brouillon au plus ; None : automatique ; 0 : coupé
 
 
 class Generateur(Protocol):
@@ -48,94 +75,49 @@ class Generateur(Protocol):
         ...
 
 
-# ---------- découpage de la sortie
-
-_RE_FONCTION = re.compile(r"<function=([^>\n]+)>(.*?)(?:</function>|$)", re.S)
-_RE_PARAMETRE = re.compile(r"<parameter=([^>\n]+)>\n?(.*?)\n?</parameter>", re.S)
-
-
-def lire_appel_outil(texte: str, outils: list[dict] | None) -> dict | None:
-    """« <function=meteo>\\n<parameter=ville>\\nLyon\\n</parameter>\\n</function> » → {"name", "arguments": dict}."""
-    m = _RE_FONCTION.search(texte)
-    if not m:
-        return None
-    nom = m.group(1).strip()
-    types = {}
-    for o in outils or []:
-        f = o.get("function", o)
-        if f.get("name") == nom:
-            types = {k: (v or {}).get("type") for k, v in ((f.get("parameters") or {}).get("properties") or {}).items()}
-    arguments: dict[str, Any] = {}
-    for cle, valeur in _RE_PARAMETRE.findall(m.group(2)):
-        cle = cle.strip()
-        if types.get(cle) in ("integer", "number", "boolean", "object", "array", "null"):
-            try:
-                arguments[cle] = json.loads(valeur)
-                continue
-            except ValueError:
-                pass
-        arguments[cle] = valeur
-    return {"name": nom, "arguments": arguments}
-
-
-class Decoupeur:
-    """Reçoit les jetons produits et rend des évènements (« reflexion », texte) / (« texte », texte) / (« outil », appel)."""
-
-    def __init__(self, tok: Tokeniseur, reflexion_ouverte: bool, outils: list[dict] | None):
-        self.tok, self.outils = tok, outils
-        self.mode = "reflexion" if reflexion_ouverte else "texte"
-        self.ids = {s: tok.ids[s] for s in ("<think>", "</think>", "<tool_call>", "</tool_call>")}
-        self._utf8 = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        self._debut = True          # début d'un segment : on saute les espaces et retours à la ligne
-        self._retenue = ""          # espaces de fin retenus : envoyés seulement si du texte suit
-        self._outil = ""
-
-    def _texte(self, morceau: str) -> list[tuple[str, Any]]:
-        if self.mode == "outil":
-            self._outil += morceau
-            return []
-        if self._debut:
-            morceau = morceau.lstrip()
-            if not morceau:
-                return []
-            self._debut = False
-        morceau = self._retenue + morceau
-        coeur = morceau.rstrip()
-        self._retenue = morceau[len(coeur):]
-        return [(self.mode, coeur)] if coeur else []
-
-    def _changer(self, mode: str) -> list[tuple[str, Any]]:
-        sortie = self._texte(self._utf8.decode(b"", final=True))
-        self._utf8.reset()
-        self.mode, self._debut, self._retenue = mode, True, ""
-        return sortie
-
-    def ajouter(self, i: int) -> list[tuple[str, Any]]:
-        if i == self.ids["<think>"]:
-            return self._changer("reflexion")
-        if i == self.ids["</think>"]:
-            return self._changer("texte")
-        if i == self.ids["<tool_call>"]:
-            sortie = self._changer("outil")
-            self._outil = ""
-            return sortie
-        if i == self.ids["</tool_call>"]:
-            sortie = self._changer("texte")
-            appel = lire_appel_outil(self._outil, self.outils)
-            return sortie + ([("outil", appel)] if appel else [("texte", self._outil)])
-        if i in self.tok.speciaux.values():
-            return []                                   # autres jetons spéciaux (fin de tour…) : rien à afficher
-        return self._texte(self._utf8.decode(self.tok.octets([i])))
-
-    def finir(self) -> list[tuple[str, Any]]:
-        sortie = self._texte(self._utf8.decode(b"", final=True))
-        if self.mode == "outil" and self._outil:        # appel d'outil non refermé : on le tente quand même
-            appel = lire_appel_outil(self._outil, self.outils)
-            sortie.append(("outil", appel) if appel else ("texte", self._outil))
-        return sortie
-
-
 # ---------- requêtes
+
+class ContexteDepasse(ValueError):
+    """Prompt plus long que le contexte : erreur 400, au libellé de llama-server (« exceeds the available context
+    size »), que src/chat.ts reconnaît pour raccourcir la conversation."""
+
+    def __init__(self, jetons: int, contexte: int):
+        super().__init__(f"le prompt ({jetons} jetons) dépasse le contexte du moteur ({contexte}) : the request "
+                         f"({jetons} tokens) exceeds the available context size ({contexte} tokens), try increasing it")
+        self.jetons, self.contexte = jetons, contexte
+
+
+def _reflexion_demandee(corps: dict, kw: dict) -> tuple[bool | None, str | None]:
+    """(réflexion, niveau) demandés : chat_template_kwargs d'abord (agent/strata.ts), sinon « think » (booléen ou
+    niveau, comme l'API d'Ollama) ou « reasoning_effort » (OpenAI)."""
+    reflexion, niveau = kw.get("enable_thinking"), kw.get("reasoning_effort")
+    if reflexion is None and niveau is None:
+        think = corps.get("think", corps.get("reasoning_effort"))
+        if isinstance(think, bool):
+            reflexion = think
+        elif isinstance(think, str) and think.strip():
+            reflexion, niveau = True, think.strip()
+    return reflexion, niveau
+
+
+def _brouillon_demande(corps: dict) -> int | None:
+    """Jetons de brouillon MTP demandés (lot M1) : « draft_num_predict » (option d'Ollama, à la racine ou dans
+    « options »), ou « speculative.n_max » (llama-server) ; 0 coupe le MTP pour cette requête ; None : automatique."""
+    options = corps.get("options") if isinstance(corps.get("options"), dict) else {}
+    for v in (corps.get("draft_num_predict"), options.get("draft_num_predict"), corps.get("speculative.n_max")):
+        if v is not None and not isinstance(v, bool):
+            try:
+                return max(0, int(v))
+            except (TypeError, ValueError):
+                raise ValueError(f"draft_num_predict = {v!r} : un entier ≥ 0 attendu") from None
+    return None
+
+
+def identifiant_appel() -> str:
+    """Identifiant d'un appel d'outil rendu au client : 9 caractères alphanumériques (ceux qu'exigent les gabarits de
+    Mistral Small 3.1 et 3.2 quand l'appel revient dans l'historique ; « call_ » + 24 les faisait échouer)."""
+    return uuid.uuid4().hex[:9]
+
 
 def _messages_pour_gabarit(messages: list[dict]) -> list[dict]:
     """OpenAI → gabarit : les arguments d'outils (chaîne JSON chez OpenAI) deviennent des dictionnaires."""
@@ -157,6 +139,29 @@ def _messages_pour_gabarit(messages: list[dict]) -> list[dict]:
     return sortie
 
 
+def images_des_messages(messages: list[dict]) -> list[str]:
+    """Les images des messages, dans l'ordre où le gabarit les écrit : les éléments d'un contenu en liste qui ont
+    « image_url » ou « image », ou le type « image » (règle du gabarit de Qwen3.5). Une image sans data URL ni base64
+    lève ValueError (erreur 400)."""
+    sources = []
+    for m in messages:
+        contenu = m.get("content")
+        if not isinstance(contenu, list):
+            continue
+        for e in contenu:
+            if not isinstance(e, dict) or not ("image_url" in e or "image" in e or e.get("type") == "image"):
+                continue
+            v = e.get("image_url", e.get("image"))
+            if isinstance(v, dict):
+                v = v.get("url") or v.get("data")
+            if v is None:
+                v = e.get("url") or e.get("data")
+            if not isinstance(v, str) or not v.strip():
+                raise ValueError("image sans contenu : une data URL « data:image/png;base64,… » est attendue")
+            sources.append(v)
+    return sources
+
+
 def empreinte_octets() -> int:
     """Empreinte physique du processus (ri_phys_footprint de proc_pid_rusage, macOS), comme le « Mémoire » du
     Moniteur d'activité : compte la mémoire de la puce graphique de MLX, que la RSS sous-estime. 0 si inconnue."""
@@ -173,9 +178,18 @@ def empreinte_octets() -> int:
 
 
 class Serveur:
-    def __init__(self, gen: Generateur, tok: Tokeniseur, gabarit: Gabarit, meta: dict):
+    embeddings = False                                  # processus de discussion (voir ServeurEmbeddings)
+
+    def __init__(self, gen: Generateur, tok: Tokeniseur, gabarit: Gabarit, meta: dict,
+                 analyseur: outils_appel.Analyseur | None = None, projecteur=None):
         self.gen, self.tok, self.gabarit, self.meta = gen, tok, gabarit, meta
-        self.arret = {tok.ids["<|im_end|>"], tok.ids["<|endoftext|>"]}
+        self.projecteur = projecteur                    # vision/ (déjà branché sur le modèle), ou None : texte seul
+        # Dernières images encodées, par empreinte des pixels : Lumen renvoie toutes les images d'une conversation à
+        # chaque tour, on ne les réencode pas (1,5 à 2,5 s chacune sur le processeur)
+        self._images: dict[tuple, Any] = {}
+        # Famille du modèle (outils_appel), d'après l'en-tête : découpage de la sortie, arrêts, réflexion
+        self.analyseur = analyseur or outils_appel.analyseur(meta, tok)
+        self.arret = self.analyseur.arrets
         self._verrou = threading.Lock()                 # une génération à la fois
 
     # Réponse de /props : ce que lit agent/strata.ts (gabarit, fichier, capacités)
@@ -185,45 +199,120 @@ class Serveur:
             "model_path": self.gen.chemin_modele,
             "chat_template": self.meta.get("tokenizer.chat_template", ""),
             "chat_template_caps": {"supports_tools": True, "supports_tool_calls": True, "supports_system_role": True},
-            "modalities": {"vision": False},
+            "modalities": {"vision": self.projecteur is not None},
+            # Projecteur de vision (fichier mmproj) et nombre maximal de jetons par image
+            "lumen_vision": None if self.projecteur is None else {
+                "projecteur": getattr(self.projecteur, "chemin", ""),
+                "max_jetons": getattr(self.projecteur, "max_jetons", None)},
             "default_generation_settings": {"n_ctx": self.gen.contexte},
             "build_info": "Lumen moteur",
+            "embeddings": False,
             # Réglage de mémoire du moteur (« rapide » ou « econome ») : Lumen le compare au réglage choisi
-            "lumen_memoire": getattr(getattr(self.gen, "modele", None), "memoire", None)
-                             or getattr(self.gen, "memoire", None),
+            "lumen_memoire": self.memoire(),
             # Empreinte mémoire réelle du processus (octets), que Lumen affiche dans /api/ps
             "lumen_empreinte_octets": empreinte_octets(),
+            # Cache d'experts (places, réussites, lectures sur le SSD) : mesures et diagnostic
+            "lumen_cache": self._stats_cache(),
+            # Prédiction multi-jetons (lot M1) : tête chargée, active, taux d'acceptation, n du brouillon
+            "lumen_mtp": self.gen.etat_mtp() if hasattr(self.gen, "etat_mtp") else {"disponible": False,
+                                                                                    "actif": False},
         }
+
+    def _stats_cache(self) -> dict | None:
+        experts = getattr(getattr(self.gen, "modele", None), "experts", None)
+        return experts.stats() if hasattr(experts, "stats") else None
+
+    def memoire(self) -> str | None:
+        """Réglage de mémoire en cours (« rapide » ou « econome »), si le générateur en a un."""
+        return getattr(getattr(self.gen, "modele", None), "memoire", None) or getattr(self.gen, "memoire", None)
+
+    def changer_memoire(self, memoire: str) -> dict:
+        """Réglage de mémoire à chaud (voir l'en-tête) : entre deux générations, sous le même verrou."""
+        if not hasattr(self.gen, "changer_memoire"):
+            raise NotImplementedError("ce générateur n'a pas de réglage de mémoire")
+        if memoire not in ("rapide", "econome"):
+            raise ValueError(f"réglage de mémoire « {memoire} » inconnu (rapide ou econome)")
+        t0 = time.perf_counter()
+        with self._verrou:                              # une génération en cours finit d'abord
+            t1 = time.perf_counter()
+            avant = empreinte_octets()
+            if self.memoire() == memoire:
+                detail = {"deja": True}
+            else:
+                detail = self.gen.changer_memoire(memoire)
+            apres = empreinte_octets()
+            t2 = time.perf_counter()
+        print(f"mémoire : réglage « {memoire} » appliqué en {t2 - t1:.2f} s (attente {t1 - t0:.1f} s), empreinte "
+              f"{avant / 2**30:.1f} → {apres / 2**30:.1f} Gio", flush=True)
+        return {"memoire": memoire, "applique": True, "duree_s": round(t2 - t1, 3), "attente_s": round(t1 - t0, 3),
+                "empreinte_avant_octets": avant, "empreinte_apres_octets": apres, **detail}
 
     def modeles(self) -> dict:
         return {"object": "list", "data": [{
             "id": self.gen.nom, "object": "model", "owned_by": "lumen", "status": {"value": "loaded"},
             "context_length": self.gen.contexte, "max_model_len": self.gen.contexte,
-            "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
+            "architecture": {"input_modalities": ["text", "image"] if self.projecteur is not None else ["text"],
+                             "output_modalities": ["text"]},
         }]}
 
-    def completer(self, corps: dict) -> Iterator[dict]:
-        """Rend les évènements d'une réponse : {"reflexion"|"texte": str}, {"outil": appel}, puis {"fin": …}."""
+    def prompt(self, corps: dict) -> str:
+        """Le texte que voit le modèle : gabarit, outils, réflexion traduite pour la famille (Analyseur)."""
         kw = corps.get("chat_template_kwargs") or {}
-        outils = corps.get("tools") or None
-        prompt = self.gabarit.rendre(
-            _messages_pour_gabarit(corps.get("messages") or []), outils=outils,
-            reflexion=kw.get("enable_thinking"), niveau=kw.get("reasoning_effort"),
-            garder_reflexions=kw.get("preserve_thinking"),
+        reflexion, niveau = self.analyseur.reglages_reflexion(*_reflexion_demandee(corps, kw))
+        return self.gabarit.rendre(
+            _messages_pour_gabarit(corps.get("messages") or []), outils=corps.get("tools") or None,
+            reflexion=reflexion, niveau=niveau, garder_reflexions=kw.get("preserve_thinking"),
         )
+
+    def completer(self, corps: dict) -> Iterator[dict]:
+        """Prépare la réponse puis rend l'itérateur de ses évènements : {"reflexion"|"texte": str}, {"outil": appel},
+        puis {"fin": …}. Gabarit, jetons et contexte sont vérifiés ici, tout de suite : une erreur (ValueError,
+        ContexteDepasse) part en 400 avant la moindre réponse, même en flux."""
+        outils = corps.get("tools") or None
+        sources = images_des_messages(corps.get("messages") or [])
+        if sources and self.projecteur is None:
+            raise ValueError("ce modèle ne lit pas les images : aucun projecteur de vision (fichier mmproj) chargé")
+        pretes = [self.projecteur.pretraiter(s) for s in sources]      # image illisible : 400 avant toute réponse
+        prompt = self.prompt(corps)
         ids = self.tok.encoder(prompt)
+        images: list = []
+        if pretes:
+            t0 = time.perf_counter()
+            with self._verrou:                          # le backend de calcul ne sert qu'à un calcul à la fois
+                encodees = [self._encoder(p) for p in pretes]
+            ids, images = self.projecteur.placer(ids, encodees, self.meta)
+            print(f"images : {len(images)} prête(s) en {time.perf_counter() - t0:.1f} s, "
+                  f"{sum(im.jetons for im in images)} jetons", flush=True)
         reste = self.gen.contexte - len(ids)
         if reste <= 0:
-            raise ValueError(f"le prompt ({len(ids)} jetons) dépasse le contexte ({self.gen.contexte})")
+            raise ContexteDepasse(len(ids), self.gen.contexte)
         max_jetons = min(int(corps.get("max_tokens") or corps.get("max_completion_tokens") or reste), reste)
         ech = Echantillonnage(
             temperature=float(corps.get("temperature", 0.6)), top_p=float(corps.get("top_p", 0.95)),
-            top_k=int(corps.get("top_k", 20)), graine=corps.get("seed"),
+            top_k=int(corps.get("top_k", 20)), graine=corps.get("seed"), brouillon=_brouillon_demande(corps),
         )
-        decoupe = Decoupeur(self.tok, prompt.rstrip("\n").endswith("<think>"), outils)
+        return self._produire(ids, max_jetons, ech, self.analyseur.decoupeur(prompt, outils), images)
+
+    IMAGES_GARDEES = 8                                  # ≤ 8 × 1 024 jetons × E × 4 octets (≈ 170 Mo pour le 27B)
+
+    def _encoder(self, prete):
+        """L'image prétraitée encodée, ou reprise du cache si ses pixels (empreinte, taille) y sont déjà ; à appeler
+        sous le verrou. Les images gardées ne sont jamais modifiées (placer en fait des copies)."""
+        cle = (prete.empreinte, prete.taille)
+        image = self._images.pop(cle, None)
+        if image is None:
+            image = self.projecteur.encoder(prete)
+        self._images[cle] = image                       # la plus récente en dernier
+        while len(self._images) > self.IMAGES_GARDEES:
+            del self._images[next(iter(self._images))]
+        return image
+
+    def _produire(self, ids: list[int], max_jetons: int, ech: Echantillonnage, decoupe,
+                  images: list | None = None) -> Iterator[dict]:
         n, raison = 0, "length"
+        avec_images = {"images": images} if images else {}       # les faux générateurs des tests n'en ont pas
         with self._verrou:
-            for i in self.gen.generer(ids, max_jetons, ech, self.arret):
+            for i in self.gen.generer(ids, max_jetons, ech, self.arret, **avec_images):
                 n += 1
                 if i in self.arret:
                     raison = "stop"
@@ -237,9 +326,56 @@ class Serveur:
         yield {"fin": raison, "jetons_prompt": len(ids), "jetons_sortie": n, "reutilises": self.gen.reutilises}
 
 
+PAS_DE_DISCUSSION = ("modèle d'embeddings : pas de discussion (ce moteur ne sert que les plongements : /v1/embeddings, "
+                     "/api/embed)")
+
+
+class ServeurEmbeddings:
+    """Le processus d'un modèle d'embeddings (embeddings.charger) : mêmes /v1/models, /props et /health que Serveur,
+    les routes d'embeddings, et un refus clair pour la discussion et le réglage de mémoire."""
+
+    embeddings = True
+
+    def __init__(self, encodeur, nom: str, meta: dict):
+        self.encodeur, self.nom, self.meta = encodeur, nom, meta
+
+    def props(self) -> dict:
+        e = self.encodeur
+        return {
+            "model_alias": self.nom,
+            "model_path": getattr(e, "chemin", ""),
+            "chat_template": "",
+            "chat_template_caps": {"supports_tools": False, "supports_tool_calls": False,
+                                   "supports_system_role": False},
+            "modalities": {"vision": False},
+            "default_generation_settings": {"n_ctx": e.capacite},
+            "build_info": "Lumen moteur",
+            "embeddings": True,
+            "embedding_length": e.dimension,
+            "lumen_calcul": getattr(getattr(e, "F", None), "nom", None),
+            "lumen_memoire": None,
+            "lumen_empreinte_octets": empreinte_octets(),
+            "lumen_cache": None,
+        }
+
+    def modeles(self) -> dict:
+        return {"object": "list", "data": [{
+            "id": self.nom, "object": "model", "owned_by": "lumen", "status": {"value": "loaded"},
+            "context_length": self.encodeur.capacite, "max_model_len": self.encodeur.capacite,
+            "architecture": {"input_modalities": ["text"], "output_modalities": ["embedding"]},
+            "embeddings": True, "embedding_length": self.encodeur.dimension,
+        }]}
+
+    def memoire(self) -> None:
+        return None
+
+    def changer_memoire(self, memoire: str) -> dict:
+        raise NotImplementedError("modèle d'embeddings : pas de réglage de mémoire")
+
+
 # ---------- HTTP
 
-def _gestionnaire(serveur: Serveur):
+def _gestionnaire(serveur: Serveur | ServeurEmbeddings):
     class Gestionnaire(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -265,12 +401,25 @@ def _gestionnaire(serveur: Serveur):
             self._json(404, {"error": {"message": f"route inconnue : {chemin}"}})
 
         def do_POST(self):
-            if self.path.split("?")[0] != "/v1/chat/completions":
+            chemin = self.path.split("?")[0]
+            if chemin not in ("/v1/chat/completions", "/lumen/memoire") and chemin not in embeddings.ROUTES:
                 return self._json(404, {"error": {"message": "route inconnue"}})
             try:
                 corps = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
             except ValueError:
                 return self._json(400, {"error": {"message": "JSON invalide"}})
+            if chemin in embeddings.ROUTES:
+                return self._json(*embeddings.repondre(corps, chemin, getattr(serveur, "encodeur", None)))
+            if chemin == "/lumen/memoire":
+                try:
+                    return self._json(200, serveur.changer_memoire(str((corps or {}).get("memoire") or "")))
+                except NotImplementedError as e:
+                    return self._json(501, {"error": {"message": str(e)}})
+                except ValueError as e:
+                    return self._json(400, {"error": {"message": str(e)}})
+            if serveur.embeddings:
+                return self._json(400, {"error": {"code": 400, "message": PAS_DE_DISCUSSION,
+                                                  "type": "invalid_request_error"}})
             ident, cree, modele = f"chatcmpl-{uuid.uuid4().hex[:24]}", int(time.time()), serveur.gen.nom
             try:
                 evenements = serveur.completer(corps)
@@ -280,6 +429,9 @@ def _gestionnaire(serveur: Serveur):
                     self._unique(evenements, ident, cree, modele)
             except (BrokenPipeError, ConnectionResetError):
                 pass                                       # le client est parti (bouton « Arrêter ») : on s'arrête
+            except ContexteDepasse as e:                   # mêmes champs que llama-server
+                self._json(400, {"error": {"code": 400, "message": str(e), "type": "exceed_context_size_error",
+                                           "n_prompt_tokens": e.jetons, "n_ctx": e.contexte}})
             except ValueError as e:
                 self._json(400, {"error": {"message": str(e)}})
 
@@ -307,7 +459,7 @@ def _gestionnaire(serveur: Serveur):
                     morceau({"content": ev["texte"]})
                 elif "outil" in ev:
                     a = ev["outil"]
-                    morceau({"tool_calls": [{"index": nb_outils, "id": f"call_{uuid.uuid4().hex[:24]}", "type": "function",
+                    morceau({"tool_calls": [{"index": nb_outils, "id": identifiant_appel(), "type": "function",
                                              "function": {"name": a["name"], "arguments": json.dumps(a["arguments"], ensure_ascii=False)}}]})
                     nb_outils += 1
                 elif "fin" in ev:
@@ -328,7 +480,7 @@ def _gestionnaire(serveur: Serveur):
                 reflexion += ev.get("reflexion", "")
                 if "outil" in ev:
                     a = ev["outil"]
-                    appels.append({"id": f"call_{uuid.uuid4().hex[:24]}", "type": "function",
+                    appels.append({"id": identifiant_appel(), "type": "function",
                                    "function": {"name": a["name"], "arguments": json.dumps(a["arguments"], ensure_ascii=False)}})
                 if "fin" in ev:
                     fin = ev
@@ -348,7 +500,7 @@ def _gestionnaire(serveur: Serveur):
     return Gestionnaire
 
 
-def servir(serveur: Serveur, hote: str = "127.0.0.1", port: int = 8080) -> ThreadingHTTPServer:
+def servir(serveur: Serveur | ServeurEmbeddings, hote: str = "127.0.0.1", port: int = 8080) -> ThreadingHTTPServer:
     """Démarre le serveur HTTP (dans un fil séparé) et le renvoie ; .shutdown() pour l'arrêter."""
     http = ThreadingHTTPServer((hote, port), _gestionnaire(serveur))
     http.daemon_threads = True

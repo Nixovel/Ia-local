@@ -1,0 +1,20 @@
+{
+  "nom": "lumen-apres-memoire",
+  "url": "http://127.0.0.1:8081",
+  "date": "2026-11-27T00:11:28",
+  "tests": [
+    {
+      "id": "suite",
+      "jetons_prompt": 13837,
+      "jetons_reutilises": 13830,
+      "jetons_sortie": 51,
+      "premier_mot_s": 0.47,
+      "jetons_par_s": 13.7,
+      "total_s": 4.12,
+      "texte": "Le premier modèle visé est **Qwen3.8-Flash-Next GSQ-RCO Q2_0 (abliterated)**, un modèle de 66 Go destiné à tourner sur un Mac M5 de 32 Go.",
+      "reflexion": "",
+      "logprobs": [],
+      "texte_casse": false
+    }
+  ]
+}

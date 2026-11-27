@@ -38,7 +38,8 @@ ICI = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ICI))
 sys.path.insert(0, str(ICI / "outils"))
 
-from banc import TESTS  # noqa: E402
+from banc import TESTS, texte_casse  # noqa: E402
+from lumen_moteur.architectures.qwen4exp import Qwen4Exp  # noqa: E402
 from lumen_moteur.gabarit import Gabarit  # noqa: E402
 from lumen_moteur.generateur import GenerateurLumen  # noqa: E402
 from lumen_moteur.modele import Modele  # noqa: E402
@@ -71,7 +72,8 @@ CALIBRAGE = [
 
 
 def calibrer(modele: Modele, tok: Tokeniseur, gab: Gabarit, jetons: int) -> Path:
-    gen = GenerateurLumen(modele, "calibrage", debut_reponse=tok.ids.get("<|im_start|>"), journal=lambda *_: None)
+    gen = GenerateurLumen(Qwen4Exp.envelopper(modele), "calibrage", debut_reponse=tok.ids.get("<|im_start|>"),
+                          journal=lambda *_: None)
     modele.experts.usage[:] = 0
     for i, q in enumerate(CALIBRAGE):
         ids = tok.encoder(gab.rendre([{"role": "user", "content": q}], reflexion=False))
@@ -112,9 +114,11 @@ def memoire() -> dict:
 class Profil:
     def __init__(self, modele: Modele, tok: Tokeniseur, gab: Gabarit):
         self.m, self.tok, self.gab = modele, tok, gab
-        self.gen = GenerateurLumen(modele, "profil", debut_reponse=tok.ids.get("<|im_start|>"), journal=lambda *_: None)
+        self.gen = GenerateurLumen(Qwen4Exp.envelopper(modele), "profil", debut_reponse=tok.ids.get("<|im_start|>"),
+                                   journal=lambda *_: None)
         self.fin = {tok.ids[s] for s in ("<|im_end|>", "<|endoftext|>") if s in tok.ids}
         self.long: dict[str, list] = {}
+        self.casses: list[str] = []                 # mesures dont le texte est cassé (vide ou « !!! ») : invalides
 
     def _stats_cache(self):
         s = self.m.experts.stats()
@@ -177,6 +181,9 @@ class Profil:
             "lus_par_jeton": round((lu2 - lu1) / max(1, len(sortie) - 1), 1),
             "texte": self.tok.decoder(sortie)[:160],
         }
+        r["texte_casse"] = texte_casse(self.tok.decoder(sortie))
+        if r["texte_casse"]:
+            self.casses.append(f"{etiquette} {nom}")
         print(f"{etiquette:22s} {nom:8s} prompt {len(ids):5d} j ({reutilises:5d} repris) en {r['prompt_s']:6.2f} s"
               f" ({r['prompt_experts_lus']:5d} experts lus) | génération {r['ms_mediane']!s:>6} ms/j (méd.)"
               f" (p90 {r['ms_p90']}, max {r['ms_max']}) {r['jetons_par_s']!s:>6} j/s | cache {r['taux_cache']} | {r['lus_par_jeton']} lus/j", flush=True)
@@ -230,9 +237,12 @@ def main() -> None:
     resultats["chaud_jetons_par_s"] = round(statistics.fmean(r["jetons_par_s"] for r in chaud), 2)
     print(f"\nCACHE CHAUD : {resultats['chaud_jetons_par_s']} jetons/s (médiane {resultats['chaud_ms_mediane']} ms/j)"
           f" | mémoire {resultats['memoire']}")
+    resultats["textes_casses"] = pr.casses
     if a.json:
         Path(a.json).write_text(json.dumps(resultats, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"→ {a.json}")
+    if pr.casses:
+        raise SystemExit(f"ÉCHEC : texte cassé (vide ou « !!! ») pour {', '.join(pr.casses)} : mesures invalides")
 
 
 if __name__ == "__main__":

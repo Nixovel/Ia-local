@@ -2,7 +2,7 @@
   "name": "lumen",
   "private": true,
   "version": "0.1.0",
-  "description": "Lumen — interface premium pour modèles d'IA locaux (Ollama) : agent, voix, recherche web.",
+  "description": "Lumen — interface premium pour modèles d'IA locaux, avec son propre moteur : agent, voix, recherche web.",
   "author": "Nixovel (https://github.com/Nixovel)",
   "license": "SEE LICENSE IN LICENSE",
   "homepage": "https://github.com/Nixovel/Ia-local",

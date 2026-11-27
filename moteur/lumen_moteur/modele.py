@@ -39,6 +39,7 @@ from .gguf import ouvrir
 from . import noyaux
 from .noyaux import NT_MAX
 from .poids import Lineaire, Poids
+from .preparation import chemin_profil
 
 
 LIMITE_POOL = 1 << 30          # octets de tampons libres que MLX peut garder pour les réutiliser
@@ -85,7 +86,7 @@ class Etat:
 
 class Modele:
     def __init__(self, chemin: str, compact: bool = True, budget_experts_gio: float | None = None,
-                 memoire: str = "rapide"):
+                 memoire: str = "rapide", gguf=None):
         # 14 Gio pour Flash-Next (et non 16) : à 16, le moteur atteignait 23–24 Go avec les instantanés de conversation,
         # au bord des 25 Go que macOS laisse à la puce graphique ; le système échangeait sur disque et tout ralentissait
         # (×3 mesuré). Un modèle dont la partie dense est plus petite reçoit la différence (budget_par_defaut).
@@ -96,6 +97,8 @@ class Modele:
                              None : selon le mode (14 Gio en « rapide », 6,5 en « econome »), plus ce que la partie
                              dense a de moins que celle de Flash-Next (3,5 Gio).
         memoire : « rapide » ou « econome » (MODES_MEMOIRE).
+        gguf : le fichier `chemin` déjà ouvert par gguf.ouvrir (architectures/qwen4exp.py : __main__ l'a ouvert pour
+               le tokeniseur), pour ne pas relire l'en-tête ; None : ouvert ici.
         """
         if memoire not in MODES_MEMOIRE:
             raise ValueError(f"réglage de mémoire « {memoire} » inconnu (rapide ou econome)")
@@ -108,7 +111,7 @@ class Modele:
         # jeton). Le pool de tampons recyclés de MLX est borné (sinon il gardait 5 à 7 Gio de tampons libres).
         mx.set_wired_limit(int(mx.device_info()["max_recommended_working_set_size"]))
         mx.set_cache_limit(mode["pool"])
-        self.gguf = ouvrir(chemin)
+        self.gguf = gguf if gguf is not None else ouvrir(chemin)
         m = self.gguf.meta
         # Tout se décide d'après l'en-tête : architecture, dimensions, format de chaque tenseur (catalogue.diagnostic).
         # Un fichier illisible est refusé ici, avec la raison en français, plutôt qu'au milieu du calcul.
@@ -134,7 +137,10 @@ class Modele:
             budget_experts_gio = budget_par_defaut(self.gguf, self.nb_couches, mode["experts_gio"])
         self.budget_experts_gio = budget_experts_gio
         self.poids = Poids(self.gguf, compact=compact)
-        self.experts = ExpertsEnCache(self.gguf, budget_experts_gio, nb_couches=self.nb_couches)
+        # Le profil d'usage des experts (s'il existe) règle aussi la part de chaque taille de place du cache
+        profil = self.chemin_profil()
+        self.experts = ExpertsEnCache(self.gguf, budget_experts_gio, nb_couches=self.nb_couches,
+                                      profil=np.load(profil) if profil.exists() else None)
         self.table = TablePLE(self.gguf) if self.couches_ple else None
 
     def charger(self, journal=print, prechauffer: bool = True) -> None:
@@ -154,10 +160,29 @@ class Modele:
             journal(f"cache d'experts préchauffé : {n} experts lus en {time.perf_counter() - t1:.1f} s "
                     f"(profil {chemin.name})")
 
+    def changer_memoire(self, memoire: str) -> dict:
+        """Passe au réglage de mémoire `memoire` (« rapide » / « econome ») SANS recharger le modèle : la partie dense
+        reste en place, l'arène des experts change de taille (ExpertsEnCache.redimensionner : les experts les plus
+        récents sont gardés, une arène plus grande finit de se remplir en fond), le pool de tampons de MLX suit. Le
+        nombre d'instantanés de conversation est ajusté par le générateur. Aucun calcul ne doit être en cours."""
+        if memoire not in MODES_MEMOIRE:
+            raise ValueError(f"réglage de mémoire « {memoire} » inconnu (rapide ou econome)")
+        mode = MODES_MEMOIRE[memoire]
+        budget = budget_par_defaut(self.gguf, self.nb_couches, mode["experts_gio"])
+        chemin = self.chemin_profil()
+        profil = np.load(chemin) if chemin.exists() else None
+        mx.set_cache_limit(mode["pool"])
+        sortie = self.experts.redimensionner(budget, profil)
+        mx.clear_cache()
+        self.memoire, self.instantanes, self.budget_experts_gio = memoire, mode["instantanes"], budget
+        return {"memoire": memoire, "budget_experts_gio": budget, **sortie}
+
     def chemin_profil(self) -> Path:
-        """Profil d'utilisation des experts de ce modèle (outils/profil.py --calibrer) : moteur/profils/<nom>.npy."""
-        nom = re.sub(r"-\d{5}-of-\d{5}$", "", Path(self.chemin).name.removesuffix(".gguf"))
-        return Path(__file__).resolve().parent.parent / "profils" / f"{nom}.npy"
+        """Profil d'utilisation des experts de ce modèle (outils/profil.py --calibrer) : moteur/profils/<nom>.npy,
+        avec la règle de preparation.chemin_profil : <nom> est le nom du fichier sans « .gguf » ni « -0000k-of-0000N »
+        (Flash-Next, CYBER-FROST : le même nom qu'avant), ou celui de son dossier pour un fichier sans nom propre
+        (« modele.gguf » d'un modèle repris d'Ollama), pour que deux modele.gguf n'aient pas le même profil."""
+        return chemin_profil(self.chemin)
 
     def etat_neuf(self) -> Etat:
         couches = [EtatGDN.nouveau() if t == "gdn" else CacheQSA.nouveau() for t in self.types]
@@ -268,7 +293,7 @@ class Modele:
             for v in p.values():
                 if isinstance(v, Lineaire):
                     v.oublier()
-            ex.adopter(l, l % 2, np.unique(derniers[-ADOPTES:]))              # pour les premiers mots de la réponse
+            ex.adopter(l, l % 2, np.unique(derniers[-ADOPTES:]), places)      # pour les premiers mots de la réponse
         logits = tete(R if tous_les_logits else R[-1:], self.poids.globaux())
         etat.longueur += T
         etat.ids.extend(ids)

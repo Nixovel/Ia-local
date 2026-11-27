@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lumen — © 2026 Nixovel. Fond de l'icône : le dégradé du logo de Lumen (public/logo.svg) -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <gradient android:angle="315" android:startColor="#FFCC80" android:endColor="#FF7340" android:type="linear" />
+</shape>

@@ -1,0 +1,271 @@
+{
+ "lot": "R0",
+ "date": "2026-11-26T23:52:11",
+ "debut": "2026-11-26T20:40",
+ "duree_s": 11532,
+ "fichiers": [
+  "jetons-WhiteRabbitNeo_WhiteRabbitNeo-2.5-Qwen-2.5-Coder-7B_latest-20261126-205428.json",
+  "jetons-hf.co_BaronSecurity_Cybersecurity-BaronLLM_Offensive_Security_LLM_Q6_K_GGUF_latest-20261126-205721.json",
+  "jetons-hf.co_HauhauCS_Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced_Q4_K_M-20261126-210438.json",
+  "jetons-hf.co_HauhauCS_Gemma4-26B-A4B-QAT-Uncensored-HauhauCS-Balanced-MTP_Q4_K_M-20261126-210815.json",
+  "jetons-hf.co_huihui-ai_Huihui-Qwen3.8-27B-abliterated-GGUF_UD-Q4_K_XL-20261126-211412.json",
+  "jetons-hf.co_mradermacher_Qwen3.8-9B-Distill-uncensored-heretic-GGUF_Q6_K-20261126-205929.json",
+  "jetons-huihui_ai_qwen2.5-coder-abliterate_7b-20261126-205101.json",
+  "jetons-inkling-2-mini-uncensored_q4_k-20261126-211853.json",
+  "jetons-mon-ia_latest-20261126-205526.json",
+  "jetons-nomic-embed-text_latest-20261126-211854.json",
+  "ollama-WhiteRabbitNeo_WhiteRabbitNeo-2.5-Qwen-2.5-Coder-7B_latest-20261126-205329.json",
+  "ollama-brut-gemma4.json",
+  "ollama-brut-inkling2.json",
+  "ollama-brut-llama.json",
+  "ollama-brut-qwen2.json",
+  "ollama-brut-qwen35.json",
+  "ollama-hf.co_BaronSecurity_Cybersecurity-BaronLLM_Offensive_Security_LLM_Q6_K_GGUF_latest-20261126-205526.json",
+  "ollama-hf.co_HauhauCS_Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced_Q4_K_M-20261126-210145.json",
+  "ollama-hf.co_HauhauCS_Gemma4-26B-A4B-QAT-Uncensored-HauhauCS-Balanced-MTP_Q4_K_M-20261126-210632.json",
+  "ollama-hf.co_huihui-ai_Huihui-Qwen3.8-27B-abliterated-GGUF_UD-Q4_K_XL-20261126-210902.json",
+  "ollama-hf.co_mradermacher_Qwen3.8-9B-Distill-uncensored-heretic-GGUF_Q6_K-20261126-205721.json",
+  "ollama-huihui_ai_qwen2.5-coder-abliterate_7b-20261126-204921.json",
+  "ollama-inkling-2-mini-uncensored_q4_k-20261126-211609.json",
+  "ollama-mon-ia_latest-20261126-205428.json",
+  "ollama-nomic-embed-text_latest-20261126-211853.json",
+  "r0-image-test.png"
+ ],
+ "ollama_ps_vide": true,
+ "erreurs_et_manques": {
+  "ollama-WhiteRabbitNeo_WhiteRabbitNeo-2.5-Qwen-2.5-Coder-7B_latest-20261126-205329.json": [
+   "outil/essai : ErreurOllama : HTTP 400 : {\"error\":\"registry.ollama.ai/WhiteRabbitNeo/WhiteRabbitNeo-2.5-Qwen-2.5-Coder-7B:latest does not support tools\"}"
+  ],
+  "ollama-mon-ia_latest-20261126-205428.json": [
+   "outil/essai : ErreurOllama : HTTP 400 : {\"error\":\"registry.ollama.ai/library/mon-ia:latest does not support tools\"}"
+  ]
+ },
+ "vitesses": {
+  "WhiteRabbitNeo/WhiteRabbitNeo-2.5-Qwen-2.5-Coder-7B:latest": {
+   "gpu": {
+    "generation_par_s": 26.91,
+    "generation_jetons": 500,
+    "lecture_par_s": 710.02,
+    "lecture_jetons": 2296,
+    "long_premier_mot_s": 3.241,
+    "reprise_jetons_lus": 23,
+    "reprise_jetons_reutilises": 2297,
+    "reprise_premier_mot_s": 0.165
+   }
+  },
+  "hf.co/BaronSecurity/Cybersecurity-BaronLLM_Offensive_Security_LLM_Q6_K_GGUF:latest": {
+   "gpu": {
+    "generation_par_s": 18.7,
+    "generation_jetons": 308,
+    "lecture_par_s": 561.3,
+    "lecture_jetons": 2291,
+    "long_premier_mot_s": 4.088,
+    "reprise_jetons_lus": 23,
+    "reprise_jetons_reutilises": 2293,
+    "reprise_premier_mot_s": 0.203
+   }
+  },
+  "hf.co/HauhauCS/Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced:Q4_K_M": {
+   "gpu": {
+    "generation_par_s": 15.8,
+    "generation_jetons": 500,
+    "lecture_par_s": 364.08,
+    "lecture_jetons": 2288,
+    "long_premier_mot_s": 6.495,
+    "reprise_jetons_lus": 22,
+    "reprise_jetons_reutilises": 2294,
+    "reprise_premier_mot_s": 0.558
+   },
+   "gpu_mtp": {
+    "generation_par_s": 15.78,
+    "generation_jetons": 500,
+    "lecture_par_s": 388.44,
+    "lecture_jetons": 2288,
+    "long_premier_mot_s": 6.105,
+    "reprise_jetons_lus": 22,
+    "reprise_jetons_reutilises": 2294,
+    "reprise_premier_mot_s": 0.556
+   }
+  },
+  "hf.co/HauhauCS/Gemma4-26B-A4B-QAT-Uncensored-HauhauCS-Balanced-MTP:Q4_K_M": {
+   "gpu": {
+    "generation_par_s": 39.39,
+    "generation_jetons": 500,
+    "lecture_par_s": 772.22,
+    "lecture_jetons": 2288,
+    "long_premier_mot_s": 3.059,
+    "reprise_jetons_lus": 22,
+    "reprise_jetons_reutilises": 2294,
+    "reprise_premier_mot_s": 0.359
+   },
+   "gpu_mtp": {
+    "generation_par_s": 40.49,
+    "generation_jetons": 500,
+    "lecture_par_s": 817.93,
+    "lecture_jetons": 2288,
+    "long_premier_mot_s": 2.893,
+    "reprise_jetons_lus": 22,
+    "reprise_jetons_reutilises": 2294,
+    "reprise_premier_mot_s": 0.339
+   }
+  },
+  "hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q4_K_XL": {
+   "gpu": {
+    "generation_par_s": 7.11,
+    "generation_jetons": 500,
+    "lecture_par_s": 170.89,
+    "lecture_jetons": 2299,
+    "long_premier_mot_s": 13.462,
+    "reprise_jetons_lus": 31,
+    "reprise_jetons_reutilises": 2295,
+    "reprise_premier_mot_s": 1.246
+   },
+   "gpu_mtp": {
+    "generation_par_s": 10.16,
+    "generation_jetons": 500,
+    "lecture_par_s": 161.97,
+    "lecture_jetons": 2299,
+    "long_premier_mot_s": 14.261,
+    "reprise_jetons_lus": 31,
+    "reprise_jetons_reutilises": 2295,
+    "reprise_premier_mot_s": 1.2
+   }
+  },
+  "hf.co/mradermacher/Qwen3.8-9B-Distill-uncensored-heretic-GGUF:Q6_K": {
+   "gpu": {
+    "generation_par_s": 16.71,
+    "generation_jetons": 500,
+    "lecture_par_s": 533.21,
+    "lecture_jetons": 2299,
+    "long_premier_mot_s": 4.319,
+    "reprise_jetons_lus": 27,
+    "reprise_jetons_reutilises": 2295,
+    "reprise_premier_mot_s": 0.341
+   },
+   "gpu_mtp": {
+    "generation_par_s": 23.84,
+    "generation_jetons": 500,
+    "lecture_par_s": 553.52,
+    "lecture_jetons": 2299,
+    "long_premier_mot_s": 4.163,
+    "reprise_jetons_lus": 27,
+    "reprise_jetons_reutilises": 2295,
+    "reprise_premier_mot_s": 0.324
+   },
+   "cpu": {
+    "generation_par_s": 9.69,
+    "generation_jetons": 200,
+    "lecture_par_s": 24.01,
+    "lecture_jetons": 2299,
+    "long_premier_mot_s": 95.778,
+    "reprise_jetons_lus": 27,
+    "reprise_jetons_reutilises": 2295,
+    "reprise_premier_mot_s": 1.382
+   },
+   "cpu_mtp": {
+    "generation_par_s": 5.8,
+    "generation_jetons": 200,
+    "lecture_par_s": 22.79,
+    "lecture_jetons": 2299,
+    "long_premier_mot_s": 100.898,
+    "reprise_jetons_lus": 27,
+    "reprise_jetons_reutilises": 2295,
+    "reprise_premier_mot_s": 1.48
+   }
+  },
+  "huihui_ai/qwen2.5-coder-abliterate:7b": {
+   "gpu": {
+    "generation_par_s": 26.82,
+    "generation_jetons": 399,
+    "lecture_par_s": 650.74,
+    "lecture_jetons": 2293,
+    "long_premier_mot_s": 3.53,
+    "reprise_jetons_lus": 23,
+    "reprise_jetons_reutilises": 2296,
+    "reprise_premier_mot_s": 0.172
+   },
+   "cpu": {
+    "generation_par_s": 13.64,
+    "generation_jetons": 200,
+    "lecture_par_s": 48.67,
+    "lecture_jetons": 2293,
+    "long_premier_mot_s": 47.125,
+    "reprise_jetons_lus": 23,
+    "reprise_jetons_reutilises": 2296,
+    "reprise_premier_mot_s": 0.677
+   }
+  },
+  "inkling-2-mini-uncensored:q4_k": {
+   "gpu": {
+    "generation_par_s": 20.55,
+    "generation_jetons": 500,
+    "lecture_par_s": 183.17,
+    "lecture_jetons": 2299,
+    "long_premier_mot_s": 12.671,
+    "reprise_jetons_lus": 23,
+    "reprise_jetons_reutilises": 2295,
+    "reprise_premier_mot_s": 0.596
+   }
+  },
+  "mon-ia:latest": {
+   "gpu": {
+    "generation_par_s": 24.84,
+    "generation_jetons": 500,
+    "lecture_par_s": 715.31,
+    "lecture_jetons": 2296,
+    "long_premier_mot_s": 3.217,
+    "reprise_jetons_lus": 23,
+    "reprise_jetons_reutilises": 2297,
+    "reprise_premier_mot_s": 0.161
+   }
+  }
+ },
+ "reglages": {
+  "ollama_version": "0.40.18",
+  "plist": "/Users/arthur/Library/LaunchAgents/sh.brew.ollama.plist",
+  "OLLAMA_FLASH_ATTENTION": "1",
+  "OLLAMA_KV_CACHE_TYPE": "q8_0",
+  "environnement_plist": {
+   "OLLAMA_FLASH_ATTENTION": "1",
+   "OLLAMA_KV_CACHE_TYPE": "q8_0"
+  },
+  "machine": {
+   "puce": "Apple M5",
+   "memoire_go": 32.0,
+   "coeurs_performance": "4",
+   "coeurs_efficacite": "6",
+   "macos": "27.2.1"
+  },
+  "deterministe": {
+   "temperature": 0,
+   "seed": 42,
+   "repeat_penalty": 1.0,
+   "presence_penalty": 0.0,
+   "frequency_penalty": 0.0
+  }
+ },
+ "comparaison_jetons_T1": {
+  "commande": ".venv/bin/python outils/reference_jetons.py --comparer mesures/jetons-*-20261126-2*.json",
+  "source": "POST /tokenize du llama-server lancé par Ollama (jetons exacts), 207 textes (206 pour nomic)",
+  "resultats": {
+   "WhiteRabbitNeo, mon-ia, qwen2.5-coder 7B (qwen2)": "206/207 : écart sur « <0x41> ▁mot▁souligné ##suite [CLS] [SEP] <s> </s> <unk> <pad> »",
+   "BaronLLM (llama)": "207/207",
+   "Gemma4 12B et 26B": "207/207",
+   "Inkling 2": "207/207",
+   "nomic-embed-text (bert)": "206/206",
+   "Qwen3.8 27B et 9B (qwen35)": "registre 205/207 (écarts sur « 俱乐部… ») ; classe « qwen35 exact llama.cpp » 207/207"
+  }
+ },
+ "non_releve_ou_reserves": [
+  "WhiteRabbitNeo et mon-ia : pas d'appel d'outil (Ollama : « does not support tools ») ; pas d'image (pas de vision).",
+  "BaronLLM, qwen2.5-coder, WhiteRabbitNeo, mon-ia : pas d'image (pas de vision dans Ollama).",
+  "qwen2.5-coder-abliterate 7B : le gabarit d'Ollama rend mal les outils ; le modèle écrit l'appel en ```json dans le texte et Ollama n'en tire aucun tool_call (comportement réel, gardé tel quel).",
+  "Gemma4 12B et 26B : draft_num_predict 4 n'active pas le MTP dans Ollama 0.40.18 (aucune option --spec dans la ligne du llama-server, vitesses égales) : pas de référence MTP réelle pour gemma4.",
+  "Gemma4 : réfléchit de lui-même sans déclarer la capacité « thinking » ; think: false est accepté et change le prompt : tests refaits sans réflexion (premiers relevés dans tests_reflexion_spontanee). Inkling : think: false accepté mais sans effet (même prompt) : ses tests gardent la réflexion spontanée.",
+  "Log-probabilités de /api/chat : elles sautent les jetons absorbés par l'analyseur (« thought\\n » de Gemma 4, fin de réflexion de Qwen3.8) et sont refusées avec des outils pour qwen35, gemma4 et inkling ; les logprobs des tests viennent donc de /api/generate raw sur le prompt rendu (logprobs_chat gardé).",
+  "Sorties brutes T2 : 48 cas cohérents sur 50 ; llama/sans_outil et gemma4/sans_outil annotés (quasi-égalité ; un jeton de fin compté d'un seul côté).",
+  "qwen2.5-coder 7B sur processeur : la première mesure (8,6 j/s, 30,6 j/s en lecture) était faussée par une charge extérieure ; refaite en dernier sans compilation (13,6 et 48,7 j/s), elle la remplace.",
+  "Le test « long » de banc.py fait désormais 13 789 jetons (README.md agrandi) : il est coupé à ≈ 2 300 jetons par modèle (dichotomie sur /tokenize, comme profil.py) ; les messages exacts sont dans chaque fichier.",
+  "verifier.py n'a pas été modifié : il relit tests court/histoire/code tels quels (--reference), mais pour long/suite il prendrait les messages non coupés de banc.py ; et son Modele ne lit encore que qwen4exp."
+ ]
+}

@@ -84,7 +84,9 @@ export function autoStrengths(m: ModelInfo): Strength[] {
   return STRENGTHS.map((x) => x.id).filter((id) => s.has(id))
 }
 
-export const strengthsOf = (m: ModelInfo, overrides: Record<string, Strength[]>) => overrides[m.name] ?? autoStrengths(m)
+/** Points forts choisis par l'utilisateur (sous le nom du modèle, ou sous son nom d'origine avant le passage au moteur), sinon détectés. */
+export const strengthsOf = (m: ModelInfo, overrides: Record<string, Strength[]>) =>
+  overrides[m.name] ?? (m.identifiant ? overrides[m.identifiant] : undefined) ?? autoStrengths(m)
 
 /** Meilleur autre modèle pour cette tâche, ou null si le modèle actuel est déjà doué pour ça. */
 export function suggestModel(

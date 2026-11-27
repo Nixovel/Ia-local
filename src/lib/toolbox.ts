@@ -6,7 +6,7 @@
 // Les paramètres sont déduits des {{accolades}} du modèle de commande : simple et robuste, même pour les petits modèles.
 import { useSyncExternalStore } from 'react'
 import { get as idbGet, set as idbSet } from 'idb-keyval'
-import type { OllamaTool } from './ollama'
+import type { OutilApi } from './ollama'
 import { callTool, TOOL_NAMES, type ToolResult } from './agent'
 import { webFetch, webSearch } from './web'
 
@@ -26,12 +26,12 @@ const PH = /\{\{\s*([a-zA-Z][a-zA-Z0-9_]*)\s*\}\}/g
 
 // ---------- Méta-outils (fabriquer / lister / retirer) ----------
 type Param = { type: string; description: string; enum?: string[] }
-const fn = (name: string, description: string, properties: Record<string, Param>, required: string[]): OllamaTool => ({
+const fn = (name: string, description: string, properties: Record<string, Param>, required: string[]): OutilApi => ({
   type: 'function',
   function: { name, description, parameters: { type: 'object', properties, required } },
 })
 
-export const META_TOOLS: OllamaTool[] = [
+export const META_TOOLS: OutilApi[] = [
   fn(
     'install_tool',
     "Fabrique un outil réutilisable et le range dans ta boîte à outils (il restera disponible plus tard). À faire quand une même action risque de resservir. L'outil s'appelle ensuite comme n'importe quel autre.",
@@ -92,15 +92,15 @@ const fill = (template: string, args: Record<string, unknown>, escape: (v: strin
   })
 
 // ---------- Définitions envoyées au modèle ----------
-function toOllama(t: CustomTool): OllamaTool {
+function enOutilApi(t: CustomTool): OutilApi {
   const properties: Record<string, Param> = {}
   for (const p of t.params) properties[p] = { type: 'string', description: `Valeur de « ${p} »` }
   return fn(t.name, t.description, properties, [...t.params])
 }
 
 /** Outils custom proposés au modèle selon les modes actifs (command ↔ Agent, web ↔ Recherche Internet). */
-export function customToolDefs(opts: { agent: boolean; web: boolean }): OllamaTool[] {
-  return tools.filter((t) => (t.kind === 'command' ? opts.agent : opts.web)).map(toOllama)
+export function customToolDefs(opts: { agent: boolean; web: boolean }): OutilApi[] {
+  return tools.filter((t) => (t.kind === 'command' ? opts.agent : opts.web)).map(enOutilApi)
 }
 
 // ---------- Nature d'un appel ----------

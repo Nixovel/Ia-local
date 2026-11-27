@@ -1,0 +1,134 @@
+{
+  "ggml": {
+    "depot": "https://github.com/ggml-org/ggml",
+    "etiquette": "v1.1.1",
+    "commit": "bb877c0c51f38c52ee2d5e41d58e3d0c20f3fed4",
+    "date": "2026-11-26T06:40:09Z",
+    "archive_sha256": "c8f34b9474cf802c2baa4c0f7eed11996ad38c08ac74b8a6060a07c31d154cf2",
+    "empreinte_arbre": "d8d4f2497b5b4cfe6e72b8bf3c2edcc0c37a163bc85ca5ddaa2316f069be89c9"
+  },
+  "systeme": "windows-arm64",
+  "cmake": "3.22.1",
+  "compilateur": "zig (aarch64-windows-gnu) : zig 0.17.1",
+  "chaine": {
+    "nom": "zig",
+    "cible": "aarch64-windows-gnu",
+    "hote": "darwin-arm64"
+  },
+  "variantes": {
+    "cpu": {
+      "options": [
+        "-G",
+        "Ninja",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DBUILD_SHARED_LIBS=ON",
+        "-DGGML_BACKEND_DL=ON",
+        "-DGGML_NATIVE=OFF",
+        "-DGGML_BUILD_TESTS=OFF",
+        "-DGGML_BUILD_EXAMPLES=OFF",
+        "-DGGML_CCACHE=OFF",
+        "-DGGML_OPENMP=OFF",
+        "-DGGML_OPENMP_FETCH=OFF",
+        "-DGGML_CPU_KLEIDIAI=OFF",
+        "-DGGML_BLAS=OFF",
+        "-DGGML_RPC=OFF",
+        "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
+        "-DGGML_METAL=OFF",
+        "-DGGML_VULKAN=OFF",
+        "-DGGML_CUDA=OFF",
+        "-DGGML_HIP=OFF",
+        "-DGGML_SYCL=OFF",
+        "-DGGML_MUSA=OFF",
+        "-DGGML_CANN=OFF",
+        "-DGGML_OPENCL=OFF",
+        "-DGGML_WEBGPU=OFF",
+        "-DGGML_ZDNN=OFF",
+        "-DGGML_ZENDNN=OFF",
+        "-DGGML_HEXAGON=OFF",
+        "-DGGML_VIRTGPU=OFF",
+        "-DGGML_OPENVINO=OFF",
+        "-DGGML_CPU=ON",
+        "-DGGML_CPU_ALL_VARIANTS=OFF",
+        "-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod",
+        "-DCMAKE_TOOLCHAIN_FILE=/Users/arthur/Documents/projet/Ia-local/moteur/ggml/travail/windows-arm64/chaine-zig/chaine.cmake",
+        "-DCMAKE_SHARED_LINKER_FLAGS=-s",
+        "-DCMAKE_MODULE_LINKER_FLAGS=-s",
+        "-DCMAKE_MAKE_PROGRAM=/Users/arthur/Library/Android/sdk/cmake/3.22.1/bin/ninja"
+      ],
+      "fichiers": [
+        "ggml-base.dll",
+        "ggml-cpu.dll",
+        "ggml.dll"
+      ],
+      "duree_s": 15.4,
+      "date": "2026-11-27T10:12:40+00:00"
+    }
+  },
+  "fichiers": {
+    "ggml-base.dll": {
+      "octets": 782848,
+      "sha256": "9dce0a6e4931eb47e3467899c639f05c2513e1816d3c8bc53184d22e66b822f0",
+      "dependances": {
+        "format": "PE",
+        "machine": "arm64",
+        "necessaires": [
+          "KERNEL32.dll",
+          "api-ms-win-crt-convert-l1-1-0.dll",
+          "api-ms-win-crt-environment-l1-1-0.dll",
+          "api-ms-win-crt-heap-l1-1-0.dll",
+          "api-ms-win-crt-math-l1-1-0.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "api-ms-win-crt-stdio-l1-1-0.dll",
+          "api-ms-win-crt-string-l1-1-0.dll",
+          "api-ms-win-crt-time-l1-1-0.dll",
+          "api-ms-win-crt-utility-l1-1-0.dll",
+          "api-ms-win-crt-filesystem-l1-1-0.dll",
+          "api-ms-win-crt-private-l1-1-0.dll",
+          "api-ms-win-crt-locale-l1-1-0.dll"
+        ]
+      }
+    },
+    "ggml-cpu.dll": {
+      "octets": 896000,
+      "sha256": "9e3310361f58c1c4da1e76450de0d5a4fb9eb9f215282c8fbc7e80255edf8203",
+      "dependances": {
+        "format": "PE",
+        "machine": "arm64",
+        "necessaires": [
+          "ggml-base.dll",
+          "KERNEL32.dll",
+          "ADVAPI32.dll",
+          "api-ms-win-crt-convert-l1-1-0.dll",
+          "api-ms-win-crt-environment-l1-1-0.dll",
+          "api-ms-win-crt-math-l1-1-0.dll",
+          "api-ms-win-crt-private-l1-1-0.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "api-ms-win-crt-stdio-l1-1-0.dll",
+          "api-ms-win-crt-string-l1-1-0.dll",
+          "api-ms-win-crt-filesystem-l1-1-0.dll",
+          "api-ms-win-crt-heap-l1-1-0.dll",
+          "api-ms-win-crt-locale-l1-1-0.dll"
+        ]
+      }
+    },
+    "ggml.dll": {
+      "octets": 209408,
+      "sha256": "64f787e3dd5f626b93e3bba9e79ef566151229cfcc97541d6eb23a1bf65ef15b",
+      "dependances": {
+        "format": "PE",
+        "machine": "arm64",
+        "necessaires": [
+          "ggml-base.dll",
+          "KERNEL32.dll",
+          "api-ms-win-crt-environment-l1-1-0.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "api-ms-win-crt-string-l1-1-0.dll",
+          "api-ms-win-crt-stdio-l1-1-0.dll",
+          "api-ms-win-crt-heap-l1-1-0.dll",
+          "api-ms-win-crt-private-l1-1-0.dll"
+        ]
+      }
+    }
+  },
+  "liens": {}
+}

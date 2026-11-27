@@ -1,0 +1,20 @@
+{
+  "nom": "lumen-creneau-apres-long",
+  "url": "http://127.0.0.1:8081",
+  "date": "2026-11-27T13:04:30",
+  "tests": [
+    {
+      "id": "long",
+      "jetons_prompt": 13810,
+      "jetons_reutilises": 13803,
+      "jetons_sortie": 120,
+      "premier_mot_s": 0.374,
+      "jetons_par_s": 6.78,
+      "total_s": 17.94,
+      "texte": "Voici un résumé du document en trois points :\n\n1. **Fonctionnement et objectif** : Le Moteur de Lumen est un moteur générique conçu pour exécuter des modèles géants « mélange d'experts » (MoE) sur des Mac à mémoire limitée (ex. M5 32 Go). Il optimise l'utilisation du SSD en gardant en RAM la partie dense et les experts les plus sollicités, tout en lisant les autres à la demande. Son but est d'égaler ou dépasser les performances du moteur Str",
+      "reflexion": "",
+      "logprobs": [],
+      "texte_casse": false
+    }
+  ]
+}

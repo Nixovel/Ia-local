@@ -1,0 +1,20 @@
+{
+  "nom": "lumen-creneau-apres-court",
+  "url": "http://127.0.0.1:8081",
+  "date": "2026-11-27T13:05:12",
+  "tests": [
+    {
+      "id": "court",
+      "jetons_prompt": 26,
+      "jetons_reutilises": 0,
+      "jetons_sortie": 101,
+      "premier_mot_s": 1.41,
+      "jetons_par_s": 6.22,
+      "total_s": 17.49,
+      "texte": "Un moteur à combustion fonctionne en brûlant du carburant mélangé à de l'air à l'intérieur d'un cylindre.\nCette explosion crée une forte pression qui pousse un piston vers le bas.\nLe mouvement du piston est ensuite transformé en rotation par un arbre appelé vilebrequin.\nCe mouvement rotatif est transmis aux roues du véhicule pour le faire avancer.\nEnfin, les gaz brûlés sont évacués pour permettre au cycle de recommencer.",
+      "reflexion": "",
+      "logprobs": [],
+      "texte_casse": false
+    }
+  ]
+}

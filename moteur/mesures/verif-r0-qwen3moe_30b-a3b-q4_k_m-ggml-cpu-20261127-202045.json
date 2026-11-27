@@ -1,0 +1,829 @@
+{
+ "reference": "llamacpp-qwen3moe_30b-a3b-q4_k_m-20261127-201815.json",
+ "modele": "qwen3moe:30b-a3b-q4_k_m",
+ "gguf": "/Users/arthur/.lumen/modeles/qwen3-30b-a3b-q4_k_m/Qwen3-30B-A3B-Q4_K_M.gguf",
+ "backend": "ggml-cpu",
+ "type_kv": "f16",
+ "date": "2026-11-27T20:20:45",
+ "verdict": {
+  "mots": 96,
+  "identiques": 96,
+  "ecarts_quasi_egalites": true,
+  "ecart_moyen": 0.03490382873634528,
+  "juste": true
+ },
+ "tests": [
+  {
+   "jetons_prompt": 28,
+   "mots": 32,
+   "identiques": 32,
+   "ecart_moyen": 0.03530635742724795,
+   "ecarts": [],
+   "texte": "Un moteur à combustion utilise le feu pour produire de l'énergie.  \nIl brûle un mélange d'essence et d'",
+   "prompt_s": 8.06,
+   "jetons_par_s": 16.93,
+   "lignes": [
+    {
+     "i": 0,
+     "nous": "Un",
+     "nous_logprob": -0.00141,
+     "ref": "Un",
+     "ref_logprob": -0.0013470181729644537,
+     "identique": true
+    },
+    {
+     "i": 1,
+     "nous": " mote",
+     "nous_logprob": -0.0,
+     "ref": " mote",
+     "ref_logprob": -1.0728841743912199e-06,
+     "identique": true
+    },
+    {
+     "i": 2,
+     "nous": "ur",
+     "nous_logprob": -0.0,
+     "ref": "ur",
+     "ref_logprob": 0.0,
+     "identique": true
+    },
+    {
+     "i": 3,
+     "nous": " à",
+     "nous_logprob": -0.0,
+     "ref": " à",
+     "ref_logprob": -2.3841860752327193e-07,
+     "identique": true
+    },
+    {
+     "i": 4,
+     "nous": " combustion",
+     "nous_logprob": -0.0,
+     "ref": " combustion",
+     "ref_logprob": -9.536747711536009e-07,
+     "identique": true
+    },
+    {
+     "i": 5,
+     "nous": " utilise",
+     "nous_logprob": -0.63035,
+     "ref": " utilise",
+     "ref_logprob": -0.5190854668617249,
+     "identique": true
+    },
+    {
+     "i": 6,
+     "nous": " le",
+     "nous_logprob": -0.88962,
+     "ref": " le",
+     "ref_logprob": -0.8990545868873596,
+     "identique": true
+    },
+    {
+     "i": 7,
+     "nous": " feu",
+     "nous_logprob": -0.0024,
+     "ref": " feu",
+     "ref_logprob": -0.0026515081990510225,
+     "identique": true
+    },
+    {
+     "i": 8,
+     "nous": " pour",
+     "nous_logprob": -0.00014,
+     "ref": " pour",
+     "ref_logprob": -0.000649364956188947,
+     "identique": true
+    },
+    {
+     "i": 9,
+     "nous": " produ",
+     "nous_logprob": -0.08343,
+     "ref": " produ",
+     "ref_logprob": -0.07359923422336578,
+     "identique": true
+    },
+    {
+     "i": 10,
+     "nous": "ire",
+     "nous_logprob": -0.0,
+     "ref": "ire",
+     "ref_logprob": 0.0,
+     "identique": true
+    },
+    {
+     "i": 11,
+     "nous": " de",
+     "nous_logprob": -0.42956,
+     "ref": " de",
+     "ref_logprob": -0.3826249837875366,
+     "identique": true
+    },
+    {
+     "i": 12,
+     "nous": " l",
+     "nous_logprob": -0.02916,
+     "ref": " l",
+     "ref_logprob": -0.036562230437994,
+     "identique": true
+    },
+    {
+     "i": 13,
+     "nous": "'é",
+     "nous_logprob": -0.0069,
+     "ref": "'é",
+     "ref_logprob": -0.007094335276633501,
+     "identique": true
+    },
+    {
+     "i": 14,
+     "nous": "nergie",
+     "nous_logprob": -0.0,
+     "ref": "nergie",
+     "ref_logprob": 0.0,
+     "identique": true
+    },
+    {
+     "i": 15,
+     "nous": ".",
+     "nous_logprob": -0.00763,
+     "ref": ".",
+     "ref_logprob": -0.009428403340280056,
+     "identique": true
+    },
+    {
+     "i": 16,
+     "nous": "  \n",
+     "nous_logprob": -0.62408,
+     "ref": "  \n",
+     "ref_logprob": -0.2820316553115845,
+     "identique": true
+    },
+    {
+     "i": 17,
+     "nous": "Il",
+     "nous_logprob": -0.20476,
+     "ref": "Il",
+     "ref_logprob": -0.3339497148990631,
+     "identique": true
+    },
+    {
+     "i": 18,
+     "nous": " br",
+     "nous_logprob": -0.58499,
+     "ref": " br",
+     "ref_logprob": -0.7840487360954285,
+     "identique": true
+    },
+    {
+     "i": 19,
+     "nous": "û",
+     "nous_logprob": -0.00011,
+     "ref": "û",
+     "ref_logprob": -0.0001511688024038449,
+     "identique": true
+    },
+    {
+     "i": 20,
+     "nous": "le",
+     "nous_logprob": -0.0,
+     "ref": "le",
+     "ref_logprob": -1.1920928955078125e-07,
+     "identique": true
+    },
+    {
+     "i": 21,
+     "nous": " un",
+     "nous_logprob": -0.1642,
+     "ref": " un",
+     "ref_logprob": -0.21630573272705078,
+     "identique": true
+    },
+    {
+     "i": 22,
+     "nous": " m",
+     "nous_logprob": -7e-05,
+     "ref": " m",
+     "ref_logprob": -6.652099546045065e-05,
+     "identique": true
+    },
+    {
+     "i": 23,
+     "nous": "él",
+     "nous_logprob": -0.0,
+     "ref": "él",
+     "ref_logprob": -1.1920928955078125e-07,
+     "identique": true
+    },
+    {
+     "i": 24,
+     "nous": "ange",
+     "nous_logprob": -0.0,
+     "ref": "ange",
+     "ref_logprob": -1.7881409348774469e-06,
+     "identique": true
+    },
+    {
+     "i": 25,
+     "nous": " d",
+     "nous_logprob": -0.00707,
+     "ref": " d",
+     "ref_logprob": -0.006845966447144747,
+     "identique": true
+    },
+    {
+     "i": 26,
+     "nous": "'",
+     "nous_logprob": -0.00821,
+     "ref": "'",
+     "ref_logprob": -0.005824627820402384,
+     "identique": true
+    },
+    {
+     "i": 27,
+     "nous": "ess",
+     "nous_logprob": -0.58538,
+     "ref": "ess",
+     "ref_logprob": -0.36881616711616516,
+     "identique": true
+    },
+    {
+     "i": 28,
+     "nous": "ence",
+     "nous_logprob": -0.0,
+     "ref": "ence",
+     "ref_logprob": 0.0,
+     "identique": true
+    },
+    {
+     "i": 29,
+     "nous": " et",
+     "nous_logprob": -0.0,
+     "ref": " et",
+     "ref_logprob": -3.576279254957626e-07,
+     "identique": true
+    },
+    {
+     "i": 30,
+     "nous": " d",
+     "nous_logprob": -0.0,
+     "ref": " d",
+     "ref_logprob": -2.7418175250204513e-06,
+     "identique": true
+    },
+    {
+     "i": 31,
+     "nous": "'",
+     "nous_logprob": -0.00034,
+     "ref": "'",
+     "ref_logprob": -0.0008395857294090092,
+     "identique": true
+    }
+   ],
+   "id": "court",
+   "note": ""
+  },
+  {
+   "jetons_prompt": 38,
+   "mots": 32,
+   "identiques": 32,
+   "ecart_moyen": 0.05430498285779955,
+   "ecarts": [],
+   "texte": "Dans un petit village niché entre les collines, un robot nommé Jardino fut installé pour aider les habitants à cultiver leurs jard",
+   "prompt_s": 1.646,
+   "jetons_par_s": 26.91,
+   "lignes": [
+    {
+     "i": 0,
+     "nous": "Dans",
+     "nous_logprob": -0.6424,
+     "ref": "Dans",
+     "ref_logprob": -0.5636041760444641,
+     "identique": true
+    },
+    {
+     "i": 1,
+     "nous": " un",
+     "nous_logprob": -0.12035,
+     "ref": " un",
+     "ref_logprob": -0.11804484575986862,
+     "identique": true
+    },
+    {
+     "i": 2,
+     "nous": " petit",
+     "nous_logprob": -0.01664,
+     "ref": " petit",
+     "ref_logprob": -0.01313706673681736,
+     "identique": true
+    },
+    {
+     "i": 3,
+     "nous": " village",
+     "nous_logprob": -0.06387,
+     "ref": " village",
+     "ref_logprob": -0.07761575281620026,
+     "identique": true
+    },
+    {
+     "i": 4,
+     "nous": " nich",
+     "nous_logprob": -0.59212,
+     "ref": " nich",
+     "ref_logprob": -0.5770707726478577,
+     "identique": true
+    },
+    {
+     "i": 5,
+     "nous": "é",
+     "nous_logprob": -0.0,
+     "ref": "é",
+     "ref_logprob": 0.0,
+     "identique": true
+    },
+    {
+     "i": 6,
+     "nous": " entre",
+     "nous_logprob": -0.16317,
+     "ref": " entre",
+     "ref_logprob": -0.19796645641326904,
+     "identique": true
+    },
+    {
+     "i": 7,
+     "nous": " les",
+     "nous_logprob": -0.01864,
+     "ref": " les",
+     "ref_logprob": -0.015713540837168694,
+     "identique": true
+    },
+    {
+     "i": 8,
+     "nous": " coll",
+     "nous_logprob": -0.39314,
+     "ref": " coll",
+     "ref_logprob": -0.46079325675964355,
+     "identique": true
+    },
+    {
+     "i": 9,
+     "nous": "ines",
+     "nous_logprob": -0.0,
+     "ref": "ines",
+     "ref_logprob": 0.0,
+     "identique": true
+    },
+    {
+     "i": 10,
+     "nous": ",",
+     "nous_logprob": -0.00234,
+     "ref": ",",
+     "ref_logprob": -0.003790460294112563,
+     "identique": true
+    },
+    {
+     "i": 11,
+     "nous": " un",
+     "nous_logprob": -0.56473,
+     "ref": " un",
+     "ref_logprob": -0.5984928607940674,
+     "identique": true
+    },
+    {
+     "i": 12,
+     "nous": " robot",
+     "nous_logprob": -0.02699,
+     "ref": " robot",
+     "ref_logprob": -0.023750707507133484,
+     "identique": true
+    },
+    {
+     "i": 13,
+     "nous": " nom",
+     "nous_logprob": -0.0998,
+     "ref": " nom",
+     "ref_logprob": -0.07783974707126617,
+     "identique": true
+    },
+    {
+     "i": 14,
+     "nous": "mé",
+     "nous_logprob": -0.0,
+     "ref": "mé",
+     "ref_logprob": 0.0,
+     "identique": true
+    },
+    {
+     "i": 15,
+     "nous": " J",
+     "nous_logprob": -1.90126,
+     "ref": " J",
+     "ref_logprob": -1.2702794075012207,
+     "identique": true
+    },
+    {
+     "i": 16,
+     "nous": "ard",
+     "nous_logprob": -0.22353,
+     "ref": "ard",
+     "ref_logprob": -0.1997833400964737,
+     "identique": true
+    },
+    {
+     "i": 17,
+     "nous": "ino",
+     "nous_logprob": -1.36742,
+     "ref": "ino",
+     "ref_logprob": -1.2680989503860474,
+     "identique": true
+    },
+    {
+     "i": 18,
+     "nous": " fut",
+     "nous_logprob": -0.52243,
+     "ref": " fut",
+     "ref_logprob": -0.2911950647830963,
+     "identique": true
+    },
+    {
+     "i": 19,
+     "nous": " install",
+     "nous_logprob": -0.06021,
+     "ref": " install",
+     "ref_logprob": -0.06740064918994904,
+     "identique": true
+    },
+    {
+     "i": 20,
+     "nous": "é",
+     "nous_logprob": -0.0,
+     "ref": "é",
+     "ref_logprob": 0.0,
+     "identique": true
+    },
+    {
+     "i": 21,
+     "nous": " pour",
+     "nous_logprob": -0.07198,
+     "ref": " pour",
+     "ref_logprob": -0.05809633061289787,
+     "identique": true
+    },
+    {
+     "i": 22,
+     "nous": " aider",
+     "nous_logprob": -0.55839,
+     "ref": " aider",
+     "ref_logprob": -0.4752793312072754,
+     "identique": true
+    },
+    {
+     "i": 23,
+     "nous": " les",
+     "nous_logprob": -0.05998,
+     "ref": " les",
+     "ref_logprob": -0.04448477923870087,
+     "identique": true
+    },
+    {
+     "i": 24,
+     "nous": " habit",
+     "nous_logprob": -0.08339,
+     "ref": " habit",
+     "ref_logprob": -0.07878080010414124,
+     "identique": true
+    },
+    {
+     "i": 25,
+     "nous": "ants",
+     "nous_logprob": -0.0,
+     "ref": "ants",
+     "ref_logprob": 0.0,
+     "identique": true
+    },
+    {
+     "i": 26,
+     "nous": " à",
+     "nous_logprob": -0.04674,
+     "ref": " à",
+     "ref_logprob": -0.05628227815032005,
+     "identique": true
+    },
+    {
+     "i": 27,
+     "nous": " cult",
+     "nous_logprob": -0.71624,
+     "ref": " cult",
+     "ref_logprob": -0.38595834374427795,
+     "identique": true
+    },
+    {
+     "i": 28,
+     "nous": "iver",
+     "nous_logprob": -0.0,
+     "ref": "iver",
+     "ref_logprob": -1.5497220147153712e-06,
+     "identique": true
+    },
+    {
+     "i": 29,
+     "nous": " leurs",
+     "nous_logprob": -0.11553,
+     "ref": " leurs",
+     "ref_logprob": -0.1198025569319725,
+     "identique": true
+    },
+    {
+     "i": 30,
+     "nous": " j",
+     "nous_logprob": -0.11623,
+     "ref": " j",
+     "ref_logprob": -0.12111659348011017,
+     "identique": true
+    },
+    {
+     "i": 31,
+     "nous": "ard",
+     "nous_logprob": -0.0,
+     "ref": "ard",
+     "ref_logprob": -1.6689314179529902e-06,
+     "identique": true
+    }
+   ],
+   "id": "histoire",
+   "note": ""
+  },
+  {
+   "jetons_prompt": 50,
+   "mots": 32,
+   "identiques": 32,
+   "ecart_moyen": 0.01510014592398834,
+   "ecarts": [],
+   "texte": "Voici une fonction Python qui vérifie si une chaîne est un palindrome, en ignorant les espaces, la ponctuation et les accents. En",
+   "prompt_s": 1.955,
+   "jetons_par_s": 26.67,
+   "lignes": [
+    {
+     "i": 0,
+     "nous": "Vo",
+     "nous_logprob": -0.00522,
+     "ref": "Vo",
+     "ref_logprob": -0.004114138428121805,
+     "identique": true
+    },
+    {
+     "i": 1,
+     "nous": "ici",
+     "nous_logprob": -1e-05,
+     "ref": "ici",
+     "ref_logprob": -4.291543518775143e-06,
+     "identique": true
+    },
+    {
+     "i": 2,
+     "nous": " une",
+     "nous_logprob": -0.0001,
+     "ref": " une",
+     "ref_logprob": -9.453743405174464e-05,
+     "identique": true
+    },
+    {
+     "i": 3,
+     "nous": " fonction",
+     "nous_logprob": -5e-05,
+     "ref": " fonction",
+     "ref_logprob": -6.652099546045065e-05,
+     "identique": true
+    },
+    {
+     "i": 4,
+     "nous": " Python",
+     "nous_logprob": -0.00836,
+     "ref": " Python",
+     "ref_logprob": -0.008633221499621868,
+     "identique": true
+    },
+    {
+     "i": 5,
+     "nous": " qui",
+     "nous_logprob": -4e-05,
+     "ref": " qui",
+     "ref_logprob": -2.849142583727371e-05,
+     "identique": true
+    },
+    {
+     "i": 6,
+     "nous": " vér",
+     "nous_logprob": -0.0001,
+     "ref": " vér",
+     "ref_logprob": -0.00013721930736210197,
+     "identique": true
+    },
+    {
+     "i": 7,
+     "nous": "ifie",
+     "nous_logprob": -0.0,
+     "ref": "ifie",
+     "ref_logprob": 0.0,
+     "identique": true
+    },
+    {
+     "i": 8,
+     "nous": " si",
+     "nous_logprob": -1e-05,
+     "ref": " si",
+     "ref_logprob": -8.225474630307872e-06,
+     "identique": true
+    },
+    {
+     "i": 9,
+     "nous": " une",
+     "nous_logprob": -1e-05,
+     "ref": " une",
+     "ref_logprob": -1.2874686035502236e-05,
+     "identique": true
+    },
+    {
+     "i": 10,
+     "nous": " cha",
+     "nous_logprob": -0.00057,
+     "ref": " cha",
+     "ref_logprob": -0.0006994070135988295,
+     "identique": true
+    },
+    {
+     "i": 11,
+     "nous": "î",
+     "nous_logprob": -0.0,
+     "ref": "î",
+     "ref_logprob": 0.0,
+     "identique": true
+    },
+    {
+     "i": 12,
+     "nous": "ne",
+     "nous_logprob": -0.0,
+     "ref": "ne",
+     "ref_logprob": 0.0,
+     "identique": true
+    },
+    {
+     "i": 13,
+     "nous": " est",
+     "nous_logprob": -0.02263,
+     "ref": " est",
+     "ref_logprob": -0.031452979892492294,
+     "identique": true
+    },
+    {
+     "i": 14,
+     "nous": " un",
+     "nous_logprob": -3e-05,
+     "ref": " un",
+     "ref_logprob": -4.0770406485535204e-05,
+     "identique": true
+    },
+    {
+     "i": 15,
+     "nous": " palindrome",
+     "nous_logprob": -0.44462,
+     "ref": " palindrome",
+     "ref_logprob": -0.085114024579525,
+     "identique": true
+    },
+    {
+     "i": 16,
+     "nous": ",",
+     "nous_logprob": -0.18659,
+     "ref": ",",
+     "ref_logprob": -0.19067855179309845,
+     "identique": true
+    },
+    {
+     "i": 17,
+     "nous": " en",
+     "nous_logprob": -0.35758,
+     "ref": " en",
+     "ref_logprob": -0.3805379569530487,
+     "identique": true
+    },
+    {
+     "i": 18,
+     "nous": " ignorant",
+     "nous_logprob": -0.04404,
+     "ref": " ignorant",
+     "ref_logprob": -0.057827576994895935,
+     "identique": true
+    },
+    {
+     "i": 19,
+     "nous": " les",
+     "nous_logprob": -0.0075,
+     "ref": " les",
+     "ref_logprob": -0.009939491748809814,
+     "identique": true
+    },
+    {
+     "i": 20,
+     "nous": " esp",
+     "nous_logprob": -0.02399,
+     "ref": " esp",
+     "ref_logprob": -0.019364135339856148,
+     "identique": true
+    },
+    {
+     "i": 21,
+     "nous": "aces",
+     "nous_logprob": -0.0,
+     "ref": "aces",
+     "ref_logprob": -3.576279254957626e-07,
+     "identique": true
+    },
+    {
+     "i": 22,
+     "nous": ",",
+     "nous_logprob": -0.0,
+     "ref": ",",
+     "ref_logprob": -1.9073504518019035e-06,
+     "identique": true
+    },
+    {
+     "i": 23,
+     "nous": " la",
+     "nous_logprob": -0.0274,
+     "ref": " la",
+     "ref_logprob": -0.016114937141537666,
+     "identique": true
+    },
+    {
+     "i": 24,
+     "nous": " pon",
+     "nous_logprob": -1e-05,
+     "ref": " pon",
+     "ref_logprob": -6.6757424974639434e-06,
+     "identique": true
+    },
+    {
+     "i": 25,
+     "nous": "ct",
+     "nous_logprob": -0.00056,
+     "ref": "ct",
+     "ref_logprob": -0.0004133244219701737,
+     "identique": true
+    },
+    {
+     "i": 26,
+     "nous": "uation",
+     "nous_logprob": -0.0,
+     "ref": "uation",
+     "ref_logprob": -1.0728841743912199e-06,
+     "identique": true
+    },
+    {
+     "i": 27,
+     "nous": " et",
+     "nous_logprob": -0.07506,
+     "ref": " et",
+     "ref_logprob": -0.08022009581327438,
+     "identique": true
+    },
+    {
+     "i": 28,
+     "nous": " les",
+     "nous_logprob": -0.0,
+     "ref": " les",
+     "ref_logprob": -3.576279254957626e-07,
+     "identique": true
+    },
+    {
+     "i": 29,
+     "nous": " accents",
+     "nous_logprob": -0.00196,
+     "ref": " accents",
+     "ref_logprob": -0.001461500534787774,
+     "identique": true
+    },
+    {
+     "i": 30,
+     "nous": ".",
+     "nous_logprob": -0.47196,
+     "ref": ".",
+     "ref_logprob": -0.4650713801383972,
+     "identique": true
+    },
+    {
+     "i": 31,
+     "nous": " En",
+     "nous_logprob": -0.40267,
+     "ref": " En",
+     "ref_logprob": -0.36126190423965454,
+     "identique": true
+    }
+   ],
+   "id": "code",
+   "note": ""
+  }
+ ],
+ "bruts": [],
+ "vitesse": null
+}

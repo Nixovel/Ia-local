@@ -3,6 +3,7 @@
 import json
 import socket
 import unittest
+import urllib.error
 import urllib.request
 
 from lumen_moteur.gabarit import Gabarit
@@ -101,7 +102,21 @@ class TestServeur(unittest.TestCase):
             with urllib.request.urlopen(f"http://127.0.0.1:{self.port}{route}", timeout=10) as r:
                 self.assertEqual(r.status, 200)
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/props", timeout=10) as r:
-            self.assertIn("reasoning_effort", json.loads(r.read())["chat_template"])
+            props = json.loads(r.read())
+        self.assertIn("reasoning_effort", props["chat_template"])
+        self.assertIs(props["embeddings"], False)
+
+    def test_embeddings_dans_un_processus_de_discussion(self):
+        """Les routes d'embeddings existent partout ; un processus de discussion y répond 503 (lot E1)."""
+        for route, champ in (("/v1/embeddings", "message"), ("/api/embed", None)):
+            req = urllib.request.Request(f"http://127.0.0.1:{self.port}{route}", data=b'{"input": "a"}',
+                                         headers={"Content-Type": "application/json"})
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(req, timeout=10)
+            with e.exception:
+                self.assertEqual(e.exception.code, 503)
+                erreur = json.loads(e.exception.read())["error"]
+            self.assertIn("aucun modèle d'embeddings", erreur[champ] if champ else erreur)
 
 
 if __name__ == "__main__":

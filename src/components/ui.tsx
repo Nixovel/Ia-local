@@ -4,9 +4,9 @@ import { Sparkles, type LucideIcon } from 'lucide-react'
 import { letterFor, toneFor, type Tone } from '../lib/models'
 import { copyText } from '../lib/files'
 
-export function Tag({ tone = 'neutral', children, title }: { tone?: Tone; children: ReactNode; title?: string }) {
+export function Tag({ tone = 'neutral', children, title, className }: { tone?: Tone; children: ReactNode; title?: string; className?: string }) {
   return (
-    <span className={`tag tone-${tone}`} title={title}>
+    <span className={`tag tone-${tone}${className ? ` ${className}` : ''}`} title={title}>
       {children}
     </span>
   )

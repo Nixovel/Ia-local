@@ -1,0 +1,977 @@
+{
+ "reference": "ollama-mon-ia_latest-20261126-205428.json",
+ "modele": "mon-ia:latest",
+ "gguf": "/Users/arthur/.ollama/models/blobs/sha256-9edfe9f5aaef74e6381c575d63bdd8c4eb6e7f4f2f6e04e78138898e8549c51e",
+ "backend": "ggml-cpu",
+ "type_kv": "q8_0",
+ "date": "2026-11-27T09:13:31",
+ "verdict": {
+  "mots": 96,
+  "identiques": 94,
+  "ecarts_quasi_egalites": true,
+  "ecart_moyen": 0.03002659386042852,
+  "juste": true
+ },
+ "tests": [
+  {
+   "jetons_prompt": 24,
+   "mots": 32,
+   "identiques": 31,
+   "ecart_moyen": 0.019989147877320233,
+   "ecarts": [
+    {
+     "i": 18,
+     "nous": " de",
+     "nous_logprob": -1.57995,
+     "ref": " mé",
+     "ref_logprob": -1.4736905097961426,
+     "identique": false,
+     "ecart_ref": 0.03687,
+     "quasi_egalite": true,
+     "ecart_nous": 0.00482,
+     "notre_top": [
+      [
+       " de",
+       -1.58
+      ],
+      [
+       " mé",
+       -1.585
+      ],
+      [
+       " chim",
+       -1.711
+      ]
+     ],
+     "top_ref": [
+      [
+       " mé",
+       -1.474
+      ],
+      [
+       " de",
+       -1.511
+      ],
+      [
+       " chim",
+       -1.829
+      ]
+     ]
+    }
+   ],
+   "texte": "Un moteur à combustion est un appareil mécanique qui convertit l'énergie decanique en énergie thermique. Il fonctionne en utilis",
+   "prompt_s": 0.835,
+   "jetons_par_s": 18.03,
+   "lignes": [
+    {
+     "i": 0,
+     "nous": "Un",
+     "nous_logprob": -0.19458,
+     "ref": "Un",
+     "ref_logprob": -0.19570280611515045,
+     "identique": true
+    },
+    {
+     "i": 1,
+     "nous": " mote",
+     "nous_logprob": -0.00351,
+     "ref": " mote",
+     "ref_logprob": -0.003886074759066105,
+     "identique": true
+    },
+    {
+     "i": 2,
+     "nous": "ur",
+     "nous_logprob": -1e-05,
+     "ref": "ur",
+     "ref_logprob": -4.0531240301788785e-06,
+     "identique": true
+    },
+    {
+     "i": 3,
+     "nous": " à",
+     "nous_logprob": -0.00157,
+     "ref": " à",
+     "ref_logprob": -0.0017927255248650908,
+     "identique": true
+    },
+    {
+     "i": 4,
+     "nous": " combustion",
+     "nous_logprob": -0.00051,
+     "ref": " combustion",
+     "ref_logprob": -0.0006225258111953735,
+     "identique": true
+    },
+    {
+     "i": 5,
+     "nous": " est",
+     "nous_logprob": -0.48234,
+     "ref": " est",
+     "ref_logprob": -0.5802622437477112,
+     "identique": true
+    },
+    {
+     "i": 6,
+     "nous": " un",
+     "nous_logprob": -0.50563,
+     "ref": " un",
+     "ref_logprob": -0.5546696186065674,
+     "identique": true
+    },
+    {
+     "i": 7,
+     "nous": " appare",
+     "nous_logprob": -0.63468,
+     "ref": " appare",
+     "ref_logprob": -0.76960688829422,
+     "identique": true
+    },
+    {
+     "i": 8,
+     "nous": "il",
+     "nous_logprob": -0.00113,
+     "ref": "il",
+     "ref_logprob": -0.0012022327864542603,
+     "identique": true
+    },
+    {
+     "i": 9,
+     "nous": " mé",
+     "nous_logprob": -1.00246,
+     "ref": " mé",
+     "ref_logprob": -1.043264389038086,
+     "identique": true
+    },
+    {
+     "i": 10,
+     "nous": "can",
+     "nous_logprob": -0.00645,
+     "ref": "can",
+     "ref_logprob": -0.007928426377475262,
+     "identique": true
+    },
+    {
+     "i": 11,
+     "nous": "ique",
+     "nous_logprob": -0.00046,
+     "ref": "ique",
+     "ref_logprob": -0.0005104652373120189,
+     "identique": true
+    },
+    {
+     "i": 12,
+     "nous": " qui",
+     "nous_logprob": -0.27975,
+     "ref": " qui",
+     "ref_logprob": -0.29489779472351074,
+     "identique": true
+    },
+    {
+     "i": 13,
+     "nous": " convert",
+     "nous_logprob": -0.8272,
+     "ref": " convert",
+     "ref_logprob": -0.8943265080451965,
+     "identique": true
+    },
+    {
+     "i": 14,
+     "nous": "it",
+     "nous_logprob": -0.00013,
+     "ref": "it",
+     "ref_logprob": -0.00015558023005723953,
+     "identique": true
+    },
+    {
+     "i": 15,
+     "nous": " l",
+     "nous_logprob": -0.16431,
+     "ref": " l",
+     "ref_logprob": -0.1657141149044037,
+     "identique": true
+    },
+    {
+     "i": 16,
+     "nous": "'é",
+     "nous_logprob": -0.02525,
+     "ref": "'é",
+     "ref_logprob": -0.026118578389286995,
+     "identique": true
+    },
+    {
+     "i": 17,
+     "nous": "nergie",
+     "nous_logprob": -6e-05,
+     "ref": "nergie",
+     "ref_logprob": -5.841425809194334e-05,
+     "identique": true
+    },
+    {
+     "i": 18,
+     "nous": " de",
+     "nous_logprob": -1.57995,
+     "ref": " mé",
+     "ref_logprob": -1.4736905097961426,
+     "identique": false,
+     "ecart_ref": 0.03687,
+     "quasi_egalite": true,
+     "ecart_nous": 0.00482,
+     "notre_top": [
+      [
+       " de",
+       -1.58
+      ],
+      [
+       " mé",
+       -1.585
+      ],
+      [
+       " chim",
+       -1.711
+      ]
+     ],
+     "top_ref": [
+      [
+       " mé",
+       -1.474
+      ],
+      [
+       " de",
+       -1.511
+      ],
+      [
+       " chim",
+       -1.829
+      ]
+     ]
+    },
+    {
+     "i": 19,
+     "nous": "can",
+     "nous_logprob": -0.0029,
+     "ref": "can",
+     "ref_logprob": -0.0035020567011088133,
+     "identique": true
+    },
+    {
+     "i": 20,
+     "nous": "ique",
+     "nous_logprob": -0.00018,
+     "ref": "ique",
+     "ref_logprob": -0.00020464368571992964,
+     "identique": true
+    },
+    {
+     "i": 21,
+     "nous": " en",
+     "nous_logprob": -0.53404,
+     "ref": " en",
+     "ref_logprob": -0.5589020252227783,
+     "identique": true
+    },
+    {
+     "i": 22,
+     "nous": " é",
+     "nous_logprob": -0.04999,
+     "ref": " é",
+     "ref_logprob": -0.05924883484840393,
+     "identique": true
+    },
+    {
+     "i": 23,
+     "nous": "nergie",
+     "nous_logprob": -0.00492,
+     "ref": "nergie",
+     "ref_logprob": -0.005115157924592495,
+     "identique": true
+    },
+    {
+     "i": 24,
+     "nous": " therm",
+     "nous_logprob": -1.13189,
+     "ref": " therm",
+     "ref_logprob": -1.1042979955673218,
+     "identique": true
+    },
+    {
+     "i": 25,
+     "nous": "ique",
+     "nous_logprob": -0.01539,
+     "ref": "ique",
+     "ref_logprob": -0.014364882372319698,
+     "identique": true
+    },
+    {
+     "i": 26,
+     "nous": ".",
+     "nous_logprob": -0.93643,
+     "ref": ".",
+     "ref_logprob": -0.988202691078186,
+     "identique": true
+    },
+    {
+     "i": 27,
+     "nous": " Il",
+     "nous_logprob": -0.29562,
+     "ref": " Il",
+     "ref_logprob": -0.2944672405719757,
+     "identique": true
+    },
+    {
+     "i": 28,
+     "nous": " fonction",
+     "nous_logprob": -0.75485,
+     "ref": " fonction",
+     "ref_logprob": -0.7780216336250305,
+     "identique": true
+    },
+    {
+     "i": 29,
+     "nous": "ne",
+     "nous_logprob": -0.00043,
+     "ref": "ne",
+     "ref_logprob": -0.00046430874499492347,
+     "identique": true
+    },
+    {
+     "i": 30,
+     "nous": " en",
+     "nous_logprob": -0.62125,
+     "ref": " en",
+     "ref_logprob": -0.5860680341720581,
+     "identique": true
+    },
+    {
+     "i": 31,
+     "nous": " utilis",
+     "nous_logprob": -1.92675,
+     "ref": " utilis",
+     "ref_logprob": -1.9608540534973145,
+     "identique": true
+    }
+   ],
+   "id": "court",
+   "note": ""
+  },
+  {
+   "jetons_prompt": 34,
+   "mots": 32,
+   "identiques": 31,
+   "ecart_moyen": 0.05548700495782893,
+   "ecarts": [
+    {
+     "i": 0,
+     "nous": "Il",
+     "nous_logprob": -1.19579,
+     "ref": "Dans",
+     "ref_logprob": -1.248220443725586,
+     "identique": false,
+     "ecart_ref": 0.29688,
+     "quasi_egalite": true,
+     "ecart_nous": 0.31724,
+     "notre_top": [
+      [
+       "Il",
+       -1.196
+      ],
+      [
+       "Dans",
+       -1.513
+      ],
+      [
+       "Le",
+       -2.03
+      ]
+     ],
+     "top_ref": [
+      [
+       "Dans",
+       -1.248
+      ],
+      [
+       "Il",
+       -1.545
+      ],
+      [
+       "Le",
+       -1.609
+      ]
+     ]
+    }
+   ],
+   "texte": "Il un petit village lointain, un jeune garçon nommé Max aimait beaucoup les fleurs et les arbres. Il rêvait de créer",
+   "prompt_s": 0.976,
+   "jetons_par_s": 18.29,
+   "lignes": [
+    {
+     "i": 0,
+     "nous": "Il",
+     "nous_logprob": -1.19579,
+     "ref": "Dans",
+     "ref_logprob": -1.248220443725586,
+     "identique": false,
+     "ecart_ref": 0.29688,
+     "quasi_egalite": true,
+     "ecart_nous": 0.31724,
+     "notre_top": [
+      [
+       "Il",
+       -1.196
+      ],
+      [
+       "Dans",
+       -1.513
+      ],
+      [
+       "Le",
+       -2.03
+      ]
+     ],
+     "top_ref": [
+      [
+       "Dans",
+       -1.248
+      ],
+      [
+       "Il",
+       -1.545
+      ],
+      [
+       "Le",
+       -1.609
+      ]
+     ]
+    },
+    {
+     "i": 1,
+     "nous": " un",
+     "nous_logprob": -0.60431,
+     "ref": " un",
+     "ref_logprob": -0.649325430393219,
+     "identique": true
+    },
+    {
+     "i": 2,
+     "nous": " petit",
+     "nous_logprob": -1.42973,
+     "ref": " petit",
+     "ref_logprob": -1.1830942630767822,
+     "identique": true
+    },
+    {
+     "i": 3,
+     "nous": " village",
+     "nous_logprob": -0.51828,
+     "ref": " village",
+     "ref_logprob": -0.553259551525116,
+     "identique": true
+    },
+    {
+     "i": 4,
+     "nous": " lo",
+     "nous_logprob": -1.41417,
+     "ref": " lo",
+     "ref_logprob": -1.2515586614608765,
+     "identique": true
+    },
+    {
+     "i": 5,
+     "nous": "int",
+     "nous_logprob": -0.00487,
+     "ref": "int",
+     "ref_logprob": -0.0039235930889844894,
+     "identique": true
+    },
+    {
+     "i": 6,
+     "nous": "ain",
+     "nous_logprob": -1e-05,
+     "ref": "ain",
+     "ref_logprob": -6.55653229841846e-06,
+     "identique": true
+    },
+    {
+     "i": 7,
+     "nous": ",",
+     "nous_logprob": -0.05594,
+     "ref": ",",
+     "ref_logprob": -0.038153305649757385,
+     "identique": true
+    },
+    {
+     "i": 8,
+     "nous": " un",
+     "nous_logprob": -1.16725,
+     "ref": " un",
+     "ref_logprob": -1.1075406074523926,
+     "identique": true
+    },
+    {
+     "i": 9,
+     "nous": " jeune",
+     "nous_logprob": -0.93623,
+     "ref": " jeune",
+     "ref_logprob": -0.9743598103523254,
+     "identique": true
+    },
+    {
+     "i": 10,
+     "nous": " gar",
+     "nous_logprob": -1.51418,
+     "ref": " gar",
+     "ref_logprob": -1.3051303625106812,
+     "identique": true
+    },
+    {
+     "i": 11,
+     "nous": "çon",
+     "nous_logprob": -0.0005,
+     "ref": "çon",
+     "ref_logprob": -0.00046573992585763335,
+     "identique": true
+    },
+    {
+     "i": 12,
+     "nous": " nom",
+     "nous_logprob": -0.17108,
+     "ref": " nom",
+     "ref_logprob": -0.1596527397632599,
+     "identique": true
+    },
+    {
+     "i": 13,
+     "nous": "mé",
+     "nous_logprob": -0.00015,
+     "ref": "mé",
+     "ref_logprob": -0.00013090037100482732,
+     "identique": true
+    },
+    {
+     "i": 14,
+     "nous": " Max",
+     "nous_logprob": -1.48315,
+     "ref": " Max",
+     "ref_logprob": -1.5080902576446533,
+     "identique": true
+    },
+    {
+     "i": 15,
+     "nous": " aim",
+     "nous_logprob": -1.45188,
+     "ref": " aim",
+     "ref_logprob": -1.285325527191162,
+     "identique": true
+    },
+    {
+     "i": 16,
+     "nous": "ait",
+     "nous_logprob": -3e-05,
+     "ref": "ait",
+     "ref_logprob": -1.6212594346143305e-05,
+     "identique": true
+    },
+    {
+     "i": 17,
+     "nous": " beaucoup",
+     "nous_logprob": -1.92912,
+     "ref": " beaucoup",
+     "ref_logprob": -1.9169639348983765,
+     "identique": true
+    },
+    {
+     "i": 18,
+     "nous": " les",
+     "nous_logprob": -1.21291,
+     "ref": " les",
+     "ref_logprob": -1.2627872228622437,
+     "identique": true
+    },
+    {
+     "i": 19,
+     "nous": " fle",
+     "nous_logprob": -0.83987,
+     "ref": " fle",
+     "ref_logprob": -0.7653834819793701,
+     "identique": true
+    },
+    {
+     "i": 20,
+     "nous": "urs",
+     "nous_logprob": -0.00085,
+     "ref": "urs",
+     "ref_logprob": -0.0011966233141720295,
+     "identique": true
+    },
+    {
+     "i": 21,
+     "nous": " et",
+     "nous_logprob": -0.27571,
+     "ref": " et",
+     "ref_logprob": -0.24795328080654144,
+     "identique": true
+    },
+    {
+     "i": 22,
+     "nous": " les",
+     "nous_logprob": -0.13476,
+     "ref": " les",
+     "ref_logprob": -0.11152980476617813,
+     "identique": true
+    },
+    {
+     "i": 23,
+     "nous": " arb",
+     "nous_logprob": -0.64006,
+     "ref": " arb",
+     "ref_logprob": -0.5537290573120117,
+     "identique": true
+    },
+    {
+     "i": 24,
+     "nous": "res",
+     "nous_logprob": -0.1577,
+     "ref": "res",
+     "ref_logprob": -0.2676369547843933,
+     "identique": true
+    },
+    {
+     "i": 25,
+     "nous": ".",
+     "nous_logprob": -0.01728,
+     "ref": ".",
+     "ref_logprob": -0.014111134223639965,
+     "identique": true
+    },
+    {
+     "i": 26,
+     "nous": " Il",
+     "nous_logprob": -0.4315,
+     "ref": " Il",
+     "ref_logprob": -0.3577364981174469,
+     "identique": true
+    },
+    {
+     "i": 27,
+     "nous": " rê",
+     "nous_logprob": -1.30789,
+     "ref": " rê",
+     "ref_logprob": -1.141176700592041,
+     "identique": true
+    },
+    {
+     "i": 28,
+     "nous": "v",
+     "nous_logprob": -0.00071,
+     "ref": "v",
+     "ref_logprob": -0.0006802010466344655,
+     "identique": true
+    },
+    {
+     "i": 29,
+     "nous": "ait",
+     "nous_logprob": -0.00124,
+     "ref": "ait",
+     "ref_logprob": -0.0012216278119012713,
+     "identique": true
+    },
+    {
+     "i": 30,
+     "nous": " de",
+     "nous_logprob": -0.72946,
+     "ref": " de",
+     "ref_logprob": -0.7383000254631042,
+     "identique": true
+    },
+    {
+     "i": 31,
+     "nous": " créer",
+     "nous_logprob": -0.98523,
+     "ref": " créer",
+     "ref_logprob": -0.9196692109107971,
+     "identique": true
+    }
+   ],
+   "id": "histoire",
+   "note": ""
+  },
+  {
+   "jetons_prompt": 46,
+   "mots": 32,
+   "identiques": 32,
+   "ecart_moyen": 0.015085596405958024,
+   "ecarts": [],
+   "texte": "```python\nimport re\n\ndef is_palindrome(s):\n    s = re.sub(r'[^\\w\\s]', '', s).replace(' ', '').lower()\n",
+   "prompt_s": 1.557,
+   "jetons_par_s": 16.25,
+   "lignes": [
+    {
+     "i": 0,
+     "nous": "```",
+     "nous_logprob": -0.11304,
+     "ref": "```",
+     "ref_logprob": -0.09829407185316086,
+     "identique": true
+    },
+    {
+     "i": 1,
+     "nous": "python",
+     "nous_logprob": -0.00306,
+     "ref": "python",
+     "ref_logprob": -0.0030372324399650097,
+     "identique": true
+    },
+    {
+     "i": 2,
+     "nous": "\n",
+     "nous_logprob": -0.00073,
+     "ref": "\n",
+     "ref_logprob": -0.0007010771078057587,
+     "identique": true
+    },
+    {
+     "i": 3,
+     "nous": "import",
+     "nous_logprob": -0.42862,
+     "ref": "import",
+     "ref_logprob": -0.4630289077758789,
+     "identique": true
+    },
+    {
+     "i": 4,
+     "nous": " re",
+     "nous_logprob": -0.2903,
+     "ref": " re",
+     "ref_logprob": -0.32559096813201904,
+     "identique": true
+    },
+    {
+     "i": 5,
+     "nous": "\n\n",
+     "nous_logprob": -0.1892,
+     "ref": "\n\n",
+     "ref_logprob": -0.19897378981113434,
+     "identique": true
+    },
+    {
+     "i": 6,
+     "nous": "def",
+     "nous_logprob": -0.00345,
+     "ref": "def",
+     "ref_logprob": -0.0041749486699700356,
+     "identique": true
+    },
+    {
+     "i": 7,
+     "nous": " is",
+     "nous_logprob": -0.33721,
+     "ref": " is",
+     "ref_logprob": -0.33452528715133667,
+     "identique": true
+    },
+    {
+     "i": 8,
+     "nous": "_pal",
+     "nous_logprob": -0.00718,
+     "ref": "_pal",
+     "ref_logprob": -0.010669322684407234,
+     "identique": true
+    },
+    {
+     "i": 9,
+     "nous": "indrome",
+     "nous_logprob": -0.0005,
+     "ref": "indrome",
+     "ref_logprob": -0.0006595043814741075,
+     "identique": true
+    },
+    {
+     "i": 10,
+     "nous": "(s",
+     "nous_logprob": -0.37309,
+     "ref": "(s",
+     "ref_logprob": -0.39460524916648865,
+     "identique": true
+    },
+    {
+     "i": 11,
+     "nous": "):\n",
+     "nous_logprob": -0.0484,
+     "ref": "):\n",
+     "ref_logprob": -0.04935558885335922,
+     "identique": true
+    },
+    {
+     "i": 12,
+     "nous": "   ",
+     "nous_logprob": -0.00496,
+     "ref": "   ",
+     "ref_logprob": -0.005850108340382576,
+     "identique": true
+    },
+    {
+     "i": 13,
+     "nous": " s",
+     "nous_logprob": -0.18433,
+     "ref": " s",
+     "ref_logprob": -0.23735302686691284,
+     "identique": true
+    },
+    {
+     "i": 14,
+     "nous": " =",
+     "nous_logprob": -0.00527,
+     "ref": " =",
+     "ref_logprob": -0.007381795439869165,
+     "identique": true
+    },
+    {
+     "i": 15,
+     "nous": " re",
+     "nous_logprob": -0.21817,
+     "ref": " re",
+     "ref_logprob": -0.2222719043493271,
+     "identique": true
+    },
+    {
+     "i": 16,
+     "nous": ".sub",
+     "nous_logprob": -0.00036,
+     "ref": ".sub",
+     "ref_logprob": -0.000440157949924469,
+     "identique": true
+    },
+    {
+     "i": 17,
+     "nous": "(r",
+     "nous_logprob": -0.0728,
+     "ref": "(r",
+     "ref_logprob": -0.06902364641427994,
+     "identique": true
+    },
+    {
+     "i": 18,
+     "nous": "'[",
+     "nous_logprob": -0.49434,
+     "ref": "'[",
+     "ref_logprob": -0.4538249969482422,
+     "identique": true
+    },
+    {
+     "i": 19,
+     "nous": "^\\",
+     "nous_logprob": -0.00348,
+     "ref": "^\\",
+     "ref_logprob": -0.005115876905620098,
+     "identique": true
+    },
+    {
+     "i": 20,
+     "nous": "w",
+     "nous_logprob": -0.00076,
+     "ref": "w",
+     "ref_logprob": -0.0007889998378232121,
+     "identique": true
+    },
+    {
+     "i": 21,
+     "nous": "\\s",
+     "nous_logprob": -0.67092,
+     "ref": "\\s",
+     "ref_logprob": -0.6666043400764465,
+     "identique": true
+    },
+    {
+     "i": 22,
+     "nous": "]',",
+     "nous_logprob": -0.29935,
+     "ref": "]',",
+     "ref_logprob": -0.30775704979896545,
+     "identique": true
+    },
+    {
+     "i": 23,
+     "nous": " '',",
+     "nous_logprob": -0.00112,
+     "ref": " '',",
+     "ref_logprob": -0.0010966112604364753,
+     "identique": true
+    },
+    {
+     "i": 24,
+     "nous": " s",
+     "nous_logprob": -0.00058,
+     "ref": " s",
+     "ref_logprob": -0.000629563583061099,
+     "identique": true
+    },
+    {
+     "i": 25,
+     "nous": ").",
+     "nous_logprob": -0.9459,
+     "ref": ").",
+     "ref_logprob": -0.8613215684890747,
+     "identique": true
+    },
+    {
+     "i": 26,
+     "nous": "replace",
+     "nous_logprob": -0.50613,
+     "ref": "replace",
+     "ref_logprob": -0.40359750390052795,
+     "identique": true
+    },
+    {
+     "i": 27,
+     "nous": "('",
+     "nous_logprob": -0.29874,
+     "ref": "('",
+     "ref_logprob": -0.34480246901512146,
+     "identique": true
+    },
+    {
+     "i": 28,
+     "nous": " ',",
+     "nous_logprob": -0.02449,
+     "ref": " ',",
+     "ref_logprob": -0.02584764175117016,
+     "identique": true
+    },
+    {
+     "i": 29,
+     "nous": " '').",
+     "nous_logprob": -0.01843,
+     "ref": " '').",
+     "ref_logprob": -0.019397679716348648,
+     "identique": true
+    },
+    {
+     "i": 30,
+     "nous": "lower",
+     "nous_logprob": -0.03697,
+     "ref": "lower",
+     "ref_logprob": -0.03740302100777626,
+     "identique": true
+    },
+    {
+     "i": 31,
+     "nous": "()\n",
+     "nous_logprob": -0.02585,
+     "ref": "()\n",
+     "ref_logprob": -0.02991563268005848,
+     "identique": true
+    }
+   ],
+   "id": "code",
+   "note": ""
+  }
+ ],
+ "bruts": [],
+ "vitesse": {
+  "config": "cpu",
+  "lecture_jetons": 2297,
+  "lecture_par_s": 22.44,
+  "generation_jetons": 64,
+  "generation_par_s": 11.96
+ }
+}

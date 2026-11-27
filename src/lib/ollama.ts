@@ -1,6 +1,10 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
-// Client minimal pour l'API REST d'Ollama (https://github.com/ollama/ollama/blob/main/docs/api.md)
-import { agentInfo } from './agent'
+/**
+ * Client de l'API des modèles, servie par Lumen lui-même sous /lumen (agent/strata.ts) : tout passe par le moteur de
+ * Lumen. Cette API garde la forme de l'API REST d'Ollama comme contrat interne (moteur/docs/multiplateforme.md, § 6,
+ * « couche de compatibilité ») : l'interface a ainsi très peu changé quand Lumen s'est passé d'Ollama. Le module garde
+ * son nom pour l'instant ; il sera renommé plus tard.
+ */
 
 export type ModelDetails = {
   family?: string
@@ -21,6 +25,16 @@ export type ModelInfo = {
   capabilities?: string[]
   /** Modèles du moteur de Lumen : son réglage de mémoire (agent/moteurs.ts), d'où la mémoire qu'ils occuperont. */
   memoire?: 'rapide' | 'econome'
+  /**
+   * Nom d'origine du modèle (fiche lumen.json) : son nom dans Ollama pour un modèle repris, ou la source téléchargée.
+   * Une ancienne conversation qui porte ce nom retrouve ainsi son modèle (resolveModel de src/lib/models.ts).
+   */
+  identifiant?: string
+  /** Réglages par défaut de sa fiche (temperature, top_p, num_ctx…) et sa consigne système. */
+  params?: Record<string, unknown>
+  system?: string
+  /** Autre nom du même fichier (« mon-ia » sur celui de WhiteRabbitNeo) : le modèle qu'il double. */
+  alias_de?: string
 }
 
 export type RunningModel = {
@@ -38,7 +52,7 @@ export type ApiToolCall = {
   function: { index?: number; name: string; arguments: Record<string, unknown> }
 }
 
-export type OllamaTool = {
+export type OutilApi = {
   type: 'function'
   function: {
     name: string
@@ -62,10 +76,8 @@ export type ChatOptions = {
   top_p?: number
   repeat_penalty?: number
   num_ctx?: number
-  /** Décodage spéculatif MTP d'Ollama : tokens proposés par la tête intégrée au modèle, puis vérifiés par lui. */
+  /** Décodage spéculatif MTP : tokens proposés par la tête intégrée au modèle, puis vérifiés par lui. */
   draft_num_predict?: number
-  /** Taille des lots de lecture du prompt (llama.cpp -b / -ub). */
-  num_batch?: number
   /** Nombre maximal de tokens générés. */
   num_predict?: number
 }
@@ -77,7 +89,7 @@ export type ChatRequest = {
   /** true / false, ou un niveau pour les modèles qui en ont (Qwen3.8 : low, medium, true = xhigh). */
   think?: boolean | 'low' | 'medium' | 'high'
   keep_alive?: string | number
-  tools?: OllamaTool[]
+  tools?: OutilApi[]
 }
 
 export type ChatChunk = {
@@ -98,45 +110,53 @@ export type PullProgress = {
   total?: number
   completed?: number
   error?: string
+  /** agent/telechargement.ts : type d'événement, débit en octets/s, secondes restantes estimées. */
+  evenement?: string
+  vitesse?: number | null
+  restant_s?: number | null
 }
-
-let baseUrl = '/ollama'
-export const setBaseUrl = (url: string) => {
-  baseUrl = url.replace(/\/+$/, '') || '/ollama'
-  appleSilicon = null // autre serveur : autre machine peut-être
-}
-export const getBaseUrl = () => baseUrl
 
 /**
- * Moteurs locaux compatibles OpenAI (MoE géants lus en partie sur le SSD, agent/strata.ts et agent/moteurs.ts) :
- * le nom de leurs modèles commence par leur préfixe, et leurs requêtes vont vers leur chemin, qui les traduit pour leur
- * API ; tout le reste va à Ollama. Lumen les démarre au premier message et les arrête après inactivité.
+ * Moteurs servis par Lumen (agent/strata.ts et agent/moteurs.ts), chacun sous son chemin ; le nom de leurs modèles
+ * commence par leur préfixe :
+ *  - le moteur de Lumen, « lumen/… » sous /lumen : TOUS les modèles (téléchargés depuis Hugging Face, repris d'une
+ *    ancienne installation, rangés à la main) ;
+ *  - Strata, « strata/… » sous /strata, seulement s'il est installé à part (modèles géants) ; sa liste peut manquer.
+ * Lumen démarre leurs processus au premier message et les arrête après inactivité.
  */
 export const STRATA_PREFIX = 'strata/'
 export const LUMEN_ENGINE_PREFIX = 'lumen/'
+const LUMEN_BASE = '/lumen'
 export const LOCAL_ENGINES = [
+  { prefix: LUMEN_ENGINE_PREFIX, base: LUMEN_BASE, name: 'le moteur de Lumen' },
   { prefix: STRATA_PREFIX, base: '/strata', name: 'Strata' },
-  { prefix: LUMEN_ENGINE_PREFIX, base: '/lumen', name: 'le moteur de Lumen' },
 ] as const
 const engineOf = (model?: string) => LOCAL_ENGINES.find((e) => model?.startsWith(e.prefix))
 export const isStrataModel = (model?: string) => !!model?.startsWith(STRATA_PREFIX)
 export const isLumenEngineModel = (model?: string) => !!model?.startsWith(LUMEN_ENGINE_PREFIX)
-/** Vrai pour un modèle servi par un moteur local (Strata, moteur de Lumen) plutôt que par Ollama. */
-export const isLocalEngineModel = (model?: string) => !!engineOf(model)
-const baseFor = (model?: string) => engineOf(model)?.base ?? baseUrl
+/** Chemin du moteur qui sert `model` : le sien d'après son préfixe, sinon celui du moteur de Lumen. */
+const baseFor = (model?: string) => engineOf(model)?.base ?? LUMEN_BASE
 
-/** Modèles des moteurs locaux (liste vide si Lumen ne peut pas les lire : il marche très bien sans). */
+/**
+ * Liste `path` de chaque moteur : celle du moteur de Lumen est obligatoire (s'il ne répond pas, l'erreur remonte et
+ * l'interface l'affiche) ; celle de Strata, facultative, est vide s'il n'est pas là.
+ */
 const enginesList = <T>(path: string): Promise<T[]> =>
   Promise.all(
     LOCAL_ENGINES.map((e) =>
-      fetch(e.base + path, { signal: AbortSignal.timeout(5000) })
-        .then((r) => (r.ok ? (r.json() as Promise<{ models?: T[] }>) : { models: [] }))
-        .then((r) => r.models ?? [])
-        .catch((): T[] => []),
+      e.base === LUMEN_BASE
+        ? json<{ models?: T[] }>(path).then((r) => r.models ?? [])
+        : fetch(e.base + path, { signal: AbortSignal.timeout(5000) })
+            .then((r) => (r.ok ? (r.json() as Promise<{ models?: T[] }>) : { models: [] }))
+            .then((r) => r.models ?? [])
+            .catch((): T[] => []),
     ),
   ).then((lists) => lists.flat())
 
-export class OllamaError extends Error {
+/** Versions de Lumen et de son moteur (GET /lumen/api/version). */
+export type Versions = { version: string; lumen?: string; moteur?: { version: string; calcul: string | null; python: string | null; installe: boolean } }
+
+export class ErreurApi extends Error {
   status?: number
   constructor(message: string, status?: number) {
     super(message)
@@ -144,10 +164,10 @@ export class OllamaError extends Error {
   }
 }
 
-/** `model` : le modèle visé, pour envoyer ceux des moteurs locaux (Strata, moteur de Lumen) vers leur chemin au lieu d'Ollama. */
+/** `model` : le modèle visé, pour envoyer sa requête au moteur qui le sert (d'après son préfixe). */
 async function request(path: string, init?: RequestInit, model?: string): Promise<Response> {
   const base = baseFor(model)
-  const engine = engineOf(model)
+  const engine = engineOf(model) ?? LOCAL_ENGINES[0]
   let res: Response
   try {
     res = await fetch(base + path, {
@@ -156,11 +176,7 @@ async function request(path: string, init?: RequestInit, model?: string): Promis
     })
   } catch (e) {
     if ((e as Error).name === 'AbortError') throw e
-    throw new OllamaError(
-      engine
-        ? `Impossible de joindre ${engine.name} par Lumen. Vérifiez que Lumen tourne (npm run dev).`
-        : `Impossible de joindre Ollama (${base}). Vérifiez qu'il tourne : « ollama serve ».`,
-    )
+    throw new ErreurApi(`Impossible de joindre ${engine.name} (${base}). Vérifiez que Lumen tourne : « lumen » ou « npm run dev ».`)
   }
   if (!res.ok) {
     let msg = `${res.status} ${res.statusText}`
@@ -170,7 +186,7 @@ async function request(path: string, init?: RequestInit, model?: string): Promis
     } catch {
       /* corps non JSON */
     }
-    throw new OllamaError(msg, res.status)
+    throw new ErreurApi(msg, res.status)
   }
   return res
 }
@@ -202,53 +218,40 @@ async function* ndjson<T>(res: Response): AsyncGenerator<T> {
 }
 
 export const ollama = {
-  version: () => json<{ version: string }>('/api/version'),
-  /** Modèles d'Ollama, puis ceux des moteurs locaux, même arrêtés (Lumen les démarre au premier message). */
-  tags: async () => {
-    const [own, engines] = await Promise.all([
-      json<{ models: ModelInfo[] }>('/api/tags').then((r) => r.models ?? []),
-      enginesList<ModelInfo>('/api/tags'),
-    ])
-    return [...own, ...engines]
-  },
-  /** Modèles chargés : ceux d'Ollama, puis ceux des moteurs locaux qui tournent. */
-  ps: async () => {
-    const [own, engines] = await Promise.all([
-      json<{ models: RunningModel[] }>('/api/ps').then((r) => r.models ?? []),
-      enginesList<RunningModel>('/api/ps'),
-    ])
-    return [...own, ...engines]
-  },
+  /** Versions de Lumen et de son moteur. */
+  version: () => json<Versions>('/api/version'),
+  /** Tous les modèles, même moteur arrêté (Lumen le démarre au premier message) : ceux du moteur de Lumen, puis Strata. */
+  tags: () => enginesList<ModelInfo>('/api/tags'),
+  /** Modèles chargés, ceux du moteur de Lumen puis ceux de Strata. */
+  ps: () => enginesList<RunningModel>('/api/ps'),
 
-  /**
-   * Charge le modèle en mémoire sans rien générer, avec les réglages qu'utiliseront les réponses :
-   * sinon Ollama le chargerait une première fois ici (contexte par défaut, sans MTP), puis de nouveau au premier message.
-   */
+  /** Charge le modèle en mémoire (son processus démarre) sans rien générer, avec le contexte qu'utiliseront les réponses. */
   load: async (model: string, keep_alive: string | number = KEEP_ALIVE) => {
     const t = await traitsOf(model)
-    const options = { ...(await loadOptionsOf(t)), num_ctx: await stableCtx(model, STABLE_CTX, t) }
+    const options = { ...loadOptionsOf(t), num_ctx: await stableCtx(model, STABLE_CTX, t) }
     return json('/api/generate', { method: 'POST', body: JSON.stringify({ model, keep_alive, options }) }, model)
   },
 
-  /** Décharge immédiatement le modèle de la VRAM. */
+  /** Décharge immédiatement le modèle : son processus s'arrête et rend sa mémoire. */
   unload: (model: string) =>
     json('/api/generate', { method: 'POST', body: JSON.stringify({ model, keep_alive: 0 }) }, model),
 
   remove: (model: string) =>
     request('/api/delete', { method: 'DELETE', body: JSON.stringify({ model }) }, model).then(() => undefined),
 
-  async pull(model: string, onProgress: (p: PullProgress) => void, signal?: AbortSignal) {
+  /** `extra` : champs en plus pour le moteur de Lumen (source Hugging Face, empreintes : demandeMoteur de src/lib/hardware.ts). */
+  async pull(model: string, onProgress: (p: PullProgress) => void, signal?: AbortSignal, extra?: Record<string, unknown>) {
     const res = await request(
       '/api/pull',
       {
         method: 'POST',
-        body: JSON.stringify({ model, stream: true }),
+        body: JSON.stringify({ model, stream: true, ...extra }),
         signal,
       },
       model,
     )
     for await (const p of ndjson<PullProgress>(res)) {
-      if (p.error) throw new OllamaError(p.error)
+      if (p.error) throw new ErreurApi(p.error)
       onProgress(p)
     }
   },
@@ -266,13 +269,13 @@ export const ollama = {
       req.model,
     )
     for await (const c of ndjson<ChatChunk>(res)) {
-      if (c.error) throw new OllamaError(c.error)
+      if (c.error) throw new ErreurApi(c.error)
       onChunk(c)
     }
   },
 
   /**
-   * Fait lire à Ollama le début d'une requête (consignes, outils, historique) en ne générant qu'un token :
+   * Fait lire au moteur le début d'une requête (consignes, outils, historique) en ne générant qu'un token :
    * la vraie requête, si elle commence pareil, reprend là où la lecture s'est arrêtée. Un seul à la fois ;
    * `chat` l'interrompt. Renvoie false s'il a été interrompu ou a échoué.
    */
@@ -297,19 +300,10 @@ export const ollama = {
 let warming: AbortController | null = null
 
 /**
- * Tokens proposés à chaque pas par la tête MTP (« multi-token prediction ») d'un modèle qui en a une.
- * Mesuré sur Qwen3.8 27B (Mac M5, 32 Go) : génération ×1,8 à ×2 sur du texte, ×3 sur du code.
- * 4 est le meilleur réglage mesuré (de 2 à 6 essayés).
+ * Tokens proposés à chaque pas par la tête MTP (« multi-token prediction ») d'un modèle qui en a une (clé GGUF
+ * `<architecture>.nextn_predict_layers`, lue dans /api/show). 4 était le meilleur réglage mesuré sur Qwen3.8 27B.
  */
 export const MTP_DRAFT_TOKENS = 4
-
-/**
- * Taille des lots de lecture du prompt sur Mac Apple Silicon (Ollama local), mesurée sur un M5 (32 Go, prompt de 5 600 tokens) :
- *  - modèles denses ou hybrides : 256. Qwen3.8 27B (hybride) 151 → 161 t/s, Qwen2.5 7B 543 → 592 ; 1024 et 2048 sont plus lents ;
- *  - modèles MoE (« experts ») : 1024. Gemma4 26B-A4B 748 → 806 t/s ; 256 est plus lent (668), 2048 n'apporte rien de plus.
- * Ailleurs (PC, carte graphique), on garde la valeur d'Ollama (512).
- */
-const APPLE_BATCH = { dense: 256, moe: 1024 } as const
 
 /** Contexte des modes Agent, Web et Labo (TOOLS_MIN_CTX de chat.ts) : Lumen le demande à tous les modèles. */
 export const STABLE_CTX = 16384
@@ -317,18 +311,16 @@ export const STABLE_CTX = 16384
 const SMALL_CTX = 8192
 
 /**
- * Durée pendant laquelle Ollama garde le modèle chargé après une réponse (5 min par défaut chez Ollama).
- * Le déchargement fait perdre aussi le prompt déjà lu : au retour d'une pause, il fallait recharger (≈ 5 s)
- * puis relire consignes et outils (jusqu'à 35 s sur Qwen3.8 27B) avant le premier mot.
+ * Durée pendant laquelle le moteur garde le modèle chargé après une réponse (keep_alive de la requête ; agent/moteurs.ts
+ * arrête son processus ensuite). Le décharger fait perdre aussi le prompt déjà lu : au retour d'une pause, il fallait
+ * recharger puis relire consignes et outils avant le premier mot.
  */
 export const KEEP_ALIVE = '30m'
 
-/** Ce que Lumen lit une fois par modèle dans /api/show pour choisir ses réglages de vitesse. */
+/** Ce que Lumen lit une fois par modèle dans /api/show pour choisir ses réglages. */
 type Traits = {
   /** Tête MTP intégrée (clé GGUF `<architecture>.nextn_predict_layers` > 0). */
   mtp: boolean
-  /** Mélange d'experts (clé GGUF `<architecture>.expert_count` > 0). */
-  moe: boolean
   /** Contexte d'entraînement : on ne demande pas plus pour rien. */
   ctxTrain: number
   /**
@@ -338,12 +330,11 @@ type Traits = {
   effortLevels: boolean
 }
 
-const NO_TRAITS: Traits = { mtp: false, moe: false, ctxTrain: 0, effortLevels: false }
+const NO_TRAITS: Traits = { mtp: false, ctxTrain: 0, effortLevels: false }
 const traits = new Map<string, Promise<Traits>>()
 
 function traitsOf(model: string): Promise<Traits> {
-  const key = `${baseUrl}|${model}`
-  let found = traits.get(key)
+  let found = traits.get(model)
   if (!found) {
     found = json<{ model_info?: Record<string, unknown>; template?: string }>('/api/show', { method: 'POST', body: JSON.stringify({ model }) }, model)
       .then((r) => {
@@ -353,16 +344,15 @@ function traitsOf(model: string): Promise<Traits> {
         const positive = (suffix: string) => Object.entries(info).some(([k, v]) => k.endsWith(suffix) && Number(v) > 0)
         return {
           mtp: positive('.nextn_predict_layers'),
-          moe: positive('.expert_count'),
           ctxTrain: Number(info[`${arch}.context_length`]) || 0,
           effortLevels: template.includes('reasoning_effort') && template.includes('xhigh'),
         }
       })
       .catch(() => {
-        traits.delete(key) // Ollama injoignable : on réessaiera à la prochaine requête
+        traits.delete(model) // moteur arrêté ou injoignable : on réessaiera à la prochaine requête
         return NO_TRAITS
       })
-    traits.set(key, found)
+    traits.set(model, found)
   }
   return found
 }
@@ -370,57 +360,32 @@ function traitsOf(model: string): Promise<Traits> {
 /** Vrai si le modèle contient une tête MTP. Lu une fois par modèle. */
 export const hasMtpHead = (model: string): Promise<boolean> => traitsOf(model).then((t) => t.mtp)
 
-/** Options qui décident de la façon dont Ollama charge le modèle : changer l'une d'elles le recharge. */
-type LoadOptions = Pick<ChatOptions, 'draft_num_predict' | 'num_batch'>
+/** Options qui décident de la façon dont le moteur charge le modèle : les mêmes pour toutes ses requêtes. */
+type LoadOptions = Pick<ChatOptions, 'draft_num_predict'>
 
-let appleSilicon: Promise<boolean> | null = null
+const loadOptionsOf = (t: Traits): LoadOptions => (t.mtp ? { draft_num_predict: MTP_DRAFT_TOKENS } : {})
 
-/**
- * Vrai si Ollama tourne sur ce Mac et que c'est un Apple Silicon (pont Lumen : darwin / arm64).
- * La première réponse est gardée : si elle variait d'une requête à l'autre, num_batch aussi, et Ollama rechargerait.
- */
-function onAppleSilicon(): Promise<boolean> {
-  const local = /^\/|^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/.test(baseUrl)
-  if (!local) return Promise.resolve(false)
-  appleSilicon ??= agentInfo().then(
-    (i) => i.platform === 'darwin' && (i.arch ?? 'arm64') === 'arm64',
-    () => false,
-  )
-  return appleSilicon
-}
-
-async function loadOptionsOf(t: Traits): Promise<LoadOptions> {
-  return {
-    ...(t.mtp ? { draft_num_predict: MTP_DRAFT_TOKENS } : {}),
-    ...((await onAppleSilicon()) ? { num_batch: t.moe ? APPLE_BATCH.moe : APPLE_BATCH.dense } : {}),
-  }
-}
-
-/**
- * Options de chargement à ajouter à **toutes** les requêtes vers ce modèle (réponse et résumé) :
- * si deux requêtes n'ont pas les mêmes, Ollama recharge le modèle entre les deux. `ollama.chat` les ajoute déjà.
- */
+/** Options de chargement à ajouter à **toutes** les requêtes vers ce modèle (réponse et résumé) ; `ollama.chat` les ajoute déjà. */
 export async function draftOptions(model: string): Promise<LoadOptions> {
   return loadOptionsOf(await traitsOf(model))
 }
 
 /**
- * Contexte réellement demandé à Ollama. Changer num_ctx recharge le modèle (≈ 5 s) et fait perdre le prompt déjà lu :
- * avant, « ça va ? » (8 192) puis « crée un fichier » (mode Agent, 16 384) rechargeaient le modèle à chaque bascule,
- * et la réponse Agent attendait 42 s au lieu de 0,3 s. On garde donc un seul contexte : jamais plus petit que celui
- * du modèle déjà chargé, et au moins celui des modes avec outils.
+ * Contexte demandé au moteur. On garde un seul contexte d'une requête à l'autre : jamais plus petit que celui du modèle
+ * déjà chargé, et au moins celui des modes avec outils ; sinon une bascule « ça va ? » (8 192) puis « crée un fichier »
+ * (mode Agent, 16 384) pouvait faire relire tout le prompt.
  */
 async function stableCtx(model: string, wanted: number, t: Traits): Promise<number> {
   // Plancher : le contexte des modes avec outils, sauf si l'utilisateur a choisi un petit contexte
   const floor = wanted < SMALL_CTX ? wanted : Math.max(wanted, t.ctxTrain ? Math.min(STABLE_CTX, t.ctxTrain) : STABLE_CTX)
   const loaded = (await ollama.ps().catch((): RunningModel[] => [])).find((r) => r.name === model || r.model === model)
-  // Déjà chargé avec au moins autant (par Lumen ou un autre outil) : on le garde tel quel, sans rechargement
+  // Déjà chargé avec au moins autant : on le garde tel quel
   return loaded?.context_length && loaded.context_length >= floor ? loaded.context_length : floor
 }
 
 /**
  * Requête réglée pour la vitesse, sans changer ce que voit le modèle :
- *  - mêmes options de chargement et même contexte pour toutes les requêtes (pas de rechargement entre deux modes) ;
+ *  - mêmes options de chargement et même contexte pour toutes les requêtes ;
  *  - modèle gardé chargé {@link KEEP_ALIVE} ;
  *  - Qwen3.8 : réflexion « medium » au lieu de « xhigh ». La consigne xhigh, placée en tête du prompt, le rendait
  *    différent selon que la réponse réfléchit ou non : le passage de l'un à l'autre faisait relire consignes et outils
@@ -428,7 +393,7 @@ async function stableCtx(model: string, wanted: number, t: Traits): Promise<numb
  */
 async function tuned(req: ChatRequest): Promise<ChatRequest> {
   const t = await traitsOf(req.model)
-  const options: ChatOptions = { ...req.options, ...(await loadOptionsOf(t)) }
+  const options: ChatOptions = { ...req.options, ...loadOptionsOf(t) }
   options.num_ctx = await stableCtx(req.model, options.num_ctx ?? STABLE_CTX, t)
   return {
     ...req,

@@ -4,20 +4,23 @@ Faux moteur pour tester Lumen sans modèle réel ni puce graphique : le vrai ser
 avec un générateur qui récite une phrase. Il ne lit que l'en-tête du GGUF (jetons et gabarit), jamais les poids.
 
   .venv/bin/python tests/faux_moteur.py --port 18081 --nom lumen-… [--delai 3] [--pause 0.02] [--detache] [--fichier-pid F]
-                                        [--memoire rapide|econome]
+                                        [--memoire rapide|econome] [--plan PLAN.json]
 
   --delai       attente avant d'écouter, comme le chargement du vrai modèle ;
   --pause       attente entre deux jetons (génération lente) ;
   --detache     lance le serveur en arrière-plan, attend qu'il réponde puis rend la main (comme « strata launch --no-tui ») ;
   --fichier-pid y écrit le numéro du processus serveur (pour une commande d'arrêt « kill $(cat F) ») ;
   --memoire     réglage de mémoire annoncé dans /props (« lumen_memoire »), comme le vrai moteur ; à défaut, la variable
-                d'environnement LUMEN_MEMOIRE (rien n'est annoncé sans l'une ni l'autre).
+                d'environnement LUMEN_MEMOIRE (rien n'est annoncé sans l'une ni l'autre) ;
+  --plan        fichier JSON du plan de placement que /props annonce (« lumen_plan »), comme le fera le vrai moteur sur
+                PC (lot C3) ; absent ou introuvable : aucun plan.
 
 Utilisé par scripts/test-moteurs.mjs (démarrage et arrêt automatiques des moteurs par Lumen).
 """
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import signal
 import subprocess
@@ -45,6 +48,18 @@ class FauxGenerateur:
     def __init__(self, tok: Tokeniseur, nom: str, contexte: int, chemin: str, pause: float, memoire: str | None = None):
         self.tok, self.nom, self.contexte, self.chemin_modele, self.pause = tok, nom, contexte, chemin, pause
         self.memoire = memoire                           # lu par Serveur.props() (« lumen_memoire »)
+        self.changements = 0                             # réglages de mémoire appliqués à chaud (POST /lumen/memoire)
+
+    def changer_memoire(self, memoire: str) -> dict:
+        """Comme le vrai moteur (POST /lumen/memoire) : réglage changé à chaud, sans redémarrer. La route échoue si
+        la variable LUMEN_FAUX_MEMOIRE_ECHEC vaut 1, ou nomme un fichier qui existe (Lumen doit alors redémarrer le
+        moteur, en secours)."""
+        panne = os.environ.get("LUMEN_FAUX_MEMOIRE_ECHEC", "")
+        if panne == "1" or (panne and os.path.exists(panne)):
+            raise NotImplementedError("réglage à chaud désactivé (LUMEN_FAUX_MEMOIRE_ECHEC)")
+        self.memoire = memoire
+        self.changements += 1
+        return {"changements": self.changements}
 
     def generer(self, ids, max_jetons, ech, arret):
         # Réflexion ouverte par le gabarit (« <think> » en fin de prompt) : une courte réflexion, puis la réponse
@@ -56,6 +71,20 @@ class FauxGenerateur:
             if self.pause:
                 time.sleep(self.pause)
             yield i
+
+
+class FauxServeur(Serveur):
+    """Le vrai serveur ; /props annonce en plus le plan de placement de --plan (« lumen_plan »), s'il y en a un."""
+
+    def __init__(self, *args, plan: dict | None = None, **kw):
+        super().__init__(*args, **kw)
+        self.plan = plan
+
+    def props(self) -> dict:
+        d = super().props()
+        if self.plan is not None:
+            d["lumen_plan"] = self.plan
+        return d
 
 
 def _detacher(a: argparse.Namespace) -> None:
@@ -88,6 +117,7 @@ def main() -> None:
     p.add_argument("--detache", action="store_true")
     p.add_argument("--fichier-pid")
     p.add_argument("--memoire", choices=["rapide", "econome"], default=os.environ.get("LUMEN_MEMOIRE") or None)
+    p.add_argument("--plan", help="plan de placement annoncé dans /props (JSON)")
     a = p.parse_args()
     if a.detache:
         return _detacher(a)
@@ -103,7 +133,8 @@ def main() -> None:
     # Comme le vrai moteur : Ctrl-C et arrêt bloqués avant de lancer les fils du serveur, puis attendus ici
     signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
     gen = FauxGenerateur(tok, a.nom, a.contexte, str(chemin), a.pause, a.memoire)
-    http = servir(Serveur(gen, tok, gabarit, m.meta), "127.0.0.1", a.port)
+    plan = json.loads(Path(a.plan).read_text()) if a.plan and Path(a.plan).is_file() else None
+    http = servir(FauxServeur(gen, tok, gabarit, m.meta, plan=plan), "127.0.0.1", a.port)
     print(f"Prêt en {time.perf_counter() - t0:.0f} s : http://127.0.0.1:{a.port}/v1 (modèle « {a.nom} », faux moteur)", flush=True)
     signal.sigwait({signal.SIGINT, signal.SIGTERM})
     http.shutdown()

@@ -174,14 +174,13 @@ def _routes_numpy(x, experts, places: np.ndarray, w: np.ndarray, disp) -> mx.arr
     par_nom = {v[0]: (v[1], v[2]) for v in TYPES.values()}
     T, k = places.shape
     D, F = disp.D, disp.F
-    vue = experts._vue
     matrices = {}
     for p_ in np.unique(places):
         mats = []
         for j, (lignes, colonnes) in enumerate(((F, D), (F, D), (D, F))):
             poids_bloc, octets_bloc = par_nom[disp.formats[j]]
-            a = disp.debuts[j]
-            brut = vue[int(p_), a : a + lignes * colonnes // poids_bloc * octets_bloc]
+            # octets de la matrice j de l'expert rangé à la place p_ (places de taille variable : cache_experts.py)
+            brut = experts.tranche(int(p_), disp.debuts[j], lignes * colonnes // poids_bloc * octets_bloc)
             mats.append(mx.array(decoder(disp.formats[j], brut).reshape(lignes, colonnes)))
         matrices[int(p_)] = mats
     sorties = []

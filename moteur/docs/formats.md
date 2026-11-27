@@ -623,13 +623,12 @@ aléatoires de chaque format).
 Un **chargeur** par format (`_CHARGES_SRC`) : 16 poids consécutifs d'une ligne → 16 codes et `(a, b)` tels que
 `poids = a·code + b`. Le même chargeur sert au GEMV des projections denses, à la déquantification (lecture du prompt) et
 au noyau MoE ; un noyau MoE est compilé par trio de formats (gate, up, down) rencontré. 16 formats : Q2_0, Q2_K, Q3_K,
-Q4_0, Q4_1, Q4_K, Q5_0, Q5_1, Q5_K, Q6_K, Q8_0, IQ4_NL, IQ4_XS, BF16, F16, F32. Les IQ1/IQ2/IQ3 (grilles) n'ont pas
-encore de chargeur : les experts dans ces formats passeraient par le repli NumPy (`moe._routes_numpy`), lent mais juste,
-et le catalogue refuse tout format que `quants.py` ne sait pas décoder.
+Q4_0, Q4_1, Q4_K, Q5_0, Q5_1, Q5_K, Q6_K, Q8_0, IQ4_NL, IQ4_XS, BF16, F16, F32, plus les 7 i-quants de l'annexe C
+(23 en tout). Le catalogue refuse tout format que `quants.py` ne sait pas décoder (TQ1_0, TQ2_0, MXFP4…).
 
 Choix par format pour une matrice dense (`poids.Lineaire.depuis`) : Q2_0 et les formats à équivalent affine exact
-(Q8_0, Q4_K, Q4_0, Q4_1, Q5_0, Q5_1) → `mx.quantized_matmul` ; IQ4_XS, Q3_K, Q5_K, Q2_K, IQ4_NL → nos GEMV sur les
-blocs GGUF ; le reste → float16. Les hyper-connexions en affine (CYBER-FROST) passent par un graphe compilé
+(Q8_0, Q4_K, Q4_0, Q4_1, Q5_0, Q5_1) → `mx.quantized_matmul` ; IQ4_XS, Q3_K, Q5_K, Q2_K, IQ4_NL et les i-quants
+→ nos GEMV sur les blocs GGUF ; le reste → float16. Les hyper-connexions en affine (CYBER-FROST) passent par un graphe compilé
 (`hyper._compile`), comme les matrices float16 de Flash-Next.
 
 ### B.4 Experts de taille variable et lecture du prompt
@@ -648,3 +647,174 @@ blocs GGUF ; le reste → float16. Les hyper-connexions en affine (CYBER-FROST) 
 - Diagnostic `LUMEN_EMULER_LLAMA=1` : arrondit les activations des experts comme llama.cpp sur le CPU (Q8_K par 256
   pour les K-quants, Q8_0 par 32 pour Q4_0). Il ne rapproche pas nos mots de ceux de llama.cpp (94/96 avec ou sans) :
   les deux quasi-égalités restantes relèvent du bruit de calcul.
+
+## Annexe C. i-quants : IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S (ajout du 26/11/2026)
+
+Pour **Qwen3.8-Flash-Next IQ3_XXS** (SC117, abliterated ; téléchargé et vérifié le 26/11/2026 : 47 342 144 896 o,
+SHA-256 de la source). Experts gate/up (même type dans une couche) = 9 couches IQ2_XXS, 10 IQ2_XS, 10 IQ2_S, 6 IQ3_XXS,
+13 IQ3_S ; experts down = 30 couches Q2_0 et 18 IQ4_NL (lignes de 640 : pas de bloc de 256 possible) ; parties denses
+de IQ3_S à Q6_K (surtout Q6_K, IQ4_XS, Q4_K), `token_embd` en IQ3_S, `output` en Q5_K, 96 petits tenseurs en Q8_0.
+IQ1_S et IQ1_M sont lus aussi (facultatifs). C.1 à C.4 ont d'abord été vérifiés sur des blocs synthétiques (les i-quants
+acceptent des octets quelconques) ; C.6 donne les vérifications sur le vrai fichier.
+
+### C.1 Grilles
+
+Chaque i-quant remplace des codes par l'indice d'un point d'une **grille** : un petit vecteur de 8 valeurs (IQ1, IQ2) ou
+de 4 (IQ3). Les grilles sont des constantes du format, relevées dans `ggml/src/ggml-common.h` (llama.cpp, commit
+`09c1410642fa`, §7) et rangées sous forme compacte dans `lumen_moteur/grilles_iq.py` (indice de niveau de chaque
+coordonnée sur 2 ou 3 bits, 16 bits par point) ; le test les compare aux tables de Strata.
+
+| grille | points × valeurs | valeurs possibles | formats |
+|---|---|---|---|
+| `iq2xxs` | 256 × 8 | 8, 25, 43 | IQ2_XXS |
+| `iq2xs` | 512 × 8 | 8, 25, 43 | IQ2_XS |
+| `iq2s` | 1 024 × 8 | 8, 25, 43 | IQ2_S |
+| `iq3xxs` | 256 × 4 | 4, 12, 20, 28, 36, 44, 52, 62 | IQ3_XXS |
+| `iq3s` | 512 × 4 | 1, 3, 5, …, 15 | IQ3_S |
+| `iq1s` | 2 048 × 8 | −1, 0, +1 | IQ1_S, IQ1_M |
+
+Signes : un bit par poids, à 1 = négatif (bit `j` d'un octet → poids `8i + j`). IQ2_XXS, IQ2_XS et IQ3_XXS n'en rangent
+que 7 par groupe de 8 : le 8e complète la parité (`ksigns_iq2xs` de ggml = `i | (popcount(i) & 1) << 7`, calculé, pas
+stocké).
+
+### C.2 Blocs (256 poids chacun, little-endian)
+
+| type (n°) | octets | contenu | décodage |
+|---|---|---|---|
+| IQ2_XXS (16) | 66 | `d` fp16, puis 8 groupes de 32 poids × 8 o : 4 indices (octets) et un u32 = 4 × 7 bits de signes (bits 0–27) + échelle `s` (bits 28–31) | `w = d·(0,5 + s)·0,25 × (± iq2xxs[indice])` |
+| IQ2_XS (17) | 74 | `d`, 32 × u16 (bits 0–8 = indice, 9–15 = 7 signes), `scales[8]` | échelle par 16 poids : quartet bas puis haut de `scales[g/2]` ; même formule, grille `iq2xs` |
+| IQ2_S (22) | 82 | `d`, `qs[32]`, `signes[32]`, `qh[8]`, `scales[8]` | point `k` : indice `qs[k] | ((qh[k/4] >> 2·(k%4)) & 3) << 8` (grille `iq2s`), signes = octet `k` ; échelle par 16 |
+| IQ3_XXS (18) | 98 | `d`, 64 indices (octets), 8 × u32 (4 × 7 signes + `s`) | groupe de 32 : `w = d·(0,5 + s)·0,5 × (± iq3xxs[indice])` |
+| IQ3_S (21) | 110 | `d`, `qs[64]`, `qh[8]` (9e bit), `signes[32]`, `scales[4]` | indice `qs[k] | (bit k%8 de qh[k/8]) << 8` ; groupe de 32 `g` : `w = d·(1 + 2s) × (± iq3s[indice])`, `s` = quartet `g%2` de `scales[g/2]` |
+| IQ1_S (19) | 50 | `d`, `qs[32]`, 8 × u16 `qh` | groupe de 32 : `dl = d·(2·((qh >> 12) & 7) + 1)`, décalage `δ = ±1/8` (bit 15 à 1 : −) ; point `l` : indice `qs[4g + l] | ((qh >> 3l) & 7) << 8` ; `w = dl·(iq1s + δ)` |
+| IQ1_M (29) | 56 | `qs[32]`, `qh[16]`, 4 × u16 d'échelles | pas de champ `d` : ses 16 bits sont les quartets hauts des 4 mots (`sc0 >> 12 | (sc1 >> 8) & 0xF0 | (sc2 >> 4) & 0xF00 | sc3 & 0xF000`) ; échelle du groupe de 16 `g` : `(sc[g/4] >> 3·(g%4)) & 7`, `dl = d·(2s + 1)` ; point `k` : quartet `k` de `qh` = 3 bits hauts de l'indice + signe de `δ` |
+
+Ordre des opérations (pour le bit à bit) : ggml calcule l'échelle comme écrit, de gauche à droite (`d × (0,5 + s)`, puis
+`× 0,25`), puis `(échelle × valeur) × ±1`. Nous appliquons le signe à la valeur de la grille avant le produit : même
+float32, l'arrondi au plus proche étant symétrique. IQ1 : `grille + δ` est exact.
+
+### C.3 Vérifications (`tests/test_formats.py`)
+
+- Grilles et signes = tables de Strata (`strata_quant_tables`), entrée par entrée.
+- Décodeurs NumPy (`quants.py`) **bit à bit** identiques à `strata_quants.dequantize` pour les 7 formats, sur 2 048
+  blocs aléatoires avec des `d` ordinaires et 2 048 avec des `d` extrêmes (0, −0, sous-normaux 6·10⁻⁸ et 10⁻⁶, 6,5·10⁴,
+  −1,5·10⁴) ; 8 192 + 8 192 blocs par format lors de la mise au point. Vitesse : 250 à 800 M poids/s ; décodage par
+  paquets de ~4 M poids (les temporaires pèsent ~8 fois la sortie).
+- Noyaux Metal : déquantification bit à bit = NumPy ; GEMV (T = 1 et 4) à ~10⁻⁷ d'une référence float64 ; noyau MoE à
+  ~2·10⁻⁷ sur des arènes synthétiques (IQ3_S/IQ3_XXS/IQ4_NL, IQ2_XXS/IQ2_S/Q2_0, IQ2_XS/IQ1_M/Q2_0, IQ1_S/IQ3_S/IQ4_NL).
+- Catalogue : l'en-tête de Flash-Next Q2_0 avec les types de Flash-Next IQ3_XXS est « pris en charge » ; un TQ1_0 est
+  refusé avec son nom.
+- Non-régression : 52 tests ; `outils/verifier.py` sur Flash-Next Q2_0 : 95/96 mots, écarts de log-prob 0,0171 /
+  0,0313 / 0,0032, identiques au code d'avant (même mesure faite sur une copie de `HEAD`).
+
+### C.4 Noyaux et vitesse (M5, MLX 0.32.5)
+
+Un chargeur par format dans `noyaux._CHARGES_IQ` (16 poids : 2 points de 8 ou 4 points de 4, 16 bits de signes, une
+échelle ; lectures par `ushort`, tous les blocs ayant une taille paire). Il sert au GEMV dense, à la déquantification
+(prompt) et au noyau MoE générique, pour n'importe quel trio de formats. Les grilles sont des tableaux `constant`
+(IQ2 : `uint2` = les 8 octets du point ; IQ3 : `uint` ; IQ1 : `ushort`, 2 bits par valeur), ajoutés seulement aux noyaux
+qui en ont besoin (`_entete`).
+
+Noyau MoE, une couche, 10 experts, T = 1, experts tirés au hasard parmi 800 (lus en mémoire, pas dans le cache du
+GPU) ; « débit » = 48 couches enchaînées, « latence » = une attente par couche :
+
+| gate / up / down | Mo lus par couche | débit | Go/s | latence |
+|---|---|---|---|---|
+| Q2_0 / Q2_0 / Q2_0, noyau historique `moe_q2` | 13,8 | 124 µs | 111 | 300 µs |
+| Q2_0 × 3, noyau générique | 13,8 | 124 µs | 112 | 295 µs |
+| IQ2_XXS / IQ2_XXS / Q2_0 | 13,1 | 149 µs | 88 | 315 µs |
+| IQ2_XS / IQ2_XS / Q2_0 | 14,1 | 146 µs | 96 | 320 µs |
+| IQ2_S / IQ2_S / Q2_0 | 15,1 | 150 µs | 101 | 323 µs |
+| IQ3_XXS / IQ3_XXS / Q2_0 | 17,2 | 158 µs | 109 | 336 µs |
+| IQ3_S / IQ3_S / Q2_0 | 18,7 | 166 µs | 113 | 347 µs |
+| IQ2_XXS / IQ2_XXS / IQ4_NL | 17,7 | 191 µs | 92 | 371 µs |
+| IQ3_S / IQ3_S / IQ4_NL | 23,3 | 211 µs | 110 | 393 µs |
+| IQ1_S / IQ1_S / Q2_0 ; IQ1_M / IQ1_M / IQ4_NL | 11,0 ; 16,4 | 151 ; 199 µs | 73 ; 82 | 329 ; 374 µs |
+
+Les IQ3 vont aussi vite que Q2_0 par octet (limite : la mémoire) ; les IQ2 et IQ1, plus compacts, sont limités par le
+calcul : gate + up (32,8 M poids pour 10 experts) prennent ~100 µs quel que soit le format, soit ~330 G poids/s. Pour
+le mélange de Flash-Next IQ3_XXS,
+estimation : ~8,2 ms d'experts par jeton (cache chaud) contre 6,0 ms pour Flash-Next Q2_0 ; 838 Mo d'experts lus par jeton
+contre 664.
+
+Essais écartés (mesurés) : grilles copiées en mémoire threadgroup comme llama.cpp (pas de gain, ±3 %) ; conversion
+vectorisée `uchar4 → float4` et signes par OU exclusif (17 % plus lent). GEMV dense 6144 × 2560 : 66 à 112 µs selon le
+format (2 lignes par groupe SIMD, comme les autres formats).
+
+### C.5 Limites
+
+- Lecture d'un long prompt : les matrices denses en i-quant sont déquantifiées en float32 (comme Q3_K, Q5_K…), les
+  experts en float16 par lots de 64.
+- La place unique du cache d'experts (plus gros expert de toutes les couches : 2 329 600 o, contre 1 746 133 o en
+  moyenne, soit 25 % de la mémoire du cache perdue) est remplacée par des places de taille variable (C.7).
+
+### C.6 Sur le vrai fichier (26/11/2026)
+
+- **Poids décodés** : 3 tenseurs de chaque format (experts : n° 0, 257 et 511 de 3 couches) décodés par `quants.py`
+  et par `strata_quants.dequantize` : **identiques au bit près** pour les 15 formats du fichier. Moyennes ≈ 0
+  (|moyenne| < 10⁻⁴ hors normes), écarts-types des experts 1,2 à 1,6·10⁻² comme ceux du fichier Q2_0 (1,1 à 1,5·10⁻²),
+  corrélation avec les mêmes tenseurs du Q2_0 : 0,79 à 0,90 pour les experts IQ2/IQ3, 0,92 à 0,94 pour IQ4_NL, 0,95 à
+  0,98 pour les down Q2_0 (quantifiés autrement), 0,97 à 1,000 pour les denses.
+- **Mêmes mots que Strata** (`outils/verifier.py`, référence `mesures/strata-iq3xxs-20261126-185737.json`, Strata 0.2.22,
+  moteur Metal 0.1.69) : **95/96** (31, 32, 32), écart moyen de log-prob 0,0109 / 0,0262 / 0,0018. Le seul écart est une
+  quasi-égalité : mot 6 « brû » (−0,982) / « aspir » (−1,154) chez nous, « aspir » (−1,035) / « brû » (−1,088) chez
+  Strata. Avant le passage des matrices Q6_K en natif (ci-dessous), le mot 0 différait aussi (94/96) : « Un » (−0,762)
+  / « Le » (−0,776) chez nous, « Le » / « Un » chez Strata ; lu jeton par jeton, notre moteur choisissait déjà « Le ».
+  Nos deux façons de lire un prompt diffèrent de 0,17 à 0,51 au plus sur les 50 premiers candidats, autant que pour Q2_0
+  (0,17 à 0,30) : bruit de calcul. Strata lit d'ailleurs ses prompts avec une part des experts sur le processeur
+  (« CPU share », écarts annoncés KL ≈ 0,004).
+- **Q6_K en natif** (`noyaux.TYPES_NATIFS`) : les 42 matrices denses Q6_K de ce fichier (0,46 Gio, surtout `attn_qkv`,
+  `attn_v`, `attn_k`) étaient décodées en float16 (1,12 Gio, lues 2,4 fois plus lentement) ; elles restent maintenant en
+  blocs GGUF (GEMV maison, 117 Go/s ; 12 grandes matrices : 1,9 ms au lieu de 4,6) : −0,66 Gio, ~5 ms de moins par jeton,
+  et le calcul exact de ggml au lieu d'un arrondi float16.
+- **Corrigé en route** (vrai pour tous les modèles, vu ici) : à la fin de chaque couche d'un long prompt, `adopter`
+  copiait dans le cache, depuis la zone tampon, les experts des 8 derniers jetons ; en adopter un pouvait évincer un AUTRE
+  expert de la liste encore en cache, que `places_couche` n'avait donc pas lu dans la zone ; il était ensuite « adopté »
+  depuis sa place vide de la zone, qui contenait l'expert d'une autre couche. Résultat : poids faux dans le cache, NaN
+  et texte « !!!! » au long prompt suivant (ou dès le premier, cache froid). Avec les petites classes d'IQ3_XXS (LRU de
+  quelques dizaines à quelques centaines de places), cela arrivait à chaque long prompt. Les experts adoptés sont
+  désormais protégés et copiés depuis l'endroit où ils ont vraiment été lus (`tests/test_cache_variable.py`, qui
+  échoue avec l'ancien code). Le générateur s'arrête aussi au premier NaN au lieu d'écrire « !!!! », et `banc.py` /
+  `profil.py` refusent une mesure dont le texte est vide ou fait de « ! ».
+
+### C.7 Places de taille variable (`cache_experts.py`)
+
+- Une **classe** par taille d'expert : Flash-Next IQ3_XXS en a 9 (1 305 600 à 2 329 600 o) ; Flash-Next Q2_0 et
+  CYBER-FROST une seule (même cache qu'avant). Chaque classe a ses places, exactement à sa taille, et son propre LRU.
+- Numéro de place = décalage / `unite`, `unite` = PGCD des tailles (25 600 o pour IQ3_XXS ; une seule classe : la taille
+  d'un expert, donc le numéro de place d'avant). Les noyaux n'ont pas changé : ils multiplient le numéro par
+  `Disposition.place`, qui vaut désormais `unite` ; chaque couche a ses propres décalages gate/up/down.
+- **Parts** : avec le profil d'usage (`profils/<modèle>.npy`), les experts les plus demandés d'abord, toutes couches
+  confondues, jusqu'à remplir l'arène (à égalité, chaque couche à tour de rôle) ; sans profil, autant de places par
+  couche. Le classement ne divise pas par la taille : un défaut coûte la lecture de l'expert, proportionnelle à sa taille.
+- **Emprunt** : une demande de ≤ 64 jetons peut vouloir les 512 experts d'une couche à la fois (tous protégés) ; si sa
+  classe n'a plus de place libérable, l'expert prend une place d'une classe plus grande. La plus grande classe garde
+  pour cela au moins 512 + 16 places (cache, ou mémoire des zones tampon prêtée pendant la génération).
+- Zones tampon des longs prompts : 2 × 512 places de la plus grande taille ; la couche l y range l'expert e à
+  e × taille(l). Hors long prompt, leur mémoire est prêtée au cache, découpée en places de chaque classe.
+- `LUMEN_PLACES_UNIFORMES=1` : une seule taille de place (la plus grande), comme avant (mesures, diagnostic).
+
+Gain (`outils/profil.py`, IQ3_XXS, Q6_K natif, profil de préchauffage calibré sur les 12 questions de
+`profil.py --calibrer`, différentes de celles des mesures ; `mesures/profil-iq3xxs-{rapide,econome}-{uniformes,variables}.json`,
+textes vérifiés) :
+
+| réglage | places (cache + zones) | long prompt 2 295 jetons, cache froid | cache chaud : réussite, experts lus par jeton | jetons/s (chaud) |
+|---|---|---|---|---|
+| rapide (14 Gio), place unique | 5 428 + 1 024 = 6 452 | 15,9 s (21 410 experts lus) | 84 à 90 %, 48 à 74 | 11,7 |
+| rapide, places variables | 7 330 + 1 384 = 8 714 (**+35 %**) | 15,4 s (18 747) | 87 à 93 %, 34 à 54 | **12,3** (+6 %) |
+| econome (6,5 Gio), place unique | 1 971 + 1 024 = 2 995 | 17,4 s (26 368) | 74 à 82 %, 89 à 123 | 9,9 |
+| econome, places variables | 2 658 + 1 369 = 4 027 (**+34 %**) | 15,3 s (25 164) | 78 à 85 %, 70 à 104 | **10,6** (+7 %) |
+
+Empreinte inchangée (rapide 20,1 Gio, pic 20,8 ; econome 12,1 Gio, pic 13,2) : les places variables remplissent la même
+mémoire avec un tiers d'experts en plus. Le gain en vitesse reste modeste parce que la lecture des experts manquants
+(~0,6 ms par matrice, 16 fils en parallèle) ne coûte qu'une partie du jeton : ~17 à 22 ms sur ~80 en mode rapide.
+
+### C.8 Réglage de mémoire à chaud (`ExpertsEnCache.redimensionner`, `POST /lumen/memoire`)
+
+Passer de « rapide » à « econome » (ou l'inverse) ne redémarre plus le moteur : la partie dense et les conversations
+gardées restent en place. L'ancienne arène est rendue au système AVANT d'allouer la nouvelle (les deux ensemble
+dépasseraient la mémoire : 14 + 6,5 Gio à côté de 5 Gio de partie dense et du reste de macOS), puis les experts qui y
+étaient, du plus au moins récent, sont relus sur le SSD autant qu'il en tient ; une arène plus grande finit de se
+remplir en fond (lots de 64, inscrits seulement une fois lus, en tête du LRU), selon l'usage relevé depuis le démarrage
+et le profil. Le serveur attend la fin de la génération en cours (son verrou). Instantanés de conversation : 4 → 2 en
+econome (les plus récents gardés). Mesures : voir le README du moteur.

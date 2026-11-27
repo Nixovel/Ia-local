@@ -1,69 +1,123 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 /**
- * Moteurs locaux compatibles OpenAI dans Lumen : les modèles « mélange d'experts » géants qui gardent en mémoire les
- * experts les plus utilisés et lisent les autres sur le SSD (Qwen3.8-Flash-Next, 63 Go, sur un Mac de 32 Go), servis par
- *  - Strata (https://github.com/Niko1221/Strata), http://127.0.0.1:8080, modèles « strata/<id> » sous /strata ;
- *  - le moteur de Lumen (dossier moteur/), http://127.0.0.1:8081, modèles « lumen/<id> » sous /lumen.
+ * Moteurs locaux compatibles OpenAI dans Lumen :
+ *  - Strata (https://github.com/Niko1221/Strata), http://127.0.0.1:8080, modèles « strata/<id> » sous /strata : les
+ *    modèles « mélange d'experts » géants qui gardent en mémoire les experts les plus utilisés et lisent les autres sur
+ *    le SSD (Qwen3.8-Flash-Next, 63 Go, sur un Mac de 32 Go) ;
+ *  - le moteur de Lumen (dossier moteur/), modèles « lumen/<id> » sous /lumen : un processus par modèle. Les géants
+ *    tournent seuls sur http://127.0.0.1:8081 ; les autres chacun sur un port libre, plusieurs à la fois dans un budget
+ *    de mémoire (un modèle de discussion et un modèle d'embeddings, par exemple).
  *
- * L'interface parle l'API d'Ollama ; ces moteurs parlent l'API compatible OpenAI (/v1/models, /props, /v1/chat/completions).
- * Ce module traduit l'une vers l'autre sous <chemin>/api/… : src/lib/ollama.ts y envoie les modèles selon leur préfixe,
- * tout le reste continue de passer par /ollama sans aucun changement.
- * Démarrage, arrêt, un seul moteur à la fois, arrêt après inactivité et modèles visibles moteur arrêté : agent/moteurs.ts.
+ * Tout passe par /lumen (moteur/docs/multiplateforme.md, § 6 et lot U1) : l'interface garde comme contrat interne la forme
+ * de l'API REST d'Ollama (/api/tags, ps, show, chat, generate, pull, delete, version, embed), servie ici par Node ; ces
+ * moteurs parlent l'API compatible OpenAI (/v1/models, /props, /v1/chat/completions). Ce module traduit l'une vers
+ * l'autre sous <chemin>/api/… : src/lib/ollama.ts (nom gardé pour l'instant) y envoie chaque modèle selon son préfixe.
+ * Aucune requête ne part vers Ollama.
+ *
+ * GET <chemin>/api/version : {"version"} ; pour le nôtre {"version", "lumen", "moteur": {version, calcul, python,
+ * installe}} (versions de Lumen et du moteur, lues sur le disque sans démarrer le moteur).
+ *
+ * GET <chemin>/api/tags : pour le nôtre, chaque modèle porte en plus « identifiant » (son nom d'origine : dans Ollama, ou
+ * la source téléchargée ; une ancienne conversation y retrouve son modèle), « digest » (SHA-256 de son fichier quand la
+ * fiche le donne), « params » et « system » (réglages par défaut et consigne de sa fiche) et, pour un autre nom du même
+ * fichier (« mon-ia » sur celui de WhiteRabbitNeo), « alias_de ». Un alias n'a pas de processus à lui : chat, generate et
+ * embed vont au processus du modèle qu'il double, avec ses propres réglages et sa propre consigne.
+ *
+ * Réglages par défaut (comme le Modelfile d'Ollama) : temperature, top_p, top_k, repeat_penalty, seed et num_predict
+ * de la fiche s'appliquent quand la requête ne les donne pas ; sa consigne (« system ») quand la requête n'a pas de
+ * message système. « stop » n'est pas repris : le moteur s'arrête sur les fins de tour de l'en-tête GGUF.
+ *
+ * POST <chemin>/api/embed (et /api/embeddings) : plongements, relayés tels quels au processus du modèle (/api/embed de
+ * moteur/lumen_moteur/embeddings.py).
+ * Démarrage, arrêt, budget de mémoire (les géants seuls, sinon le moins récemment utilisé déchargé), une génération à
+ * la fois par modèle (les suivantes attendent leur tour), arrêt après l'inactivité de chaque modèle (son keep_alive) et
+ * modèles visibles moteur arrêté : agent/moteurs.ts.
+ *
+ * GET <chemin>/api/ps : un élément par modèle chargé, à la forme de /api/ps d'Ollama : size (mémoire mesurée du
+ * processus), size_vram (sur la puce graphique : d'après le plan de placement s'il y en a un, sinon tout, comme la
+ * mémoire unifiée du Mac), expires_at, context_length ; plus, pour notre moteur, lumen_port (son processus),
+ * lumen_attente (requêtes qui attendent leur tour) et lumen_plan (plan de placement, si le moteur le donne dans /props).
  *
  * En plus de l'API d'Ollama, pour notre moteur seulement, son réglage de mémoire (« rapide » ou « econome ») :
  *   GET  /lumen/api/reglages                       → 200 {"memoire": "rapide"|"econome"}
  *   POST /lumen/api/reglages {"memoire": "econome"} → enregistré dans ~/.lumen/moteurs.json, puis :
  *     moteur arrêté                                 → 200 {"memoire", "redemarrage": false}
+ *     moteur qui tourne (lancé par Lumen ou non)    → changé À CHAUD (POST /lumen/memoire du moteur, après la réponse
+ *                                                     en cours) : 200 {"memoire", "redemarrage": false, "applique": true,
+ *                                                     "duree_s"} ; sinon (moteur sans cette route), en secours :
  *     lancé par Lumen, même mode                    → 200 {"memoire", "redemarrage": false}
  *     lancé par Lumen, autre mode                   → redémarré avec le même modèle ; la réponse attend qu'il soit
  *                                                     prêt (180 s au plus) : 200 {"memoire", "redemarrage": true}, ou
  *                                                     502/503/504 {"error", "memoire", "redemarrage": false} (réglage gardé)
  *     lancé hors de Lumen                           → pas touché : 200 {"memoire", "redemarrage": false, "note"}
  *     mode inconnu ou JSON illisible                → 400 {"error"} (rien d'enregistré)
- * Ses modèles dans /api/tags portent aussi « memoire » : l'interface en déduit la mémoire qu'ils occuperont.
- * Tout reste sur cet ordinateur (127.0.0.1) : aucun compte, aucune clé, rien de payant.
+ * Ses modèles dans /api/tags portent aussi « memoire » : l'interface en déduit la mémoire qu'ils occuperont. /api/tags ne
+ * liste que les modèles que le moteur sait lire ; les autres (d'une architecture pas encore écrite) sont dans le champ
+ * « bientot » : jamais proposés à la discussion, ils ne plantent pas au chargement.
+ *
+ * Sa bibliothèque (~/.lumen/modeles, agent/bibliotheque.ts et agent/telechargement.ts) :
+ *   POST   /lumen/api/pull {"model", "source", "sha256", "vision", "identifiant", "stream"}   téléchargement Hugging Face,
+ *                                                    progression NDJSON au format de /api/pull d'Ollama ; client parti → SIGTERM
+ *   DELETE /lumen/api/delete {"model": "lumen/<nom>"}   modèle téléchargé : son dossier ; repris d'Ollama : nos liens
+ *                                                    seulement, jamais les blobs d'Ollama ; ailleurs (LUMEN_MODELES_DIRS) : 400
+ *   DELETE /lumen/api/delete {"identifiant": "<nom dans Ollama>"}   après une suppression dans Ollama : nos liens vers lui
+ *   GET    /lumen/api/bibliotheque                   modèles prêts, « bientôt », téléchargements en cours, dernière
+ *                                                    reprise d'Ollama, calibration en cours (page Modèles)
+ *   POST   /lumen/api/bibliotheque/reprendre         reprend les modèles d'Ollama tout de suite
+ * Tout reste sur cet ordinateur (127.0.0.1) : aucun compte, aucune clé, rien de payant (sauf Hugging Face, pour télécharger).
  */
 import type { Connect, Plugin } from 'vite'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { BIBLIOTHEQUE, demarrerReprises, enClair, ErreurBibliotheque, etatReprise, lumenInstalle, MOTEUR_DIR, reprendreOllama, supprimer, type Entree } from './bibliotheque'
 import {
   assurer,
+  bibliothequeLumen,
   changerMemoire,
+  charges,
   debut,
   decharger,
-  echeance,
   enCache,
   ErreurMoteur,
   estModeMemoire,
+  etatCalibration,
   fin,
-  memoire,
+  invaliderListe,
   modeles,
   modelesActifs,
   MOTEURS,
   reglageMemoire,
+  resoudre,
+  sertMaintenant,
+  surveillerCalibration,
   surveillerSortie,
+  tour,
+  type Connu,
   type ModeleMoteur,
   type Moteur,
 } from './moteurs'
+import { telechargementDe, telechargementsEnCours, tirer, type DemandeTelechargement } from './telechargement'
 
 const MAX_BODY = 64 * 1024 * 1024
 
 type Obj = Record<string, unknown>
 
-type OllamaToolCall = { id?: string; function: { index?: number; name: string; arguments: unknown } }
+type AppelOutil = { id?: string; function: { index?: number; name: string; arguments: unknown } }
 
-type OllamaMessage = {
+type MessageApi = {
   role: string
   content?: string
   images?: string[]
   thinking?: string
-  tool_calls?: OllamaToolCall[]
+  tool_calls?: AppelOutil[]
   tool_name?: string
   tool_call_id?: string
 }
 
-type OllamaRequest = {
+type RequeteApi = {
   model?: string
-  messages?: OllamaMessage[]
+  messages?: MessageApi[]
   options?: { temperature?: number; top_p?: number; top_k?: number; num_predict?: number; repeat_penalty?: number; seed?: number; stop?: string[] }
   think?: boolean | string
   tools?: unknown[]
@@ -100,7 +154,7 @@ function localOrigin(req: IncomingMessage): boolean {
   }
 }
 
-function readJson(req: IncomingMessage): Promise<OllamaRequest> {
+function readJson(req: IncomingMessage): Promise<RequeteApi> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
     let size = 0
@@ -113,7 +167,7 @@ function readJson(req: IncomingMessage): Promise<OllamaRequest> {
     })
     req.on('end', () => {
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as OllamaRequest)
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as RequeteApi)
       } catch (e) {
         reject(e)
       }
@@ -133,30 +187,101 @@ const sendError = (res: ServerResponse, m: Moteur, e: unknown) => {
   else send(res, 500, { error: `${m.nom} (Lumen) : ${(e as Error).message}` })
 }
 
-const capabilities = (x: ModeleMoteur) => [
-  'completion',
-  ...(x.tools ? ['tools'] : []),
-  ...(x.thinking ? ['thinking'] : []),
-  ...(x.vision ? ['vision'] : []),
-]
+/** Capacités à la façon d'Ollama : un modèle d'embeddings n'a que « embedding ». */
+const capabilities = (x: ModeleMoteur) =>
+  x.embeddings
+    ? ['embedding']
+    : ['completion', ...(x.tools ? ['tools'] : []), ...(x.thinking ? ['thinking'] : []), ...(x.vision ? ['vision'] : [])]
+
+/** Taille en paramètres lue dans le nom (« Qwen3.8-27B » → « 27B », « coder:7b » → « 7B ») ; Flash-Next : ≈ 125 milliards. */
+function parametres(x: ModeleMoteur): string {
+  // Qwen3.8-Flash-Next : ≈ 125 milliards de paramètres (512 experts par couche, 10 utilisés par mot)
+  if (/flash-next/i.test(x.id)) return '125B'
+  const n = `${x.identifiant ?? ''} ${x.id}`.match(/(?:^|[^a-z0-9.])(\d+(?:\.\d+)?)b(?=$|[^a-z0-9])/i)
+  return n ? `${n[1]}B` : ''
+}
+
+/** Format des poids lu dans le nom (« …:UD-Q4_K_XL », « …_Q6_K_GGUF », « …-iq3_xxs ») ; '' s'il n'y est pas. */
+function quantification(x: ModeleMoteur): string {
+  // « _GGUF » qui suit le format dans un nom de dépôt n'en fait pas partie
+  const trouves = [...`${x.identifiant ?? ''} ${x.id}`.matchAll(/(?:^|[^a-z0-9])((?:ud-)?i?q\d(?:_(?!gguf)[a-z0-9]+)*|bf16|f16|f32)(?=$|[^a-z0-9])/gi)]
+  return (trouves[0]?.[1] ?? '').toUpperCase()
+}
 
 function details(m: Moteur, x: ModeleMoteur) {
   return {
     format: 'gguf',
-    family: m.famille,
-    families: [m.cle],
-    // Qwen3.8-Flash-Next : ≈ 125 milliards de paramètres (512 experts par couche, 10 utilisés par mot)
-    parameter_size: /flash-next/i.test(x.id) ? '125B' : '',
-    quantization_level: (x.id.match(/(i?q\d\w*|bf16|f16)$/i)?.[1] ?? '').toUpperCase(),
+    family: x.architecture ?? m.famille,
+    families: [x.architecture ?? m.cle],
+    parameter_size: parametres(x),
+    quantization_level: quantification(x),
     context_length: x.ctx,
   }
 }
 
-// ---------- traduction Ollama → OpenAI
+/** Réglages de la fiche au format texte de /api/show d'Ollama (« temperature 0.4 », une ligne par valeur). */
+const parametresTexte = (params?: Obj) =>
+  Object.entries(params ?? {})
+    .flatMap(([k, v]) => (Array.isArray(v) ? v.map((x) => `${k} ${JSON.stringify(x)}`) : [`${k} ${typeof v === 'string' ? JSON.stringify(v) : String(v)}`]))
+    .join('\n')
 
-function toOpenAI(m: Moteur, body: OllamaRequest): Obj {
+// ---------- versions (GET /lumen/api/version)
+
+const lireTexte = (p: string) => {
+  try {
+    return readFileSync(p, 'utf8')
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * Versions de Lumen et de son moteur, lues sur le disque (rien n'est démarré) : celle de Lumen (package.json) ; le moteur
+ * est dans le même dépôt et porte la même ; son calcul (MLX figé dans requirements-mac.txt sur Mac, ggml figé dans
+ * moteur/ggml/VERSION.txt ailleurs) et la version de Python de son environnement (moteur/.venv/pyvenv.cfg).
+ */
+function versions() {
+  let lumen = ''
+  try {
+    lumen = String((JSON.parse(lireTexte(path.join(MOTEUR_DIR, '..', 'package.json'))) as Obj).version ?? '')
+  } catch {
+    /* package.json illisible */
+  }
+  const mlx = lireTexte(path.join(MOTEUR_DIR, 'requirements-mac.txt')).match(/^mlx==(\S+)/m)?.[1]
+  const ggml = lireTexte(path.join(MOTEUR_DIR, 'ggml', 'VERSION.txt')).match(/^etiquette\s*=\s*(\S+)/m)?.[1]
+  const python = lireTexte(path.join(MOTEUR_DIR, '.venv', 'pyvenv.cfg')).match(/^version(?:_info)?\s*=\s*(\S+)/m)?.[1]
+  const mac = process.platform === 'darwin' && process.arch === 'arm64'
+  return {
+    version: lumen || '?',
+    lumen: lumen || '?',
+    moteur: {
+      version: lumen || '?',
+      calcul: mac && mlx ? `MLX ${mlx}` : ggml ? `ggml ${ggml}` : null,
+      python: python ?? null,
+      installe: lumenInstalle(),
+    },
+  }
+}
+
+// ---------- traduction de l'API de Lumen (forme de celle d'Ollama) vers celle d'OpenAI
+
+/** Image du champ `images` d'Ollama (base64 nu) → data URL ; le type vient des premiers octets (PNG par défaut).
+ *  Le moteur de Lumen lit le format dans les octets eux-mêmes (moteur/lumen_moteur/vision/commun.py). */
+export function dataUrlImage(b: string): string {
+  if (b.startsWith('data:')) return b
+  const type = b.startsWith('/9j/') ? 'jpeg' : b.startsWith('UklGR') ? 'webp' : b.startsWith('R0lGOD') ? 'gif' : 'png'
+  return `data:image/${type};base64,${b}`
+}
+
+/**
+ * Requête de l'interface → requête OpenAI pour le processus qui sert `id` (le modèle lui-même, ou celui qu'un alias double) ;
+ * `connu` : ce qu'on sait du modèle demandé (ses réglages par défaut et sa consigne, voir l'en-tête).
+ */
+function toOpenAI(id: string, body: RequeteApi, connu: Connu | null = null): Obj {
   const messages: Obj[] = []
-  // Ollama relie un résultat d'outil à son appel par le nom de l'outil, OpenAI par un identifiant : on en donne un à chaque appel
+  // Consigne de la fiche, comme le SYSTEM d'un Modelfile : seulement si la requête n'en donne pas
+  if (connu?.system && !(body.messages ?? []).some((x) => x.role === 'system')) messages.push({ role: 'system', content: connu.system })
+  // L'interface relie un résultat d'outil à son appel par le nom de l'outil (comme l'API d'Ollama), OpenAI par un identifiant : on en donne un à chaque appel
   const pending: { id: string; name: string }[] = []
   let n = 0
   for (const msg of body.messages ?? []) {
@@ -183,14 +308,19 @@ function toOpenAI(m: Moteur, body: OllamaRequest): Obj {
       const content = images.length
         ? [
             { type: 'text', text: msg.content ?? '' },
-            ...images.map((b) => ({ type: 'image_url', image_url: { url: b.startsWith('data:') ? b : `data:image/png;base64,${b}` } })),
+            ...images.map((b) => ({ type: 'image_url', image_url: { url: dataUrlImage(b) } })),
           ]
         : (msg.content ?? '')
       messages.push({ role: msg.role, content })
     }
   }
 
-  const o = body.options ?? {}
+  // Réglages de la fiche pour ce que la requête ne donne pas
+  const o: NonNullable<RequeteApi['options']> = { ...body.options }
+  for (const k of ['temperature', 'top_p', 'top_k', 'repeat_penalty', 'seed', 'num_predict'] as const) {
+    const v = connu?.params?.[k]
+    if (o[k] === undefined && typeof v === 'number') o[k] = v
+  }
   // Réflexion : false = aucune ; true = celle du modèle ; « low » / « medium » / « high » = ce niveau (gabarit Qwen3.8).
   // preserve_thinking n'est PAS forcé à false : avec false, le gabarit réécrit les anciens tours de l'assistant sans leur
   // bloc <think> dès qu'une nouvelle question arrive ; le texte du prompt change alors juste avant les résultats d'outils
@@ -204,7 +334,7 @@ function toOpenAI(m: Moteur, body: OllamaRequest): Obj {
   }
   const streaming = body.stream !== false
   return {
-    model: idOf(m, body.model),
+    model: id,
     messages,
     stream: streaming,
     ...(streaming ? { stream_options: { include_usage: true } } : {}),
@@ -259,7 +389,7 @@ async function* sse(res: Response): AsyncGenerator<OpenAIReply> {
 
 // ---------- routes
 
-async function chat(m: Moteur, req: IncomingMessage, res: ServerResponse, body: OllamaRequest) {
+async function chat(m: Moteur, req: IncomingMessage, res: ServerResponse, body: RequeteApi, r: { id: string; connu: Connu | null }) {
   const ctl = new AbortController()
   // « Arrêter » dans Lumen (ou page rechargée) : on coupe aussi le moteur, sinon il continue d'écrire pour personne
   res.on('close', () => {
@@ -267,27 +397,45 @@ async function chat(m: Moteur, req: IncomingMessage, res: ServerResponse, body: 
   })
   req.on('aborted', () => ctl.abort())
   const started = process.hrtime.bigint()
-  debut(m)
+  // Un alias passe par le processus du modèle qu'il double
+  const id = r.id
+  debut(m, id)
+  let passer: (() => void) | undefined
   try {
-    // Moteur arrêté : Lumen le démarre et la requête attend (l'interface affiche « Génération… »)
+    // Modèle pas chargé : Lumen démarre son processus et la requête attend (l'interface affiche « Génération… »). Un
+    // message de l'utilisateur est urgent (une calibration en cours est arrêtée) ; un préchauffage (stream false,
+    // num_predict 1, src/lib/ollama.ts) attend qu'elle finisse
+    const prechauffage = body.stream === false && body.options?.num_predict === 1
+    const demande = { urgent: !prechauffage, signal: ctl.signal }
+    let adresse: string
     try {
-      await assurer(m, idOf(m, body.model))
+      adresse = await assurer(m, id, demande)
     } catch (e) {
       if (!ctl.signal.aborted) sendError(res, m, e)
       return
     }
     if (ctl.signal.aborted) return
     const loaded = process.hrtime.bigint()
+    // Une génération à la fois par modèle : une requête arrivée pendant celle d'une autre attend ici son tour. Le sien
+    // venu, le modèle est-il toujours chargé (arrêté entre-temps pour faire de la place) ? Sinon il redémarre
+    try {
+      passer = await tour(m, id, ctl.signal)
+      adresse = await assurer(m, id, demande)
+    } catch (e) {
+      if (!ctl.signal.aborted) sendError(res, m, e)
+      return
+    }
+    if (ctl.signal.aborted) return
     let upstream: Response
     try {
-      upstream = await fetch(`${m.url}/v1/chat/completions`, {
+      upstream = await fetch(`${adresse}/v1/chat/completions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(toOpenAI(m, body)),
+        body: JSON.stringify(toOpenAI(id, body, r.connu)),
         signal: ctl.signal,
       })
     } catch {
-      if (!ctl.signal.aborted) send(res, 502, { error: `${m.nom} ne répond pas (${m.url}).` })
+      if (!ctl.signal.aborted) send(res, 502, { error: `${m.nom} ne répond pas (${adresse}).` })
       return
     }
     if (!upstream.ok) {
@@ -385,8 +533,9 @@ async function chat(m: Moteur, req: IncomingMessage, res: ServerResponse, body: 
     })
     res.end()
   } finally {
-    // Fin de la requête : arrêt programmé après keep_alive (30 min par défaut) si Lumen a lancé le moteur
-    fin(m, body.keep_alive)
+    // Au suivant ; puis arrêt programmé après keep_alive (30 min par défaut) si Lumen a lancé le processus du modèle
+    passer?.()
+    fin(m, id, body.keep_alive)
   }
 }
 
@@ -394,24 +543,53 @@ async function handler(m: Moteur, req: Connect.IncomingMessage, res: ServerRespo
   if (!localOrigin(req)) return send(res, 403, { error: 'Origine refusée' })
   const url = (req.url ?? '/').split('?')[0]
   try {
-    if (req.method === 'GET' && url === '/api/version') return send(res, 200, { version: m.cle })
+    if (req.method === 'GET' && url === '/api/version') return send(res, 200, m.cle === 'lumen' ? versions() : { version: m.cle })
 
-    // Tous ses modèles, même moteur arrêté : Lumen le démarrera au premier message
+    // Tous ses modèles, même moteur arrêté : Lumen le démarrera au premier message. Pour le nôtre, à part : ceux qu'il
+    // ne sait pas encore lire (« bientot »), jamais proposés à la discussion
     if (req.method === 'GET' && url === '/api/tags') {
-      const [{ tous }, mode] = await Promise.all([modeles(m), m.cle === 'lumen' ? reglageMemoire() : undefined])
+      const [{ tous }, mode, biblio] = await Promise.all([
+        modeles(m),
+        m.cle === 'lumen' ? reglageMemoire() : undefined,
+        m.cle === 'lumen' ? bibliothequeLumen() : undefined,
+      ])
       return send(res, 200, {
         models: tous.map((x) => ({
           name: nameOf(m, x.id),
           model: nameOf(m, x.id),
           size: x.size,
-          digest: `${m.cle}-${x.id}`,
+          digest: x.sha256 ?? `${m.cle}-${x.id}`,
           modified_at: x.modified,
           details: details(m, x),
           capabilities: capabilities(x),
           // Notre moteur : son réglage de mémoire (src/lib/hardware.ts en déduit ce qu'il occupera)
           ...(mode ? { memoire: mode } : {}),
+          // Nom d'origine, réglages et consigne de la fiche, modèle doublé par un alias (voir l'en-tête)
+          ...(x.identifiant ? { identifiant: x.identifiant } : {}),
+          ...(x.params ? { params: x.params } : {}),
+          ...(x.system ? { system: x.system } : {}),
+          ...(x.alias ? { alias_de: nameOf(m, x.alias) } : {}),
         })),
+        ...(biblio ? { bientot: biblio.bientot.map((e) => vueEntree(m, e)) } : {}),
       })
+    }
+
+    // Bibliothèque de notre moteur, pour la page Modèles (voir l'en-tête)
+    if (m.cle === 'lumen' && url === '/api/bibliotheque' && req.method === 'GET') {
+      const [{ entrees, bientot }, calibration] = await Promise.all([bibliothequeLumen(), etatCalibration()])
+      return send(res, 200, {
+        dossier: enClair(BIBLIOTHEQUE),
+        modeles: entrees.filter((e) => e.pris_en_charge).map((e) => vueEntree(m, e)),
+        bientot: bientot.map((e) => vueEntree(m, e)),
+        telechargements: telechargementsEnCours(),
+        reprise: etatReprise(),
+        calibration,
+      })
+    }
+    if (m.cle === 'lumen' && url === '/api/bibliotheque/reprendre' && req.method === 'POST') {
+      const etat = await reprendreOllama(true)
+      invaliderListe()
+      return send(res, 200, etat)
     }
 
     // Réglage de mémoire de notre moteur (voir l'en-tête et changerMemoire dans agent/moteurs.ts)
@@ -437,63 +615,93 @@ async function handler(m: Moteur, req: Connect.IncomingMessage, res: ServerRespo
       }
     }
 
-    // Seulement ceux qui tournent
+    // Seulement ceux qui tournent, un élément par modèle (voir l'en-tête)
     if (req.method === 'GET' && url === '/api/ps') {
-      const actifs = (await modelesActifs(m)) ?? []
-      const used = actifs.length ? await memoire(m) : 0
       return send(res, 200, {
-        models: actifs.map((x) => ({
-          name: nameOf(m, x.id),
-          model: nameOf(m, x.id),
+        models: (await charges(m)).map((c) => ({
+          name: nameOf(m, c.modele.id),
+          model: nameOf(m, c.modele.id),
           // Mémoire vraiment occupée (experts gardés + reste du modèle), pas les 63 Go du fichier : le reste est lu sur le SSD
-          size: used,
-          size_vram: used,
-          // Arrêt programmé si Lumen l'a lancé, sinon il garde le modèle tant qu'il tourne
-          expires_at: echeance(m),
-          context_length: x.ctx,
-          details: details(m, x),
+          size: c.size,
+          size_vram: c.size_vram,
+          // Arrêt programmé si Lumen a lancé son processus, sinon il garde le modèle tant qu'il tourne
+          expires_at: c.expires_at,
+          context_length: c.modele.ctx,
+          details: details(m, c.modele),
+          ...(m.cle === 'lumen' ? { lumen_port: c.port, lumen_attente: c.attente } : {}),
+          ...(c.plan ? { lumen_plan: c.plan } : {}),
         })),
       })
     }
 
     if (req.method !== 'POST' && req.method !== 'DELETE') return send(res, 405, { error: 'Méthode non prise en charge' })
     const body = await readJson(req)
-    const id = idOf(m, body.model)
+    // Un alias (« mon-ia ») est servi par le processus du modèle dont il partage le fichier : `id` est celui de ce processus
+    const r = await resoudre(m, idOf(m, body.model))
+    const id = r.id
 
-    if (url === '/api/chat') return await chat(m, req, res, body)
+    if (url === '/api/chat') return await chat(m, req, res, body, r)
+
+    // Plongements (modèle d'embeddings) : relayés tels quels au processus du modèle
+    if (url === '/api/embed' || url === '/api/embeddings') return await embed(m, res, body, id)
+
+    // Téléchargement depuis Hugging Face (agent/telechargement.ts) ; une fois prêt, la liste est relue avant « success »
+    if (m.cle === 'lumen' && url === '/api/pull') {
+      return await tirer(body as DemandeTelechargement, res, async () => {
+        invaliderListe()
+        await bibliothequeLumen()
+      })
+    }
+
+    if (m.cle === 'lumen' && url === '/api/delete') {
+      if (r.connu?.alias) {
+        return send(res, 400, {
+          error: `« ${r.connu.identifiant ?? body.model} » est un autre nom du fichier de « ${nameOf(m, r.connu.alias)} » : il n'occupe aucune place à lui. Supprimez celui-ci pour libérer le disque.`,
+        })
+      }
+      return await supprimerModele(m, res, body as RequeteApi & { identifiant?: string })
+    }
 
     if (url === '/api/show') {
       // Moteur arrêté : ce qu'on en a gardé la dernière fois qu'il tournait (sans le démarrer pour si peu)
-      const x = ((await modelesActifs(m)) ?? []).find((y) => y.id === id) ?? (await enCache(m, id))
-      if (!x) {
-        const { tous } = await modeles(m)
-        return tous.some((y) => y.id === id)
-          ? send(res, 503, { error: `${m.nom} est arrêté : les capacités de « ${id} » seront connues après son premier démarrage.` })
+      const lu = ((await modelesActifs(m)) ?? []).find((y) => y.id === id) ?? (await enCache(m, id))
+      const { tous } = await modeles(m)
+      const demande = tous.find((y) => y.id === idOf(m, body.model))
+      if (!lu) {
+        return demande
+          ? send(res, 503, { error: `${m.nom} est arrêté : les capacités de « ${demande.id} » seront connues après son premier démarrage.` })
           : send(res, 404, { error: `Modèle « ${body.model} » introuvable dans ${m.nom}` })
       }
+      // Ce qu'on sait du modèle demandé (alias compris : ses réglages, sa consigne), capacités et gabarit lus quand il tournait
+      const x: ModeleMoteur = { ...lu, ...(demande ?? {}), template: lu.template, tools: lu.tools, thinking: lu.thinking, vision: lu.vision }
+      const arch = x.architecture ?? m.cle
       return send(res, 200, {
         // Le vrai gabarit : Lumen y lit les niveaux de réflexion (« reasoning_effort », « xhigh ») pour choisir « medium »
         template: x.template,
         details: details(m, x),
-        model_info: { 'general.architecture': m.cle, [`${m.cle}.context_length`]: x.ctx },
+        model_info: { 'general.architecture': arch, [`${arch}.context_length`]: x.ctx },
         capabilities: capabilities(x),
         modified_at: x.modified,
+        ...(x.params ? { parameters: parametresTexte(x.params) } : {}),
+        ...(x.system ? { system: x.system } : {}),
+        ...(x.identifiant ? { identifiant: x.identifiant } : {}),
       })
     }
 
     if (url === '/api/generate') {
-      // « Décharger » : le moteur s'arrête et rend sa mémoire
+      // « Décharger » : le processus de ce modèle s'arrête et rend sa mémoire
       if (body.keep_alive === 0 || body.keep_alive === '0') {
-        await decharger(m)
+        await decharger(m, id)
         return send(res, 200, { model: body.model, created_at: now(), response: '', done: true, done_reason: 'unload' })
       }
       if (body.prompt) return send(res, 400, { error: `${m.nom} : seule la discussion (/api/chat) est prise en charge.` })
-      // « Charger » : démarre le moteur s'il le faut, puis arrêt programmé selon keep_alive
-      debut(m)
+      // « Charger » : démarre son processus s'il le faut (l'utilisateur attend : une calibration en cours est arrêtée),
+      // puis arrêt programmé selon keep_alive
+      debut(m, id)
       try {
-        await assurer(m, id)
+        await assurer(m, id, { urgent: true })
       } finally {
-        fin(m, body.keep_alive)
+        fin(m, id, body.keep_alive)
       }
       return send(res, 200, { model: body.model, created_at: now(), response: '', done: true, done_reason: 'load' })
     }
@@ -505,10 +713,83 @@ async function handler(m: Moteur, req: Connect.IncomingMessage, res: ServerRespo
   }
 }
 
+/** POST /api/embed : démarre le processus du modèle s'il le faut, puis lui relaie la requête et rend sa réponse. */
+async function embed(m: Moteur, res: ServerResponse, body: RequeteApi, id: string) {
+  debut(m, id)
+  try {
+    const adresse = await assurer(m, id, { urgent: true })
+    const amont = await fetch(`${adresse}/api/embed`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, model: id }),
+    })
+    const texte = await amont.text()
+    res.statusCode = amont.status
+    res.setHeader('Content-Type', 'application/json; charset=utf-8')
+    res.end(texte)
+  } finally {
+    fin(m, id, body.keep_alive)
+  }
+}
+
+/** Un modèle de la bibliothèque de notre moteur, tel que la page Modèles le montre. */
+const vueEntree = (m: Moteur, e: Entree) => ({
+  name: nameOf(m, e.nom),
+  identifiant: e.identifiant,
+  titre: e.titre,
+  architecture: e.architecture,
+  size: e.taille,
+  origine: e.origine,
+  dossier: enClair(e.dossier),
+  pris_en_charge: e.pris_en_charge,
+  raison: e.raison,
+  vision: !!e.vision,
+  // Téléchargé ou repris d'Ollama : se supprime depuis Lumen ; ailleurs (LUMEN_MODELES_DIRS) : à la main
+  supprimable: e.origine !== 'dossier',
+  calibration: e.calibration,
+})
+
+/**
+ * DELETE /lumen/api/delete. {"model": "lumen/<nom>"} : l'utilisateur supprime ce modèle de la bibliothèque (téléchargé :
+ * son dossier ; repris d'Ollama : nos liens, et il n'est plus repris). {"identifiant": "<nom dans Ollama>"} : Ollama
+ * vient de supprimer ce modèle, on retire nos liens vers lui (sinon ses octets resteraient sur le disque).
+ */
+async function supprimerModele(m: Moteur, res: ServerResponse, corps: RequeteApi & { identifiant?: string }) {
+  const { entrees } = await bibliothequeLumen()
+  const id = corps.model ? idOf(m, corps.model) : ''
+  const visees = id
+    ? entrees.filter((e) => e.nom === id)
+    : entrees.filter((e) => e.origine === 'ollama' && !!corps.identifiant && e.identifiant === corps.identifiant)
+  if (!visees.length) {
+    if (!id) return send(res, 200, { supprimes: [] }) // rien de repris d'Ollama sous ce nom : rien à faire
+    return send(res, 404, { error: `Modèle « ${corps.model} » introuvable dans ${m.nom}` })
+  }
+  if (id && telechargementDe(nameOf(m, id))) {
+    return send(res, 409, { error: `« ${id} » est en cours de téléchargement : annulez-le d'abord.` })
+  }
+  // Dans la bibliothèque seulement ; un fichier du même nom rangé ailleurs (LUMEN_MODELES_DIRS) reste où il est
+  const aEffacer = visees.filter((e) => e.origine !== 'dossier')
+  try {
+    if (!aEffacer.length) await supprimer(visees[0]) // refusé, avec le message qui dit où il est rangé
+    if (id && (await sertMaintenant(m, id))) await decharger(m, id) // il tourne : on rend sa mémoire avant d'effacer
+    const supprimes: string[] = []
+    for (const e of aEffacer) supprimes.push(...(await supprimer(e, !!id)))
+    invaliderListe()
+    return send(res, 200, { supprimes: supprimes.map(enClair) })
+  } catch (e) {
+    if (e instanceof ErreurBibliotheque) return send(res, e.statut, { error: e.message })
+    throw e
+  }
+}
+
 /** Monte le traducteur de chaque moteur sous son chemin (/strata, /lumen) dans le serveur Vite (dev et preview). */
 export function localEngines(): Plugin {
   const mount = (server: { middlewares: Connect.Server }) => {
     surveillerSortie()
+    // Calibration automatique quand la puce graphique est libre, reprise des modèles d'Ollama (au démarrage de Lumen,
+    // puis toutes les heures) : agent/moteurs.ts et agent/bibliotheque.ts
+    surveillerCalibration()
+    demarrerReprises(() => invaliderListe())
     for (const m of MOTEURS) server.middlewares.use(m.chemin, (req, res) => void handler(m, req, res))
   }
   return { name: 'lumen-moteurs', configureServer: mount, configurePreviewServer: mount }

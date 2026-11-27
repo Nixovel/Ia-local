@@ -1,0 +1,1267 @@
+{
+ "reference": "llamacpp-phi-3.5-mini-q4_k_m-20261127-152437.json",
+ "modele": "phi-3.5-mini-q4_k_m",
+ "gguf": "/Users/arthur/.lumen/modeles/phi-3.5-mini-instruct-q4_k_m/Phi-3.5-mini-instruct-Q4_K_M.gguf",
+ "backend": "mlx",
+ "type_kv": "f16",
+ "date": "2026-11-27T16:02:15",
+ "verdict": {
+  "mots": 96,
+  "identiques": 90,
+  "ecarts_quasi_egalites": false,
+  "ecart_moyen": 0.018618155610210175,
+  "juste": false
+ },
+ "tests": [
+  {
+   "jetons_prompt": 30,
+   "mots": 32,
+   "identiques": 30,
+   "ecart_moyen": 0.02153674042547287,
+   "ecarts": [
+    {
+     "i": 6,
+     "nous": ",",
+     "nous_logprob": -0.7981,
+     "ref": " est",
+     "ref_logprob": -0.33547160029411316,
+     "identique": false,
+     "ecart_ref": 1.33821,
+     "quasi_egalite": false,
+     "ecart_nous": 0.11119,
+     "notre_top": [
+      [
+       ",",
+       -0.798
+      ],
+      [
+       " est",
+       -0.909
+      ],
+      [
+       " (",
+       -2.178
+      ]
+     ],
+     "top_ref": [
+      [
+       " est",
+       -0.335
+      ],
+      [
+       ",",
+       -1.674
+      ],
+      [
+       " (",
+       -3.022
+      ]
+     ]
+    },
+    {
+     "i": 30,
+     "nous": " de",
+     "nous_logprob": -0.70041,
+     "ref": " des",
+     "ref_logprob": -0.7203415632247925,
+     "identique": false,
+     "ecart_ref": 0.34597,
+     "quasi_egalite": false,
+     "ecart_nous": 0.3431,
+     "notre_top": [
+      [
+       " de",
+       -0.7
+      ],
+      [
+       " des",
+       -1.044
+      ],
+      [
+       " une",
+       -1.897
+      ]
+     ],
+     "top_ref": [
+      [
+       " des",
+       -0.72
+      ],
+      [
+       " de",
+       -1.066
+      ],
+      [
+       " une",
+       -1.782
+      ]
+     ]
+    }
+   ],
+   "texte": "1. Le carburant, introduit dans la chambre de combustion où il brûle avec de l'air pour créer de gaz",
+   "prompt_s": 0.098,
+   "jetons_par_s": 43.89,
+   "lignes": [
+    {
+     "i": 0,
+     "nous": "1",
+     "nous_logprob": -0.0,
+     "ref": "1",
+     "ref_logprob": -3.57628505298635e-06,
+     "identique": true
+    },
+    {
+     "i": 1,
+     "nous": ".",
+     "nous_logprob": -0.0,
+     "ref": ".",
+     "ref_logprob": 0.0,
+     "identique": true
+    },
+    {
+     "i": 2,
+     "nous": " Le",
+     "nous_logprob": -0.18114,
+     "ref": " Le",
+     "ref_logprob": -0.13604086637496948,
+     "identique": true
+    },
+    {
+     "i": 3,
+     "nous": " car",
+     "nous_logprob": -0.44787,
+     "ref": " car",
+     "ref_logprob": -0.47244563698768616,
+     "identique": true
+    },
+    {
+     "i": 4,
+     "nous": "bur",
+     "nous_logprob": -1e-05,
+     "ref": "bur",
+     "ref_logprob": -6.318112355074845e-06,
+     "identique": true
+    },
+    {
+     "i": 5,
+     "nous": "ant",
+     "nous_logprob": -0.0,
+     "ref": "ant",
+     "ref_logprob": -9.536747711536009e-07,
+     "identique": true
+    },
+    {
+     "i": 6,
+     "nous": ",",
+     "nous_logprob": -0.7981,
+     "ref": " est",
+     "ref_logprob": -0.33547160029411316,
+     "identique": false,
+     "ecart_ref": 1.33821,
+     "quasi_egalite": false,
+     "ecart_nous": 0.11119,
+     "notre_top": [
+      [
+       ",",
+       -0.798
+      ],
+      [
+       " est",
+       -0.909
+      ],
+      [
+       " (",
+       -2.178
+      ]
+     ],
+     "top_ref": [
+      [
+       " est",
+       -0.335
+      ],
+      [
+       ",",
+       -1.674
+      ],
+      [
+       " (",
+       -3.022
+      ]
+     ]
+    },
+    {
+     "i": 7,
+     "nous": " introdu",
+     "nous_logprob": -0.24592,
+     "ref": " introdu",
+     "ref_logprob": -0.24371789395809174,
+     "identique": true
+    },
+    {
+     "i": 8,
+     "nous": "it",
+     "nous_logprob": -0.00059,
+     "ref": "it",
+     "ref_logprob": -0.0007511217263527215,
+     "identique": true
+    },
+    {
+     "i": 9,
+     "nous": " dans",
+     "nous_logprob": -0.0017,
+     "ref": " dans",
+     "ref_logprob": -0.0012798748211935163,
+     "identique": true
+    },
+    {
+     "i": 10,
+     "nous": " la",
+     "nous_logprob": -0.11216,
+     "ref": " la",
+     "ref_logprob": -0.056683771312236786,
+     "identique": true
+    },
+    {
+     "i": 11,
+     "nous": " cham",
+     "nous_logprob": -0.00162,
+     "ref": " cham",
+     "ref_logprob": -0.0018889852799475193,
+     "identique": true
+    },
+    {
+     "i": 12,
+     "nous": "bre",
+     "nous_logprob": -0.0,
+     "ref": "bre",
+     "ref_logprob": -1.1920935776288388e-06,
+     "identique": true
+    },
+    {
+     "i": 13,
+     "nous": " de",
+     "nous_logprob": -0.00011,
+     "ref": " de",
+     "ref_logprob": -4.673113289754838e-05,
+     "identique": true
+    },
+    {
+     "i": 14,
+     "nous": " comb",
+     "nous_logprob": -0.00525,
+     "ref": " comb",
+     "ref_logprob": -0.004827510099858046,
+     "identique": true
+    },
+    {
+     "i": 15,
+     "nous": "ust",
+     "nous_logprob": -1e-05,
+     "ref": "ust",
+     "ref_logprob": -1.9073668227065355e-05,
+     "identique": true
+    },
+    {
+     "i": 16,
+     "nous": "ion",
+     "nous_logprob": -0.0,
+     "ref": "ion",
+     "ref_logprob": 0.0,
+     "identique": true
+    },
+    {
+     "i": 17,
+     "nous": " où",
+     "nous_logprob": -0.0707,
+     "ref": " où",
+     "ref_logprob": -0.03176740184426308,
+     "identique": true
+    },
+    {
+     "i": 18,
+     "nous": " il",
+     "nous_logprob": -0.00046,
+     "ref": " il",
+     "ref_logprob": -0.00023588340263813734,
+     "identique": true
+    },
+    {
+     "i": 19,
+     "nous": " br",
+     "nous_logprob": -1.28532,
+     "ref": " br",
+     "ref_logprob": -1.1422902345657349,
+     "identique": true
+    },
+    {
+     "i": 20,
+     "nous": "û",
+     "nous_logprob": -6e-05,
+     "ref": "û",
+     "ref_logprob": -4.696956239058636e-05,
+     "identique": true
+    },
+    {
+     "i": 21,
+     "nous": "le",
+     "nous_logprob": -0.0,
+     "ref": "le",
+     "ref_logprob": -4.768372718899627e-07,
+     "identique": true
+    },
+    {
+     "i": 22,
+     "nous": " avec",
+     "nous_logprob": -0.25936,
+     "ref": " avec",
+     "ref_logprob": -0.44384604692459106,
+     "identique": true
+    },
+    {
+     "i": 23,
+     "nous": " de",
+     "nous_logprob": -0.25419,
+     "ref": " de",
+     "ref_logprob": -0.2389940619468689,
+     "identique": true
+    },
+    {
+     "i": 24,
+     "nous": " l",
+     "nous_logprob": -0.00037,
+     "ref": " l",
+     "ref_logprob": -0.0004694371309597045,
+     "identique": true
+    },
+    {
+     "i": 25,
+     "nous": "'",
+     "nous_logprob": -4e-05,
+     "ref": "'",
+     "ref_logprob": -2.6107174562639557e-05,
+     "identique": true
+    },
+    {
+     "i": 26,
+     "nous": "air",
+     "nous_logprob": -0.02733,
+     "ref": "air",
+     "ref_logprob": -0.01849689707159996,
+     "identique": true
+    },
+    {
+     "i": 27,
+     "nous": " pour",
+     "nous_logprob": -0.4272,
+     "ref": " pour",
+     "ref_logprob": -0.3769259750843048,
+     "identique": true
+    },
+    {
+     "i": 28,
+     "nous": " cré",
+     "nous_logprob": -0.21214,
+     "ref": " cré",
+     "ref_logprob": -0.13629643619060516,
+     "identique": true
+    },
+    {
+     "i": 29,
+     "nous": "er",
+     "nous_logprob": -0.0,
+     "ref": "er",
+     "ref_logprob": 0.0,
+     "identique": true
+    },
+    {
+     "i": 30,
+     "nous": " de",
+     "nous_logprob": -0.70041,
+     "ref": " des",
+     "ref_logprob": -0.7203415632247925,
+     "identique": false,
+     "ecart_ref": 0.34597,
+     "quasi_egalite": false,
+     "ecart_nous": 0.3431,
+     "notre_top": [
+      [
+       " de",
+       -0.7
+      ],
+      [
+       " des",
+       -1.044
+      ],
+      [
+       " une",
+       -1.897
+      ]
+     ],
+     "top_ref": [
+      [
+       " des",
+       -0.72
+      ],
+      [
+       " de",
+       -1.066
+      ],
+      [
+       " une",
+       -1.782
+      ]
+     ]
+    },
+    {
+     "i": 31,
+     "nous": " gaz",
+     "nous_logprob": -0.00109,
+     "ref": " gaz",
+     "ref_logprob": -0.0015334316994994879,
+     "identique": true
+    }
+   ],
+   "id": "court",
+   "note": ""
+  },
+  {
+   "jetons_prompt": 37,
+   "mots": 32,
+   "identiques": 29,
+   "ecart_moyen": 0.03076091023036829,
+   "ecarts": [
+    {
+     "i": 13,
+     "nous": " d",
+     "nous_logprob": -0.70799,
+     "ref": " de",
+     "ref_logprob": -0.6171895265579224,
+     "identique": false,
+     "ecart_ref": 0.23045,
+     "quasi_egalite": true,
+     "ecart_nous": 0.04226,
+     "notre_top": [
+      [
+       " d",
+       -0.708
+      ],
+      [
+       " de",
+       -0.75
+      ],
+      [
+       " du",
+       -3.461
+      ]
+     ],
+     "top_ref": [
+      [
+       " de",
+       -0.617
+      ],
+      [
+       " d",
+       -0.848
+      ],
+      [
+       " du",
+       -3.543
+      ]
+     ]
+    },
+    {
+     "i": 20,
+     "nous": " Bot",
+     "nous_logprob": -1.43958,
+     "ref": " Root",
+     "ref_logprob": -1.583726167678833,
+     "identique": false,
+     "ecart_ref": 0.16441,
+     "quasi_egalite": true,
+     "ecart_nous": 0.2248,
+     "notre_top": [
+      [
+       " Bot",
+       -1.44
+      ],
+      [
+       " Root",
+       -1.664
+      ],
+      [
+       " Botan",
+       -2.029
+      ]
+     ],
+     "top_ref": [
+      [
+       " Root",
+       -1.584
+      ],
+      [
+       " Bot",
+       -1.748
+      ],
+      [
+       " I",
+       -1.849
+      ]
+     ]
+    },
+    {
+     "i": 26,
+     "nous": " all",
+     "nous_logprob": -1.82188,
+     "ref": " fle",
+     "ref_logprob": -1.962206244468689,
+     "identique": false,
+     "ecart_ref": 0.14167,
+     "quasi_egalite": true,
+     "ecart_nous": 0.51246,
+     "notre_top": [
+      [
+       " all",
+       -1.822
+      ],
+      [
+       " rang",
+       -1.981
+      ],
+      [
+       " fle",
+       -2.334
+      ]
+     ],
+     "top_ref": [
+      [
+       " fle",
+       -1.962
+      ],
+      [
+       " rang",
+       -2.025
+      ],
+      [
+       " all",
+       -2.104
+      ]
+     ]
+    }
+   ],
+   "texte": "Dans un jardin paisible niché au cœur d la ville, un robot nommé Bot naviguait parmi les allurs et les herbes",
+   "prompt_s": 0.086,
+   "jetons_par_s": 43.94,
+   "lignes": [
+    {
+     "i": 0,
+     "nous": "D",
+     "nous_logprob": -0.83661,
+     "ref": "D",
+     "ref_logprob": -0.8345616459846497,
+     "identique": true
+    },
+    {
+     "i": 1,
+     "nous": "ans",
+     "nous_logprob": -2e-05,
+     "ref": "ans",
+     "ref_logprob": -2.7656937163555995e-05,
+     "identique": true
+    },
+    {
+     "i": 2,
+     "nous": " un",
+     "nous_logprob": -0.27211,
+     "ref": " un",
+     "ref_logprob": -0.3470253646373749,
+     "identique": true
+    },
+    {
+     "i": 3,
+     "nous": " j",
+     "nous_logprob": -0.94614,
+     "ref": " j",
+     "ref_logprob": -0.958058774471283,
+     "identique": true
+    },
+    {
+     "i": 4,
+     "nous": "ardin",
+     "nous_logprob": -0.00128,
+     "ref": "ardin",
+     "ref_logprob": -0.0010310957441106439,
+     "identique": true
+    },
+    {
+     "i": 5,
+     "nous": " p",
+     "nous_logprob": -0.90864,
+     "ref": " p",
+     "ref_logprob": -0.8247767090797424,
+     "identique": true
+    },
+    {
+     "i": 6,
+     "nous": "ais",
+     "nous_logprob": -0.00695,
+     "ref": "ais",
+     "ref_logprob": -0.015196286141872406,
+     "identique": true
+    },
+    {
+     "i": 7,
+     "nous": "ible",
+     "nous_logprob": -6e-05,
+     "ref": "ible",
+     "ref_logprob": -7.42701449780725e-05,
+     "identique": true
+    },
+    {
+     "i": 8,
+     "nous": " nich",
+     "nous_logprob": -0.72045,
+     "ref": " nich",
+     "ref_logprob": -0.650121808052063,
+     "identique": true
+    },
+    {
+     "i": 9,
+     "nous": "é",
+     "nous_logprob": -1e-05,
+     "ref": "é",
+     "ref_logprob": -3.4570753086882178e-06,
+     "identique": true
+    },
+    {
+     "i": 10,
+     "nous": " au",
+     "nous_logprob": -0.25903,
+     "ref": " au",
+     "ref_logprob": -0.2035026103258133,
+     "identique": true
+    },
+    {
+     "i": 11,
+     "nous": " c",
+     "nous_logprob": -0.4806,
+     "ref": " c",
+     "ref_logprob": -0.5719767212867737,
+     "identique": true
+    },
+    {
+     "i": 12,
+     "nous": "œur",
+     "nous_logprob": -0.0,
+     "ref": "œur",
+     "ref_logprob": -4.0531240301788785e-06,
+     "identique": true
+    },
+    {
+     "i": 13,
+     "nous": " d",
+     "nous_logprob": -0.70799,
+     "ref": " de",
+     "ref_logprob": -0.6171895265579224,
+     "identique": false,
+     "ecart_ref": 0.23045,
+     "quasi_egalite": true,
+     "ecart_nous": 0.04226,
+     "notre_top": [
+      [
+       " d",
+       -0.708
+      ],
+      [
+       " de",
+       -0.75
+      ],
+      [
+       " du",
+       -3.461
+      ]
+     ],
+     "top_ref": [
+      [
+       " de",
+       -0.617
+      ],
+      [
+       " d",
+       -0.848
+      ],
+      [
+       " du",
+       -3.543
+      ]
+     ]
+    },
+    {
+     "i": 14,
+     "nous": " la",
+     "nous_logprob": -0.423,
+     "ref": " la",
+     "ref_logprob": -0.33215999603271484,
+     "identique": true
+    },
+    {
+     "i": 15,
+     "nous": " ville",
+     "nous_logprob": -0.06381,
+     "ref": " ville",
+     "ref_logprob": -0.04908648133277893,
+     "identique": true
+    },
+    {
+     "i": 16,
+     "nous": ",",
+     "nous_logprob": -0.12451,
+     "ref": ",",
+     "ref_logprob": -0.10416240990161896,
+     "identique": true
+    },
+    {
+     "i": 17,
+     "nous": " un",
+     "nous_logprob": -0.99868,
+     "ref": " un",
+     "ref_logprob": -0.8557882308959961,
+     "identique": true
+    },
+    {
+     "i": 18,
+     "nous": " robot",
+     "nous_logprob": -0.08221,
+     "ref": " robot",
+     "ref_logprob": -0.07224348932504654,
+     "identique": true
+    },
+    {
+     "i": 19,
+     "nous": " nommé",
+     "nous_logprob": -0.11882,
+     "ref": " nommé",
+     "ref_logprob": -0.10087510198354721,
+     "identique": true
+    },
+    {
+     "i": 20,
+     "nous": " Bot",
+     "nous_logprob": -1.43958,
+     "ref": " Root",
+     "ref_logprob": -1.583726167678833,
+     "identique": false,
+     "ecart_ref": 0.16441,
+     "quasi_egalite": true,
+     "ecart_nous": 0.2248,
+     "notre_top": [
+      [
+       " Bot",
+       -1.44
+      ],
+      [
+       " Root",
+       -1.664
+      ],
+      [
+       " Botan",
+       -2.029
+      ]
+     ],
+     "top_ref": [
+      [
+       " Root",
+       -1.584
+      ],
+      [
+       " Bot",
+       -1.748
+      ],
+      [
+       " I",
+       -1.849
+      ]
+     ]
+    },
+    {
+     "i": 21,
+     "nous": " navig",
+     "nous_logprob": -1.26107,
+     "ref": " navig",
+     "ref_logprob": -1.164251446723938,
+     "identique": true
+    },
+    {
+     "i": 22,
+     "nous": "u",
+     "nous_logprob": -0.00485,
+     "ref": "u",
+     "ref_logprob": -0.005260691046714783,
+     "identique": true
+    },
+    {
+     "i": 23,
+     "nous": "ait",
+     "nous_logprob": -1e-05,
+     "ref": "ait",
+     "ref_logprob": -9.89442014542874e-06,
+     "identique": true
+    },
+    {
+     "i": 24,
+     "nous": " parmi",
+     "nous_logprob": -1.01423,
+     "ref": " parmi",
+     "ref_logprob": -1.020716667175293,
+     "identique": true
+    },
+    {
+     "i": 25,
+     "nous": " les",
+     "nous_logprob": -0.03212,
+     "ref": " les",
+     "ref_logprob": -0.03125856816768646,
+     "identique": true
+    },
+    {
+     "i": 26,
+     "nous": " all",
+     "nous_logprob": -1.82188,
+     "ref": " fle",
+     "ref_logprob": -1.962206244468689,
+     "identique": false,
+     "ecart_ref": 0.14167,
+     "quasi_egalite": true,
+     "ecart_nous": 0.51246,
+     "notre_top": [
+      [
+       " all",
+       -1.822
+      ],
+      [
+       " rang",
+       -1.981
+      ],
+      [
+       " fle",
+       -2.334
+      ]
+     ],
+     "top_ref": [
+      [
+       " fle",
+       -1.962
+      ],
+      [
+       " rang",
+       -2.025
+      ],
+      [
+       " all",
+       -2.104
+      ]
+     ]
+    },
+    {
+     "i": 27,
+     "nous": "urs",
+     "nous_logprob": -0.00011,
+     "ref": "urs",
+     "ref_logprob": -4.673113289754838e-05,
+     "identique": true
+    },
+    {
+     "i": 28,
+     "nous": " et",
+     "nous_logprob": -0.15327,
+     "ref": " et",
+     "ref_logprob": -0.08857163786888123,
+     "identique": true
+    },
+    {
+     "i": 29,
+     "nous": " les",
+     "nous_logprob": -0.06015,
+     "ref": " les",
+     "ref_logprob": -0.03391822800040245,
+     "identique": true
+    },
+    {
+     "i": 30,
+     "nous": " her",
+     "nous_logprob": -0.22206,
+     "ref": " her",
+     "ref_logprob": -0.22079816460609436,
+     "identique": true
+    },
+    {
+     "i": 31,
+     "nous": "bes",
+     "nous_logprob": -0.00014,
+     "ref": "bes",
+     "ref_logprob": -0.0001119437874876894,
+     "identique": true
+    }
+   ],
+   "id": "histoire",
+   "note": ""
+  },
+  {
+   "jetons_prompt": 52,
+   "mots": 32,
+   "identiques": 31,
+   "ecart_moyen": 0.0044343675959370695,
+   "ecarts": [
+    {
+     "i": 19,
+     "nous": " en",
+     "nous_logprob": -0.65892,
+     "ref": ",",
+     "ref_logprob": -0.7032987475395203,
+     "identique": false,
+     "ecart_ref": 0.00338,
+     "quasi_egalite": true,
+     "ecart_nous": 0.09695,
+     "notre_top": [
+      [
+       " en",
+       -0.659
+      ],
+      [
+       ",",
+       -0.756
+      ],
+      [
+       " tout",
+       -4.506
+      ]
+     ],
+     "top_ref": [
+      [
+       ",",
+       -0.703
+      ],
+      [
+       " en",
+       -0.707
+      ],
+      [
+       " tout",
+       -4.597
+      ]
+     ]
+    }
+   ],
+   "texte": "Voici une fonction Python qui vérifie si une chaîne est un palindrome en en ignorant les espaces, la ponctuation et",
+   "prompt_s": 0.09,
+   "jetons_par_s": 44.76,
+   "lignes": [
+    {
+     "i": 0,
+     "nous": "V",
+     "nous_logprob": -0.01273,
+     "ref": "V",
+     "ref_logprob": -0.009407825767993927,
+     "identique": true
+    },
+    {
+     "i": 1,
+     "nous": "o",
+     "nous_logprob": -0.00437,
+     "ref": "o",
+     "ref_logprob": -0.0027656618040055037,
+     "identique": true
+    },
+    {
+     "i": 2,
+     "nous": "ici",
+     "nous_logprob": -0.0,
+     "ref": "ici",
+     "ref_logprob": -1.1920928955078125e-07,
+     "identique": true
+    },
+    {
+     "i": 3,
+     "nous": " une",
+     "nous_logprob": -7e-05,
+     "ref": " une",
+     "ref_logprob": -3.480972009128891e-05,
+     "identique": true
+    },
+    {
+     "i": 4,
+     "nous": " fonction",
+     "nous_logprob": -1e-05,
+     "ref": " fonction",
+     "ref_logprob": -1.4424427718040533e-05,
+     "identique": true
+    },
+    {
+     "i": 5,
+     "nous": " Python",
+     "nous_logprob": -0.0002,
+     "ref": " Python",
+     "ref_logprob": -0.0001356693683192134,
+     "identique": true
+    },
+    {
+     "i": 6,
+     "nous": " qui",
+     "nous_logprob": -0.55585,
+     "ref": " qui",
+     "ref_logprob": -0.46790194511413574,
+     "identique": true
+    },
+    {
+     "i": 7,
+     "nous": " v",
+     "nous_logprob": -0.03889,
+     "ref": " v",
+     "ref_logprob": -0.03055037185549736,
+     "identique": true
+    },
+    {
+     "i": 8,
+     "nous": "ér",
+     "nous_logprob": -0.0,
+     "ref": "ér",
+     "ref_logprob": 0.0,
+     "identique": true
+    },
+    {
+     "i": 9,
+     "nous": "ifie",
+     "nous_logprob": -0.0,
+     "ref": "ifie",
+     "ref_logprob": -5.960482212685747e-06,
+     "identique": true
+    },
+    {
+     "i": 10,
+     "nous": " si",
+     "nous_logprob": -5e-05,
+     "ref": " si",
+     "ref_logprob": -2.9445127438521013e-05,
+     "identique": true
+    },
+    {
+     "i": 11,
+     "nous": " une",
+     "nous_logprob": -1e-05,
+     "ref": " une",
+     "ref_logprob": -3.933914285880746e-06,
+     "identique": true
+    },
+    {
+     "i": 12,
+     "nous": " cha",
+     "nous_logprob": -7e-05,
+     "ref": " cha",
+     "ref_logprob": -8.869564771885052e-05,
+     "identique": true
+    },
+    {
+     "i": 13,
+     "nous": "îne",
+     "nous_logprob": -0.0,
+     "ref": "îne",
+     "ref_logprob": -8.344653679159819e-07,
+     "identique": true
+    },
+    {
+     "i": 14,
+     "nous": " est",
+     "nous_logprob": -0.33802,
+     "ref": " est",
+     "ref_logprob": -0.362030953168869,
+     "identique": true
+    },
+    {
+     "i": 15,
+     "nous": " un",
+     "nous_logprob": -0.00031,
+     "ref": " un",
+     "ref_logprob": -0.0005138047854416072,
+     "identique": true
+    },
+    {
+     "i": 16,
+     "nous": " pal",
+     "nous_logprob": -0.0,
+     "ref": " pal",
+     "ref_logprob": -5.960466182841628e-07,
+     "identique": true
+    },
+    {
+     "i": 17,
+     "nous": "ind",
+     "nous_logprob": -0.0,
+     "ref": "ind",
+     "ref_logprob": -5.960466182841628e-07,
+     "identique": true
+    },
+    {
+     "i": 18,
+     "nous": "rome",
+     "nous_logprob": -2e-05,
+     "ref": "rome",
+     "ref_logprob": -2.217317342001479e-05,
+     "identique": true
+    },
+    {
+     "i": 19,
+     "nous": " en",
+     "nous_logprob": -0.65892,
+     "ref": ",",
+     "ref_logprob": -0.7032987475395203,
+     "identique": false,
+     "ecart_ref": 0.00338,
+     "quasi_egalite": true,
+     "ecart_nous": 0.09695,
+     "notre_top": [
+      [
+       " en",
+       -0.659
+      ],
+      [
+       ",",
+       -0.756
+      ],
+      [
+       " tout",
+       -4.506
+      ]
+     ],
+     "top_ref": [
+      [
+       ",",
+       -0.703
+      ],
+      [
+       " en",
+       -0.707
+      ],
+      [
+       " tout",
+       -4.597
+      ]
+     ]
+    },
+    {
+     "i": 20,
+     "nous": " en",
+     "nous_logprob": -0.02164,
+     "ref": " en",
+     "ref_logprob": -0.018257515504956245,
+     "identique": true
+    },
+    {
+     "i": 21,
+     "nous": " ignor",
+     "nous_logprob": -0.17309,
+     "ref": " ignor",
+     "ref_logprob": -0.16970951855182648,
+     "identique": true
+    },
+    {
+     "i": 22,
+     "nous": "ant",
+     "nous_logprob": -0.0,
+     "ref": "ant",
+     "ref_logprob": 0.0,
+     "identique": true
+    },
+    {
+     "i": 23,
+     "nous": " les",
+     "nous_logprob": -0.01856,
+     "ref": " les",
+     "ref_logprob": -0.014322011731564999,
+     "identique": true
+    },
+    {
+     "i": 24,
+     "nous": " esp",
+     "nous_logprob": -0.00077,
+     "ref": " esp",
+     "ref_logprob": -0.0007927578990347683,
+     "identique": true
+    },
+    {
+     "i": 25,
+     "nous": "aces",
+     "nous_logprob": -0.0,
+     "ref": "aces",
+     "ref_logprob": -2.5033982637978625e-06,
+     "identique": true
+    },
+    {
+     "i": 26,
+     "nous": ",",
+     "nous_logprob": -0.0,
+     "ref": ",",
+     "ref_logprob": -2.3841860752327193e-07,
+     "identique": true
+    },
+    {
+     "i": 27,
+     "nous": " la",
+     "nous_logprob": -0.00018,
+     "ref": " la",
+     "ref_logprob": -0.0001264890597667545,
+     "identique": true
+    },
+    {
+     "i": 28,
+     "nous": " pon",
+     "nous_logprob": -0.0,
+     "ref": " pon",
+     "ref_logprob": -3.576279254957626e-07,
+     "identique": true
+    },
+    {
+     "i": 29,
+     "nous": "ctu",
+     "nous_logprob": -0.0,
+     "ref": "ctu",
+     "ref_logprob": -7.152559646783629e-07,
+     "identique": true
+    },
+    {
+     "i": 30,
+     "nous": "ation",
+     "nous_logprob": -0.0,
+     "ref": "ation",
+     "ref_logprob": 0.0,
+     "identique": true
+    },
+    {
+     "i": 31,
+     "nous": " et",
+     "nous_logprob": -0.00107,
+     "ref": " et",
+     "ref_logprob": -0.0002493573119863868,
+     "identique": true
+    }
+   ],
+   "id": "code",
+   "note": ""
+  }
+ ],
+ "bruts": [],
+ "vitesse": {
+  "config": "gpu",
+  "lecture_jetons": 2296,
+  "lecture_par_s": 1393.57,
+  "generation_jetons": 64,
+  "generation_par_s": 31.47,
+  "ollama": {
+   "lecture_par_s": 999.6068619353974,
+   "generation_par_s": 34.02341458988824
+  },
+  "rapports": {
+   "lecture_par_s": 1.394,
+   "generation_par_s": 0.925
+  },
+  "au_moins_0_9": true
+ }
+}

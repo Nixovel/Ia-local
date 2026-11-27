@@ -70,6 +70,41 @@ sans brouillon, experts lus sur le SSD) :
    choisit « write » comme llama.cpp. Imiter la quantification 8 bits des activations de llama.cpp sur le CPU
    (`LUMEN_EMULER_LLAMA=1`, diagnostic) ne rapproche pas les deux moteurs (94/96 aussi).
    Détails des formats et des noyaux : `docs/formats.md`, annexe B.
+5. **Flash-Next en 3 bits : IQ3_XXS** (SC117, abliterated, 76 Go ; experts gate/up en IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS
+   ou IQ3_S selon la couche, down en Q2_0 ou IQ4_NL) — ✅ sur le vrai fichier le 2026-11-26. Poids décodés identiques
+   à Strata au bit près (15 formats) ; **95/96 mots identiques à Strata** (`outils/verifier.py`, référence
+   `mesures/strata-iq3xxs-20261126-185737.json`), la seule différence étant une quasi-égalité (« brû » / « aspir »).
+   Mesures (`outils/banc.py`, mêmes questions, serveur démarré à froid ; Strata 0.2.22 `--model iq3_xxs`, 32K, sans
+   brouillon, experts lus sur le SSD) :
+
+   | Test | Strata IQ3_XXS | Lumen rapide | Lumen econome | rappel : Lumen Q2_0 (rapide) |
+   |---|---|---|---|---|
+   | Question courte | 10,6 jetons/s, 1er mot 2,4 s | **13,0**, 1,2 s | 11,4, 1,6 s | 15,6 |
+   | Histoire (500 jetons) | 10,2 | **13,7** | 10,8 | 16,1 |
+   | Code Python | 9,4 | **12,5** | 9,2 | 15,2 |
+   | Long prompt (9 739 jetons) | lu en 65 s, puis 9,5 | **lu en 52 s**, puis 11,4 | lu en 51 s, puis 9,7 | — |
+   | Tour suivant (9 732 jetons repris) | 1er mot 2,5 s, 8,5 | **1,4 s**, 11,0 | 1,8 s, 8,2 | — |
+   | Mémoire (empreinte) | 10 à 12 Go | 18,5 Gio au départ, 21,3 après | 11,4 au départ, 12,5 après | 19,7 Gio |
+
+   Mêmes textes que Strata (code et tour suivant en entier, les autres jusqu'à une quasi-égalité). Ce qui a compté :
+   les matrices denses Q6_K de ce fichier gardées en blocs GGUF (−0,6 Gio, ~5 ms de moins par jeton, et le mot 0 de
+   « court » redevenu celui de Strata), des places de taille variable dans le cache d'experts (ci-dessous) et la
+   correction d'un défaut d'`adopter` qui faussait des experts du cache après un long prompt (texte « !!!! »).
+   Profil de préchauffage : `profils/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS.npy` (`outils/profil.py
+   --calibrer`). Détails : `docs/formats.md`, annexe C.
+6. **Places de taille variable** — ✅ le 2026-11-26. Une place du cache avait la taille du plus gros expert de toutes
+   les couches (2 329 600 o) alors qu'un expert d'IQ3_XXS en pèse 1 746 133 en moyenne : 25 % de la mémoire du cache
+   perdue. Désormais une classe de places par taille d'expert (9 pour IQ3_XXS, une seule pour Q2_0 et CYBER-FROST,
+   inchangés), réparties selon le profil d'usage. Même mémoire, **+35 % d'experts en cache** ; experts lus par jeton
+   −30 % en rapide (12,3 jetons/s contre 11,7 avec la place unique, `outils/profil.py`), −15 à 20 % en econome (10,6
+   contre 9,9) ; long prompt de 2 295 jetons lu en 15,3 s au lieu de 17,4 en econome.
+7. **Réglage de mémoire à chaud** — ✅ le 2026-11-26. Passer de « rapide » à « econome » (ou l'inverse) ne redémarre
+   plus le moteur : `POST /lumen/memoire {"memoire": "econome"}` (Lumen l'appelle depuis `POST /lumen/api/reglages`
+   et répond `"applique": true`). Le cache d'experts change de taille (l'ancienne arène rendue d'abord, puis les experts
+   les plus récents relus sur le SSD ; une arène plus grande finit de se remplir en fond), la partie dense et les
+   conversations gardées restent. Mesuré avec IQ3_XXS : rapide → econome en 1,4 s (empreinte 21,3 → 12,4 Gio),
+   econome → rapide en 1,8 s (12,4 → 19,4 Gio) ; la conversation de 9 766 jetons reprend ensuite sans relire son
+   prompt (9 759 jetons repris, premier mot en 0,5 à 0,9 s). Le moteur attend la fin d'une réponse en cours.
 
 ## Lancer le moteur
 
@@ -78,12 +113,15 @@ cd moteur
 .venv/bin/python -m lumen_moteur --modele ~/modeles-geants/flash-next-q2_0/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-Q2_0-00001-of-00002.gguf --port 8081
 ```
 
-Avec CYBER-FROST : `--modele ~/modeles-ia/cyber-frost-3.8/CYBER-FROST-3.8-Q2_K_S.gguf`. Réglage de mémoire :
-`--memoire rapide` (défaut, ≈ 20 Go, cache d'experts de 14 Gio pour Flash-Next) ou `--memoire econome` (≈ 11 à
-14 Go : cache de 6,5 Gio, 2 instantanés de conversation ; Flash-Next 12,3 jetons/s au lieu de 15, empreinte 11,5
-Gio, pic 12,9 Gio), ou variable `LUMEN_MEMOIRE`. Lumen le règle (`GET`/`POST /lumen/api/reglages`). Lister les
-modèles lisibles : `.venv/bin/python -m lumen_moteur --lister ~/modeles-geants ~/modeles-ia` (JSON, en-têtes
-seulement, ~0,3 s) ; un modèle illisible est refusé au chargement avec la raison en français.
+Avec CYBER-FROST : `--modele ~/modeles-ia/cyber-frost-3.8/CYBER-FROST-3.8-Q2_K_S.gguf` ; avec Flash-Next en 3 bits :
+`--modele ~/modeles-geants/flash-next-iq3_xxs/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS-00001-of-00002.gguf`.
+Réglage de mémoire : `--memoire rapide` (défaut, ≈ 20 Go, cache d'experts de 14 Gio pour Flash-Next) ou
+`--memoire econome` (≈ 11 à 14 Go : cache de 6,5 Gio, 2 instantanés de conversation ; Flash-Next 12,3 jetons/s au lieu
+de 15, empreinte 11,5 Gio, pic 12,9 Gio), ou variable `LUMEN_MEMOIRE` ; changeable à chaud, moteur lancé
+(`POST /lumen/memoire`). Lumen le règle (`GET`/`POST /lumen/api/reglages`, appliqué tout de suite). Lister les
+modèles lisibles : `.venv/bin/python -m lumen_moteur --lister ~/modeles-geants ~/modeles-ia` (ces dossiers plus
+`~/.lumen/modeles` ; JSON, en-têtes seulement, ~0,3 s, sans MLX) ; un modèle illisible est refusé au chargement avec
+la raison en français.
 
 Vérifier les réponses contre Strata : `.venv/bin/python outils/verifier.py` (contre llama.cpp pour CYBER-FROST :
 `--modele … --reference mesures/cyberfrost-llama-….json`). Mesurer un serveur (Strata ou le
@@ -94,10 +132,11 @@ cache froid et chaud, prompt de 2 300 jetons, mémoire) : `.venv/bin/python outi
 ## Organisation
 
 - `lumen_moteur/` : le moteur (Python + MLX + noyaux Metal).
-  - `gguf.py` (lecture du fichier), `quants.py` (17 formats de poids, identiques à Strata au bit près, et passages
-    sans perte vers l'affine de MLX), `poids.py` (poids par couche), `cache_experts.py` (experts en mémoire, de
+  - `gguf.py` (lecture du fichier), `quants.py` (24 formats de poids, i-quants IQ1/IQ2/IQ3 compris, identiques à
+    Strata au bit près, et passages sans perte vers l'affine de MLX), `grilles_iq.py` (grilles des i-quants de ggml),
+    `poids.py` (poids par couche), `cache_experts.py` (experts en mémoire, places de taille variable par classe, de
     taille et de format lus dans l'en-tête, lus sur le SSD à la demande), `noyaux.py` (noyaux Metal maison : un
-    « chargeur » par format — 16 formats — pour les GEMV, les déquantifications et le MoE de n'importe quel trio de
+    « chargeur » par format — 23 formats — pour les GEMV, les déquantifications et le MoE de n'importe quel trio de
     formats ; MoE Q2_0 historique), `catalogue.py` (ce que le moteur sait lire : diagnostic et liste des modèles) ;
   - `blocs/` : `gdn.py` (Gated DeltaNet), `qsa.py` (attention complète + indexeur), `hyper.py` (4 flux),
     `ple.py` (table n-gram), `moe.py` (experts), `entree_sortie.py` ;
@@ -118,6 +157,11 @@ comprendre le format et l'architecture, et à comparer les résultats : on n'en 
 ```bash
 cd moteur
 /opt/homebrew/bin/python3 -m venv .venv
-.venv/bin/pip install mlx numpy
+.venv/bin/pip install -r requirements-mac.txt
 .venv/bin/python -m unittest discover -s tests
 ```
+
+`requirements-mac.txt` fige les versions avec lesquelles le moteur est testé et mesuré (MLX compris) ; `install.sh`
+installe les mêmes. Sous Linux et Windows, `requirements-linux.txt` et `requirements-windows.txt` installent la partie
+commune, sans MLX (liste des modèles, tokeniseurs, gabarits, serveur, générateur, téléchargements) : le calcul sur PC
+viendra avec ggml (`docs/multiplateforme.md`).

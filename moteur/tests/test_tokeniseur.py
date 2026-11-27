@@ -4,7 +4,11 @@ import unittest
 
 from lumen_moteur.gguf import ouvrir
 from lumen_moteur.tokeniseur import Tokeniseur
-from test_gguf import MODELE
+
+try:
+    from test_gguf import MODELE
+except ImportError:                      # lancé depuis moteur/ : python -m unittest tests.test_tokeniseur
+    from tests.test_gguf import MODELE
 
 # Gabarit Qwen3.8 d'un message utilisateur, réponse sans réflexion
 GABARIT = "<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"

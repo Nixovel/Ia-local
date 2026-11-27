@@ -1,20 +1,24 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
-import { useMemo, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useState, type CSSProperties } from 'react'
 import {
-  Activity, Brain, Check, Cpu, Download, HardDrive, Layers, Lightbulb, LoaderCircle, MessageSquare, PanelLeft, Play, RefreshCw, Scale,
+  Activity, Brain, Check, Clock, Cpu, Download, HardDrive, Layers, Lightbulb, LoaderCircle, MemoryStick, MessageSquare, PanelLeft, Play, RefreshCw, Scale,
   Search, Sparkles, Square, Target, Trash, X, Zap, type LucideIcon,
 } from 'lucide-react'
-import { DEFAULT_SETTINGS, thinkModeOf, toast, useStore } from '../store'
-import { isLocalEngineModel, ollama, type ModelInfo, type RunningModel } from '../lib/ollama'
-import { capabilityTags, formatCtx, modelSubtitle, prettyName, supportsThinking } from '../lib/models'
+import { thinkModeOf, toast, useStore } from '../store'
+import { isStrataModel, ollama, type ModelInfo, type RunningModel } from '../lib/ollama'
+import { useMemoireMoteur } from '../lib/moteurMemoire'
+import { MemoireBadge, MemoireBascule } from '../components/MemoireMoteur'
+import { capabilityTags, formatCtx, isGiantModel, modelSubtitle, prettyName, supportsThinking } from '../lib/models'
 import {
-  CATALOG, CATEGORY_HINT, CATEGORY_LABEL, describeMachine, FIT_INFO, fitHint, fitOf, fluidLimit, GiB, memoryGB, recommend, useHardware, useLiveUsage, VARIANT_LABEL, variantOf,
-  type CatalogModel, type Category, type Fit, type SystemInfo, type Variant,
+  BIENTOT_MOTEUR, CATALOG, CATALOGUE_MOTEUR, catalogueInstalle, CATEGORY_HINT, CATEGORY_LABEL, describeMachine, FIT_INFO, fitHint, fitMoteur, fitMoteurHint, fitOf, fluidLimit, GiB, memoryGB,
+  recommend, tailleMoteurGB, useHardware, useLiveUsage, VARIANT_LABEL, variantOf,
+  type Category, type ModeleMoteurHF, type SystemInfo, type Variant,
 } from '../lib/hardware'
 import { formatBytes, fr } from '../lib/format'
 import { STRENGTHS as STRENGTH_LIST, strengthsOf } from '../lib/strengths'
 import { Button, IconButton, LetterTile, Meter, StackMeter, StatusDot, Tag, useArmed } from '../components/ui'
-import { cancelPull, startPull } from '../lib/pull'
+import { cancelPull, entreeCatalogue, pullTitle, startPull } from '../lib/pull'
+import type { PullState } from '../store'
 
 export function ModelsView() {
   const runtime = useStore((s) => s.runtime)
@@ -22,8 +26,7 @@ export function ModelsView() {
   const selectedModel = useStore((s) => s.selectedModel)
   const pulls = useStore((s) => s.pulls)
   const sidebarOpen = useStore((s) => s.sidebarOpen)
-  const baseUrl = useStore((s) => s.baseUrl)
-  const [tab, setTab] = useState<'installed' | 'discover'>('installed')
+  const [tab, setTab] = useState<'installed' | 'discover' | 'moteur'>('installed')
   const [filter, setFilter] = useState('')
   const [pullName, setPullName] = useState('')
   const [focus, setFocus] = useState('')
@@ -34,17 +37,17 @@ export function ModelsView() {
   const running = useMemo(() => new Map(runtime.running.map((r) => [r.name, r])), [runtime.running])
   const q = filter.trim().toLowerCase()
   const models = runtime.models.filter((m) => !q || m.name.toLowerCase().includes(q) || prettyName(m.name).toLowerCase().includes(q))
-  // Espace d'Ollama (~/.ollama/models) : les modèles des moteurs locaux (Strata, moteur de Lumen) sont ailleurs, et
-  // plusieurs d'entre eux peuvent lire le même fichier ; ils restent listés plus bas avec leur taille
-  const ollamaModels = runtime.models.filter((m) => !isLocalEngineModel(m.name))
-  const disk = ollamaModels.reduce((n, m) => n + m.size, 0)
+  // Espace occupé par les modèles du moteur : une fois chaque fichier (un alias, comme « mon-ia », ne prend rien en plus ;
+  // Strata lit ses propres fichiers, souvent les mêmes que ceux du moteur)
+  const fichiers = runtime.models.filter((m) => !isStrataModel(m.name) && !m.alias_de)
+  const disk = [...new Map(fichiers.map((m) => [m.digest || m.name, m.size])).values()].reduce((n, x) => n + x, 0)
+  const moteur = runtime.moteur
   const vram = runtime.running.reduce((n, r) => n + r.size_vram, 0)
   const loadedSize = runtime.running.reduce((n, r) => n + r.size, 0)
   const recent = tpsHistory.slice(-20)
   const avgTps = recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : 0
   const spark = tpsHistory.slice(-18)
   const maxSpark = Math.max(1, ...spark)
-  const installedNames = new Set(runtime.models.map((m) => m.name))
   const hw = useHardware()
   const limit = hw ? fluidLimit(hw) : null
   const heavy = hw ? runtime.models.filter((m) => fitOf(memoryGB(m), hw) === 'lourd').length : 0
@@ -57,20 +60,21 @@ export function ModelsView() {
           <div className="page-head-text">
             <h1 className="h1">Modèles locaux</h1>
             <span className="secondary">
-              {ollamaModels.length} modèles · {formatBytes(disk)} sur disque{runtime.version ? ` · Ollama ${runtime.version}` : ''}
+              {fichiers.length} modèles · {formatBytes(disk)} sur disque{runtime.version ? ` · moteur de Lumen ${runtime.version}` : ''}
             </span>
           </div>
           <form
             className="pull-form"
             onSubmit={(e) => {
               e.preventDefault()
-              void startPull(pullName)
+              // Un titre du catalogue (« Qwen3.5 4B ») ou son dépôt : l'entrée du catalogue ; sinon le nom tel quel (hf.co/…)
+              void startPull(entreeCatalogue(pullName)?.name ?? pullName.trim())
               setPullName('')
             }}
           >
             <div className="input-icon">
               <Download size={14} className="muted" />
-              <input value={pullName} onChange={(e) => setPullName(e.target.value)} placeholder="qwen2.5-coder:7b, hf.co/…" aria-label="Nom du modèle à télécharger" />
+              <input value={pullName} onChange={(e) => setPullName(e.target.value)} placeholder="Qwen3.5 4B, hf.co/auteur/dépôt:Q4_K_M…" aria-label="Modèle à télécharger depuis Hugging Face" />
             </div>
             <Button variant="primary" icon={Download} type="submit" disabled={!pullName.trim()}>
               Télécharger
@@ -105,9 +109,11 @@ export function ModelsView() {
           <LiveUsageCard modelsBytes={loadedSize} vramBytes={vram} loadedCount={runtime.running.length} />
           <div className="stat">
             <div className="stat-label"><HardDrive size={14} /><span className="overline">Espace disque</span></div>
-            <div className="stat-value"><b>{formatBytes(disk)}</b><span className="caption muted">{ollamaModels.length} modèles</span></div>
-            <Meter value={runtime.models.length ? 1 : 0} tone="info" />
-            <span className="caption muted">Dossier ~/.ollama/models</span>
+            <div className="stat-value"><b>{formatBytes(disk)}</b><span className="caption muted">{fichiers.length} modèles</span></div>
+            <Meter value={hw?.diskFreeGB != null && disk ? disk / (disk + hw.diskFreeGB * 2 ** 30) : runtime.models.length ? 1 : 0} tone="info" />
+            <span className="caption muted">
+              ~/.lumen/modeles et dossiers du moteur{hw?.diskFreeGB != null ? ` · ${fr(hw.diskFreeGB, 0)} Go libres` : ''}
+            </span>
           </div>
           <div className="stat">
             <div className="stat-label"><Activity size={14} /><span className="overline">Débit moyen</span></div>
@@ -119,7 +125,9 @@ export function ModelsView() {
           <div className="stat">
             <div className="stat-label"><StatusDot tone={runtime.connected ? 'success' : 'danger'} /><span className="overline">Runtime</span></div>
             <div className="stat-value"><b>{runtime.connected ? 'En ligne' : 'Hors ligne'}</b><span className="caption muted">{runtime.version ? `v${runtime.version}` : ''}</span></div>
-            <span className="caption muted ellipsis">{baseUrl === '/ollama' ? 'Proxy → 127.0.0.1:11434' : baseUrl}</span>
+            <span className="caption muted ellipsis" title={moteur?.python ? `Python ${moteur.python}` : undefined}>
+              Moteur de Lumen{moteur?.calcul ? ` · ${moteur.calcul}` : ''}
+            </span>
             <Button small variant="ghost" icon={RefreshCw} onClick={() => void useStore.getState().refreshRuntime(true)}>
               Actualiser
             </Button>
@@ -132,6 +140,9 @@ export function ModelsView() {
           </button>
           <button type="button" className={`tab${tab === 'discover' ? ' is-on' : ''}`} onClick={() => setTab('discover')}>
             Découvrir
+          </button>
+          <button type="button" className={`tab${tab === 'moteur' ? ' is-on' : ''}`} onClick={() => setTab('moteur')}>
+            Ton moteur
           </button>
           <span className="spacer" />
           {tab === 'discover' && (
@@ -156,9 +167,9 @@ export function ModelsView() {
             {Object.entries(pulls).map(([name, p]) => (
               <div key={name} className="trow pull-row">
                 <div className="tcell-model">
-                  <LetterTile name={name} size={34} />
+                  <LetterTile name={pullTitle(name)} size={34} />
                   <div className="tcell-name">
-                    <span className="label ellipsis">{prettyName(name)}</span>
+                    <span className="label ellipsis" title={name}>{pullTitle(name)}</span>
                     <span className={`caption ${p.error ? 'danger' : 'muted'} ellipsis`}>{p.error ?? p.status}</span>
                   </div>
                 </div>
@@ -180,7 +191,11 @@ export function ModelsView() {
           </div>
         )}
 
-        {tab === 'installed' ? (
+        {tab === 'installed' && runtime.models.some(isGiantModel) && <MoteurMemoireBand />}
+
+        {tab === 'moteur' ? (
+          <TonMoteur hw={hw} />
+        ) : tab === 'installed' ? (
           <div className="table">
             <div className="thead overline">
               <span>Modèle</span>
@@ -193,7 +208,11 @@ export function ModelsView() {
             ))}
             {!models.length && (
               <div className="empty">
-                {runtime.connected === false ? "Ollama est injoignable — lancez « ollama serve »." : q ? 'Aucun modèle ne correspond.' : 'Aucun modèle installé. Téléchargez-en un depuis « Découvrir ».'}
+                {runtime.connected === false
+                  ? 'Le moteur de Lumen ne répond pas — relancez Lumen (« lumen » ou « npm run dev »).'
+                  : q
+                    ? 'Aucun modèle ne correspond.'
+                    : 'Aucun modèle installé. Téléchargez-en un depuis « Découvrir ».'}
               </div>
             )}
           </div>
@@ -214,16 +233,15 @@ export function ModelsView() {
                   </span>
                 )}
                 <div className="reco-grid">
-                  {recommend(hw, variant).map(({ category, model, fit, primary }) => (
-                    <CatalogCard
+                  {recommend(hw, variant).map(({ category, model, primary }) => (
+                    <MoteurCard
                       key={category}
-                      d={model}
-                      fit={fit}
+                      m={model}
                       hw={hw}
                       kicker={CATEGORY_LABEL[category]}
                       note={primary ? undefined : CATEGORY_HINT[category]}
-                      installed={installedNames.has(model.name)}
-                      pulling={!!pulls[model.name]}
+                      installe={catalogueInstalle(model, runtime.models)}
+                      pull={pulls[model.name]}
                     />
                   ))}
                 </div>
@@ -241,15 +259,7 @@ export function ModelsView() {
             {cat !== 'all' && <span className="caption muted">{CATEGORY_HINT[cat]}{cat === 'image' ? '. ' + IMAGE_NOTE : ''}</span>}
             <div className="discover-grid">
               {CATALOG.filter((d) => variantOf(d) === variant && (cat === 'all' || d.category === cat || d.alsoFor?.includes(cat))).map((d) => (
-                <CatalogCard
-                  key={d.name}
-                  d={d}
-                  fit={hw ? fitOf(d.sizeGB, hw) : null}
-                  hw={hw}
-                  kicker={CATEGORY_LABEL[d.category]}
-                  installed={installedNames.has(d.name)}
-                  pulling={!!pulls[d.name]}
-                />
+                <MoteurCard key={d.name} m={d} hw={hw} kicker={CATEGORY_LABEL[d.category]} installe={catalogueInstalle(d, runtime.models)} pull={pulls[d.name]} />
               ))}
             </div>
           </>
@@ -257,6 +267,37 @@ export function ModelsView() {
       </div>
 
       {current && runtime.models.some((m) => m.name === current) && <SettingsPanel name={current} />}
+    </div>
+  )
+}
+
+/**
+ * Bandeau du moteur de Lumen : son mode mémoire, commun à ses modèles géants (Flash-Next, CYBER-FROST), à changer ici.
+ * Moteur en marche : changé à chaud (à défaut, le moteur redémarre) ; arrêté : servira au prochain démarrage.
+ */
+function MoteurMemoireBand() {
+  const { etat } = useMemoireMoteur()
+  const tourne = useStore((s) => s.runtime.running.some((r) => isGiantModel(s.runtime.models.find((m) => m.name === r.name))))
+  const texte =
+    etat === 'indisponible'
+      ? 'Réglage indisponible : le serveur de Lumen ne répond pas sur /lumen.'
+      : etat === 'changement'
+        ? 'Changement du mode…'
+        : tourne
+          ? 'Un modèle géant tourne : le changement s’applique tout de suite.'
+          : 'Aucun modèle géant chargé : le mode choisi servira à son prochain démarrage.'
+  return (
+    <div className="engine-mem">
+      <span className="machine-icon">
+        <MemoryStick size={18} strokeWidth={1.6} />
+      </span>
+      <div className="tcell-name">
+        <span className="label">Mémoire du moteur de Lumen</span>
+        <span className="caption muted" aria-live="polite">
+          Pour les modèles géants (Flash-Next, CYBER-FROST) · {texte}
+        </span>
+      </div>
+      {etat !== 'indisponible' && <MemoireBascule />}
     </div>
   )
 }
@@ -336,42 +377,358 @@ function expiry(r: RunningModel) {
 }
 
 const IMAGE_NOTE =
-  "Ollama ne génère plus d'images de type photo (fonction retirée en juillet 2026) : ces modèles dessinent en vectoriel, et le dessin s'affiche directement dans la conversation (téléchargeable en SVG ou PNG)."
+  "Lumen ne génère pas d'images de type photo : ces modèles dessinent en vectoriel, et le dessin s'affiche directement dans la conversation (téléchargeable en SVG ou PNG)."
 
-function CatalogCard({ d, fit, hw, kicker, note, installed, pulling }: { d: CatalogModel; fit: Fit | null; hw: SystemInfo | null; kicker: string; note?: string; installed: boolean; pulling: boolean }) {
+// ---------- « Ton moteur » : le catalogue du moteur de Lumen, sa bibliothèque (~/.lumen/modeles) et ce qui arrive bientôt
+
+/** Un modèle de la bibliothèque du moteur, tel que GET /lumen/api/bibliotheque le décrit (agent/strata.ts). */
+type EntreeBiblio = {
+  name: string
+  identifiant: string | null
+  titre: string | null
+  architecture: string | null
+  size: number
+  origine: 'telecharge' | 'ollama' | 'dossier'
+  dossier: string
+  pris_en_charge: boolean
+  raison: string | null
+  vision: boolean
+  supprimable: boolean
+  calibration: string | null
+}
+type Reprise = { etat: 'jamais' | 'en_cours' | 'fait' | 'erreur' | 'desactive' | 'sans_ollama' | 'attente'; date: string | null; vus: number; nouveaux: number; erreur?: string }
+type Bibliotheque = {
+  dossier: string
+  modeles: EntreeBiblio[]
+  bientot: EntreeBiblio[]
+  reprise: Reprise
+  calibration: { etat: 'libre' | 'en_cours'; modele: string | null }
+}
+
+/** La bibliothèque du moteur, relue toutes les 15 s (page visible) et quand `cle` change (téléchargement fini, suppression). */
+function useBibliotheque(cle: string) {
+  const [b, setB] = useState<Bibliotheque | null>(null)
+  const [erreur, setErreur] = useState(false)
+  const [tour, setTour] = useState(0)
+  useEffect(() => {
+    let vivant = true
+    const lire = () => {
+      if (document.hidden) return
+      fetch('/lumen/api/bibliotheque', { signal: AbortSignal.timeout(10_000) })
+        .then((r) => (r.ok ? (r.json() as Promise<Bibliotheque>) : Promise.reject(new Error(String(r.status)))))
+        .then(
+          (x) => {
+            if (!vivant) return
+            setB(x)
+            setErreur(false)
+          },
+          () => vivant && setErreur(true),
+        )
+    }
+    lire()
+    const id = setInterval(lire, 15_000)
+    return () => {
+      vivant = false
+      clearInterval(id)
+    }
+  }, [cle, tour])
+  return { b, erreur, relire: () => setTour((t) => t + 1) }
+}
+
+function TonMoteur({ hw }: { hw: SystemInfo | null }) {
+  const pulls = useStore((s) => s.pulls)
+  const models = useStore((s) => s.runtime.models)
+  const { b, erreur, relire } = useBibliotheque(`${Object.keys(pulls).sort().join()}|${models.length}`)
+  const prets = b?.modeles ?? []
+  const octets = prets.reduce((n, e) => n + e.size, 0)
   return (
-    <div className={`discover-card${fit === 'lourd' ? ' is-heavy' : ''}`}>
+    <>
+      <section className="reco">
+        <div className="row">
+          <Cpu size={15} className="accent" />
+          <span className="label">Ton moteur</span>
+          <span className="caption muted">— tous les modèles tournent dans le moteur de Lumen, sur cet ordinateur</span>
+        </div>
+        <span className="caption muted">
+          Bibliothèque : {b?.dossier ?? '~/.lumen/modeles'}
+          {b ? ` · ${prets.length} modèles prêts · ${formatBytes(octets)}` : ''}
+          {hw?.diskFreeGB != null ? ` · ${fr(hw.diskFreeGB, 0)} Go libres` : ''}. Téléchargés depuis Hugging Face, vérifiés (SHA-256) et préparés
+          d'eux-mêmes : prêts à la fin du téléchargement, sans rien régler. Coupure ou annulation : le téléchargement reprend là où il s'était arrêté.
+        </span>
+        {b?.calibration.etat === 'en_cours' && (
+          <span className="caption accent">
+            Calibration du profil d'experts en cours{b.calibration.modele ? ` (${b.calibration.modele})` : ''} : elle s'interrompt d'elle-même dès que vous
+            envoyez un message.
+          </span>
+        )}
+        {erreur && <span className="caption danger">Bibliothèque du moteur injoignable : le serveur de Lumen ne répond pas sur /lumen.</span>}
+        <span className="overline">Modèles géants (experts lus sur le SSD, Mac à puce Apple)</span>
+        <div className="discover-grid">
+          {CATALOGUE_MOTEUR.filter((m) => m.geant).map((m) => (
+            <MoteurCard
+              key={m.name}
+              m={m}
+              hw={hw}
+              installe={catalogueInstalle(m, models)}
+              // Rangé à la main ailleurs que dans la bibliothèque (~/modeles-geants…) : il se gère là, pas depuis Lumen
+              supprimable={b?.modeles.find((e) => e.name === catalogueInstalle(m, models)?.name)?.supprimable ?? false}
+              pull={pulls[m.name]}
+              apres={relire}
+            />
+          ))}
+        </div>
+      </section>
+
+      <section className="reco">
+        <div className="row">
+          <Clock size={15} className="accent" />
+          <span className="label">Bientôt avec ton moteur</span>
+          <span className="caption muted">— le moteur les lira dès que leur architecture sera écrite</span>
+        </div>
+        {b && b.bientot.length > 0 && (
+          <>
+            <span className="caption muted">Sur cet ordinateur, déjà rangés dans la bibliothèque, mais pas encore lisibles par le moteur :</span>
+            <div className="table">
+              {b.bientot.map((e) => (
+                <BientotRow key={`${e.name}|${e.dossier}`} e={e} apres={relire} />
+              ))}
+            </div>
+          </>
+        )}
+        <Reprise reprise={b?.reprise} apres={relire} />
+        <div className="table">
+          <div className="thead overline">
+            <span>Familles</span>
+            <span>Étape</span>
+            <span className="col-caps">Architecture</span>
+            <span>Statut</span>
+          </div>
+          {BIENTOT_MOTEUR.map((f) => (
+            <div key={f.architectures} className="trow" style={{ cursor: 'default' }}>
+              <span className="label-sm ellipsis" title={f.familles}>{f.familles}</span>
+              <span className="mono-sm secondary">{f.lot}</span>
+              <span className="caption muted ellipsis col-caps" title={f.architectures}>{f.architectures}</span>
+              <span>
+                <Tag tone="info">Bientôt</Tag>
+              </span>
+            </div>
+          ))}
+        </div>
+      </section>
+    </>
+  )
+}
+
+/**
+ * Un modèle du catalogue : titre, usage, taille, palier de mémoire, dépôt et révision figée ; téléchargement (progression,
+ * annulation) ou, s'il est déjà là (sous son nom, ou le même fichier sous un autre nom), sa suppression.
+ */
+function MoteurCard({ m, hw, installe, supprimable = true, pull, kicker, note, apres }: {
+  m: ModeleMoteurHF
+  hw: SystemInfo | null
+  installe?: ModelInfo
+  supprimable?: boolean
+  pull?: PullState
+  kicker?: string
+  note?: string
+  apres?: () => void
+}) {
+  const fit = hw ? fitMoteur(m, hw) : null
+  const taille = tailleMoteurGB(m)
+  const [armed, trigger] = useArmed()
+  const [occupe, setOccupe] = useState(false)
+  const enCours = !!pull && !pull.error
+  const manque = !installe && !enCours && hw?.diskFreeGB != null && hw.diskFreeGB < taille + 1
+  const supprimer = async () => {
+    if (!installe) return
+    setOccupe(true)
+    try {
+      await ollama.remove(installe.name)
+      toast(`${m.titre} supprimé`, 'success')
+      await useStore.getState().refreshRuntime(true)
+      apres?.()
+    } catch (e) {
+      toast((e as Error).message, 'danger')
+    } finally {
+      setOccupe(false)
+    }
+  }
+  return (
+    <div className={`discover-card${fit === 'lourd' && !installe ? ' is-heavy' : ''}`}>
       <div className="row">
-        <LetterTile name={d.name} size={34} />
+        <LetterTile name={m.titre} size={34} />
         <div className="tcell-name">
-          <span className="label">{d.name}</span>
+          <span className="label">{m.titre}</span>
           <span className="caption muted">
-            {kicker} · ≈ {fr(d.sizeGB, 1)} Go
+            {kicker ? `${kicker} · ` : ''}≈ {fr(taille, 1)} Go · {m.ramMinGB} Go de mémoire{m.ramRapideGB > m.ramMinGB ? ` (${m.ramRapideGB} conseillés)` : ''}
           </span>
         </div>
         <span className="spacer" />
         {fit && hw && (
-          <span title={fitHint(fit, hw)}>
+          <span title={fitMoteurHint(fit, m, hw)}>
             <Tag tone={FIT_INFO[fit].tone}>{FIT_INFO[fit].label}</Tag>
           </span>
         )}
       </div>
-      <span className="secondary">{note ? `${note} — ${d.desc.toLowerCase()}` : d.desc}</span>
+      <span className="secondary">{note ? `${note} — ${m.desc.charAt(0).toLowerCase()}${m.desc.slice(1)}` : m.desc}</span>
+      <span className="caption muted ellipsis" title={`${m.depot}, révision ${m.revision}${m.licence ? `, licence ${m.licence}` : ''}`}>
+        hf.co/{m.depot} · {m.architecture} · révision {m.revision.slice(0, 7)}
+      </span>
+      {enCours && pull && (
+        <div className="progress-cell">
+          <div className="row">
+            <span className="caption muted ellipsis">{pull.status}</span>
+            <span className="spacer" />
+            {pull.total ? <span className="mono-sm accent">{Math.floor(((pull.completed ?? 0) / pull.total) * 100)} %</span> : null}
+          </div>
+          <Meter value={pull.total ? (pull.completed ?? 0) / pull.total : 0} />
+          <span className="mono-sm secondary">{pull.total ? `${formatBytes(pull.completed ?? 0)} / ${formatBytes(pull.total)}` : '…'}</span>
+        </div>
+      )}
+      {pull?.error && <span className="caption danger">{pull.error}</span>}
+      {manque && hw?.diskFreeGB != null && (
+        <span className="caption danger">
+          Pas assez de place sur le disque : il faut ≈ {fr(taille + 1, 0)} Go libres, il en reste {fr(hw.diskFreeGB, 0)}.
+        </span>
+      )}
       <div className="row tag-row">
-        {d.tags.map((t) => (
+        {m.tags.map((t) => (
           <Tag key={t.label} tone={t.tone}>
             {t.label}
           </Tag>
         ))}
         <span className="spacer" />
-        {installed ? (
-          <Tag tone="success">Installé</Tag>
+        {installe ? (
+          <>
+            <Tag tone="success">Installé</Tag>
+            {supprimable && (
+              <IconButton
+                icon={occupe ? LoaderCircle : Trash}
+                label={armed ? 'Cliquer à nouveau pour supprimer du disque' : 'Supprimer'}
+                className={armed ? 'is-danger' : ''}
+                disabled={occupe}
+                onClick={() => {
+                  if (trigger()) void supprimer()
+                }}
+              />
+            )}
+          </>
+        ) : enCours ? (
+          <Button small variant="ghost" icon={X} onClick={() => cancelPull(m.name)}>
+            Annuler
+          </Button>
         ) : (
-          <Button small variant={fit === 'lourd' ? 'ghost' : 'secondary'} icon={pulling ? LoaderCircle : Download} disabled={pulling} onClick={() => void startPull(d.name)}>
-            {pulling ? 'En cours' : 'Télécharger'}
+          <Button
+            small
+            variant={fit === 'lourd' ? 'ghost' : 'secondary'}
+            icon={Download}
+            onClick={() => {
+              if (pull?.error) useStore.getState().setPull(m.name, null)
+              void startPull(m.name)
+            }}
+          >
+            {pull?.error ? 'Réessayer' : 'Télécharger'}
           </Button>
         )}
       </div>
+      {installe && installe.name !== m.name && <span className="caption muted">Déjà là sous le nom « {prettyName(installe.name)} » (même fichier).</span>}
+    </div>
+  )
+}
+
+function BientotRow({ e, apres }: { e: EntreeBiblio; apres: () => void }) {
+  const [armed, trigger] = useArmed()
+  const [occupe, setOccupe] = useState(false)
+  const nom = e.identifiant ?? e.titre ?? e.name
+  const supprimer = async () => {
+    setOccupe(true)
+    try {
+      await ollama.remove(e.name)
+      toast(`${prettyName(nom)} supprimé de ${e.dossier}`, 'success')
+      apres()
+    } catch (err) {
+      toast((err as Error).message, 'danger')
+    } finally {
+      setOccupe(false)
+    }
+  }
+  return (
+    <div className="trow" style={{ cursor: 'default' }}>
+      <div className="tcell-model">
+        <LetterTile name={nom} size={34} />
+        <div className="tcell-name">
+          <span className="label ellipsis" title={nom}>{prettyName(nom)}</span>
+          <span className="caption muted ellipsis" title={e.raison ?? undefined}>{e.raison ?? 'pas encore lu par le moteur'}</span>
+        </div>
+      </div>
+      <span className="mono-sm secondary">{formatBytes(e.size)}</span>
+      <div className="tcell-tags col-caps">
+        {e.architecture && <Tag>{e.architecture}</Tag>}
+        {e.vision && <Tag tone="violet">Vision</Tag>}
+      </div>
+      <div className="tcell-status">
+        <span className="label-sm muted ellipsis" title={e.dossier}>{e.origine === 'ollama' ? 'Repris d’Ollama' : e.origine === 'telecharge' ? 'Téléchargé' : e.dossier}</span>
+        <span className="spacer" />
+        {e.origine === 'telecharge' && (
+          <IconButton
+            icon={occupe ? LoaderCircle : Trash}
+            label={armed ? 'Cliquer à nouveau pour supprimer du disque' : 'Supprimer'}
+            className={armed ? 'is-danger' : ''}
+            disabled={occupe}
+            onClick={() => {
+              if (trigger()) void supprimer()
+            }}
+          />
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** La reprise des modèles d'une ancienne installation d'Ollama (agent/bibliotheque.ts) : liens physiques, rien de recopié. */
+const REPRISE: Record<Reprise['etat'], string> = {
+  jamais: "Les modèles d'Ollama n'ont pas encore été repris par le moteur.",
+  en_cours: "Reprise des modèles d'Ollama en cours…",
+  fait: '',
+  erreur: '',
+  desactive: "Reprise automatique des modèles d'Ollama désactivée (LUMEN_IMPORT_OLLAMA=0).",
+  sans_ollama: "Aucun modèle d'Ollama sur cet ordinateur.",
+  attente: "Les modèles d'Ollama seront repris au prochain démarrage de Lumen, sans rien recopier.",
+}
+
+/** Où en est la reprise des modèles d'une ancienne installation (liens physiques, aucun octet copié), et de quoi la relancer. */
+function Reprise({ reprise, apres }: { reprise?: Reprise; apres: () => void }) {
+  const [enCours, setEnCours] = useState(false)
+  if (!reprise) return null
+  const date = reprise.date ? new Date(reprise.date).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : ''
+  const texte =
+    reprise.etat === 'fait'
+      ? `Modèles d'Ollama repris par le moteur : ${reprise.vus}, sans rien recopier (liens vers ses fichiers)${date ? `, le ${date}` : ''}.`
+      : reprise.etat === 'erreur'
+        ? `Reprise des modèles d'Ollama impossible : ${reprise.erreur ?? 'erreur inconnue'}.`
+        : REPRISE[reprise.etat]
+  const relancer = async () => {
+    setEnCours(true)
+    try {
+      const r = await fetch('/lumen/api/bibliotheque/reprendre', { method: 'POST' })
+      if (!r.ok) throw new Error(`Reprise impossible (${r.status})`)
+      await useStore.getState().refreshRuntime(true)
+      apres()
+    } catch (e) {
+      toast((e as Error).message, 'danger')
+    } finally {
+      setEnCours(false)
+    }
+  }
+  return (
+    <div className="row">
+      <span className={`caption ${reprise.etat === 'erreur' ? 'danger' : 'muted'}`}>{texte}</span>
+      <span className="spacer" />
+      {reprise.etat !== 'desactive' && reprise.etat !== 'sans_ollama' && (
+        <Button small variant="ghost" icon={enCours || reprise.etat === 'en_cours' ? LoaderCircle : RefreshCw} disabled={enCours || reprise.etat === 'en_cours'} onClick={() => void relancer()}>
+          Reprendre maintenant
+        </Button>
+      )}
     </div>
   )
 }
@@ -405,7 +762,18 @@ function ModelRow({ m, run, selected, onSelect, hw }: { m: ModelInfo; run?: Runn
             <span className="label ellipsis" title={m.name}>{prettyName(m.name)}</span>
             {m.details?.quantization_level && <span className="qbadge">{m.details.quantization_level}</span>}
           </span>
-          <span className="caption muted ellipsis">{modelSubtitle(m)}</span>
+          {isGiantModel(m) ? (
+            // Mode mémoire du moteur sur la 2e ligne : le nom, souvent long, garde sa place
+            <span className="row mem-sub">
+              <MemoireBadge compact />
+              <span className="caption muted ellipsis">{modelSubtitle(m)}</span>
+            </span>
+          ) : (
+            <span className="caption muted ellipsis">
+              {m.alias_de ? `Autre nom de ${prettyName(m.alias_de)} · ` : ''}
+              {modelSubtitle(m)}
+            </span>
+          )}
         </div>
       </div>
       <span className="fit-size" title={fit && hw ? `${FIT_INFO[fit].label} — ${fitHint(fit, hw)}` : undefined}>
@@ -440,7 +808,8 @@ function ModelRow({ m, run, selected, onSelect, hw }: { m: ModelInfo; run?: Runn
           className={armed ? 'is-danger' : ''}
           disabled={!!busy}
           onClick={() => {
-            if (trigger()) void act('delete', () => ollama.remove(m.name)).then(() => toast(`${prettyName(m.name)} supprimé`, 'success'))
+            if (!trigger()) return
+            void act('delete', () => ollama.remove(m.name)).then(() => toast(`${prettyName(m.name)} supprimé`, 'success'))
           }}
         />
       </div>
@@ -532,8 +901,9 @@ function readMode(): 'simple' | 'advanced' {
 function SettingsPanel({ name }: { name: string }) {
   const info = useStore((s) => s.runtime.models.find((m) => m.name === name))
   const custom = useStore((s) => s.modelSettings[name])
-  const lowMemory = useStore((s) => s.lowMemory)
-  const st = custom ?? (lowMemory ? { ...DEFAULT_SETTINGS, num_ctx: 4096 } : DEFAULT_SETTINGS)
+  useStore((s) => s.lowMemory) // relu quand il change : il fixe le contexte par défaut
+  // Réglés par l'utilisateur, sinon ceux de la fiche du modèle (température, contexte… d'un modèle repris), sinon ceux de Lumen
+  const st = custom ?? useStore.getState().settingsFor(name)
   const { updateSettings, resetSettings, setModel, newChat } = useStore.getState()
   const overrides = useStore((s) => s.modelStrengths)
   const setModelStrengths = useStore((s) => s.setModelStrengths)

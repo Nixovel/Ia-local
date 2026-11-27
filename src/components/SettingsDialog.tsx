@@ -1,10 +1,10 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { useEffect, useRef, useState } from 'react'
-import { Check, Download, ExternalLink, FolderOpen, Globe, LoaderCircle, MapPin, Play, Plug, RefreshCw, Sparkles, Stethoscope, Trash, X } from 'lucide-react'
+import { Check, Download, ExternalLink, FolderOpen, Globe, LoaderCircle, MapPin, Play, Sparkles, Stethoscope, Trash, X } from 'lucide-react'
 import { toast, useStore } from '../store'
 import { downloadText } from '../lib/files'
 import { agentInfo } from '../lib/agent'
-import { ollamaAccount, type OllamaAccount } from '../lib/web'
+import { enregistrerClesWeb, reglagesWeb, type CleWeb, type ReglagesWeb } from '../lib/web'
 import { useHardware } from '../lib/hardware'
 import { defaultStt, defaultVoice, hasWebGPU, STT, VOICES, voiceInfo, type SttModel } from '../voice/catalog'
 import { prepareVoice, previewVoice } from '../voice/conversation'
@@ -12,17 +12,17 @@ import { useVoice } from '../voice/state'
 import { runDoctor } from '../lib/setup'
 import { removeToolByName, useToolbox } from '../lib/toolbox'
 import { AUTHOR, COPYRIGHT, REPO_URL } from '../lib/authorship'
+import { changerModeMemoire, MODES_MEMOIRE, ORDRE_MODES, useMemoireMoteur } from '../lib/moteurMemoire'
 import { Button, IconButton, Logo, useArmed, useClickOutside } from './ui'
 import { LabSettings } from './LabSettings'
+import { AccesDistantSection } from './AccesDistant'
 
 export function SettingsDialog() {
-  const baseUrl = useStore((s) => s.baseUrl)
   const count = useStore((s) => s.order.length)
   const runtime = useStore((s) => s.runtime)
   const suggestOn = useStore((s) => s.suggestModels)
   const handoff = useStore((s) => s.handoffMode)
-  const { setSettingsOpen, setBaseUrl, clearAll, setAgentCwd, setSuggestModels, setHandoffMode } = useStore.getState()
-  const [url, setUrl] = useState(baseUrl)
+  const { setSettingsOpen, clearAll, setAgentCwd, setSuggestModels, setHandoffMode } = useStore.getState()
   const [cwd, setCwd] = useState(useStore.getState().agentCwd)
   const [home, setHome] = useState('')
   useEffect(() => {
@@ -30,14 +30,20 @@ export function SettingsDialog() {
   }, [])
   const webOn = useStore((s) => s.webSearch)
   const [city, setCity] = useState(useStore.getState().userCity)
-  const [account, setAccount] = useState<OllamaAccount | null | undefined>(undefined)
-  const checkAccount = () => {
-    setAccount(undefined)
-    void ollamaAccount().then(setAccount)
-  }
+  const [web, setWeb] = useState<ReglagesWeb | null | undefined>(undefined)
+  const [cles, setCles] = useState<Record<CleWeb, string>>({ brave: '', marginalia: '', mwmbl: '' })
   useEffect(() => {
-    if (webOn) checkAccount()
+    if (webOn) reglagesWeb().then(setWeb, () => setWeb(null))
   }, [webOn])
+  const enregistrerCle = (k: CleWeb, valeur: string | null) =>
+    enregistrerClesWeb({ [k]: valeur }).then(
+      (r) => {
+        setWeb(r)
+        setCles((c) => ({ ...c, [k]: '' }))
+        toast(valeur ? 'Clé enregistrée' : 'Clé retirée', 'success')
+      },
+      (e: Error) => toast(`Recherche web : ${e.message}`, 'danger'),
+    )
   const autoTools = useStore((s) => s.autoTools)
   const vp = useStore((s) => s.voice)
   const hw = useHardware()
@@ -91,36 +97,26 @@ export function SettingsDialog() {
         </div>
 
         <section className="dialog-section">
-          <label className="label" htmlFor="ollama-url">
-            Adresse d'Ollama
-          </label>
+          <span className="label">Moteur de Lumen</span>
           <p className="caption muted">
-            « /ollama » passe par le proxy du serveur Vite vers 127.0.0.1:11434. Vous pouvez aussi indiquer une adresse directe, par
-            exemple http://localhost:11434.
+            Tous les modèles tournent dans le moteur de Lumen, sur cet ordinateur : leurs fichiers sont dans ~/.lumen/modeles, et le serveur de
+            Lumen démarre et arrête leurs processus tout seul.
           </p>
-          <div className="field-row">
-            <input id="ollama-url" className="input mono" value={url} onChange={(e) => setUrl(e.target.value)} />
-            <Button
-              variant="primary"
-              icon={Plug}
-              onClick={() => {
-                setBaseUrl(url)
-                toast('Adresse enregistrée', 'success')
-              }}
-            >
-              Connecter
-            </Button>
-          </div>
           <p className={`caption ${runtime.connected ? 'success' : runtime.connected === false ? 'danger' : 'muted'}`}>
             {runtime.connected
-              ? `Connecté · Ollama ${runtime.version} · ${runtime.models.length} modèles`
+              ? `En marche · Lumen ${runtime.version}${runtime.moteur?.calcul ? ` · calcul ${runtime.moteur.calcul}` : ''}${runtime.moteur?.python ? ` · Python ${runtime.moteur.python}` : ''} · ${runtime.models.length} modèles`
               : runtime.connected === false
                 ? runtime.error
                 : 'Connexion…'}
           </p>
+          {runtime.moteur?.installe === false && (
+            <p className="caption danger">L’environnement du moteur (moteur/.venv) est introuvable : lancez « ./install.sh » (ou install.ps1 sous Windows) dans le dossier de Lumen.</p>
+          )}
         </section>
 
         <MemoireMoteurSection />
+
+        <AccesDistantSection />
 
         <section className="dialog-section">
           <label className="label" htmlFor="agent-cwd">
@@ -186,36 +182,45 @@ export function SettingsDialog() {
                 </Button>
               </div>
               <div className="web-account">
-                <Globe size={15} className={account?.signedIn ? 'success' : 'muted'} />
+                <Globe size={15} className={web ? 'success' : 'muted'} />
                 <span className="toggle-text">
-                  {account === undefined ? (
-                    <span className="caption muted">Vérification du compte Ollama…</span>
-                  ) : account?.signedIn ? (
-                    <>
-                      <span className="label-sm">Recherche web complète active</span>
-                      <span className="caption muted">Ollama est relié au compte {account.name ?? 'ollama.com'} (recherche gratuite d'Ollama).</span>
-                    </>
-                  ) : account ? (
-                    <>
-                      <span className="label-sm">Météo prête · recherche limitée à Wikipédia</span>
-                      <span className="caption muted">
-                        Pour chercher sur tout le web, reliez Ollama à un compte gratuit ollama.com (une seule fois), puis cliquez sur
-                        « Vérifier ». Commande équivalente : « ollama signin ».
-                      </span>
-                    </>
-                  ) : (
-                    <span className="caption muted">Ollama injoignable ou trop ancien : météo et Wikipédia seulement.</span>
-                  )}
+                  <span className="label-sm">Recherche sans compte</span>
+                  <span className="caption muted">
+                    Mwmbl{web ? ` (${web.mwmbl.utilisees} / ${web.mwmbl.limite} recherches ce mois-ci)` : ''}, Wikipédia, OpenStreetMap,
+                    Open-Meteo, Stack Overflow, GitHub… Leur index est plus petit que celui des grands moteurs : l'actualité très
+                    récente et les prix du jour peuvent manquer.
+                  </span>
                 </span>
-                {account && !account.signedIn && account.signinUrl && (
-                  <Button small variant="primary" icon={ExternalLink} onClick={() => window.open(account.signinUrl, '_blank', 'noopener,noreferrer')}>
-                    Relier Ollama
-                  </Button>
-                )}
-                <Button small variant="ghost" icon={RefreshCw} onClick={checkAccount}>
-                  Vérifier
-                </Button>
               </div>
+              {(
+                [
+                  ['brave', 'Clé Brave Search (facultative)'],
+                  ['marginalia', 'Clé Marginalia (facultative)'],
+                  ['mwmbl', 'Clé Mwmbl (facultative, 2 000 recherches par mois)'],
+                ] as const
+              ).map(([k, libelle]) => (
+                <div className="field-row" key={k}>
+                  <input
+                    className="input"
+                    type="password"
+                    autoComplete="off"
+                    value={cles[k]}
+                    placeholder={web?.cles[k] ? `${libelle} : enregistrée` : libelle}
+                    aria-label={libelle}
+                    onChange={(e) => setCles((c) => ({ ...c, [k]: e.target.value }))}
+                    onKeyDown={(e) => e.key === 'Enter' && cles[k].trim() && void enregistrerCle(k, cles[k].trim())}
+                  />
+                  {web?.cles[k] && !cles[k] ? (
+                    <Button variant="ghost" icon={Trash} onClick={() => void enregistrerCle(k, null)}>
+                      Retirer
+                    </Button>
+                  ) : (
+                    <Button icon={Check} disabled={!cles[k].trim()} onClick={() => void enregistrerCle(k, cles[k].trim())}>
+                      Enregistrer
+                    </Button>
+                  )}
+                </div>
+              ))}
             </>
           )}
         </section>
@@ -355,7 +360,7 @@ export function SettingsDialog() {
           <span className="label">Diagnostic</span>
           <div className="field-row">
             <span className="caption muted">
-              Vérifie tout : Node.js, dépendances, moteurs vocaux, Ollama, et fait répondre un modèle pour de vrai. (Équivalent dans un
+              Vérifie tout : Node.js, dépendances, moteurs vocaux, moteur de Lumen, et fait répondre un modèle pour de vrai. (Équivalent dans un
               terminal : « lumen doctor ».)
             </span>
             <span className="spacer" />
@@ -411,93 +416,46 @@ export function SettingsDialog() {
   )
 }
 
-/** Mémoire du moteur de Lumen (modèles géants « lumen/… ») : rapide (≈ 20 Go) ou économe (11 à 14 Go, comme Strata). */
-type ModeMemoire = 'rapide' | 'econome'
-const MODES_MEMOIRE: { id: ModeMemoire; titre: string; detail: string }[] = [
-  {
-    id: 'rapide',
-    titre: 'Rapide (≈ 20 Go)',
-    detail: "Garde beaucoup d'experts en mémoire : ≈ 15 à 16 mots/s (Qwen3.8-Flash-Next et CYBER-FROST). À choisir quand rien d'autre de lourd ne tourne.",
-  },
-  {
-    id: 'econome',
-    titre: 'Économe (≈ 12 à 14 Go)',
-    detail: "Garde moins d'experts en mémoire et en relit davantage sur le SSD : ≈ 12 mots/s sur Qwen3.8-Flash-Next, ≈ 11 sur CYBER-FROST, et de la place pour les autres applications.",
-  },
-]
-
+/**
+ * Mémoire du moteur de Lumen (modèles géants : Flash-Next, CYBER-FROST) : rapide (≈ 20 Go) ou économe (12 à 14 Go, comme Strata).
+ * État partagé avec le sélecteur de modèles, la page « Modèles locaux » et la barre latérale (src/lib/moteurMemoire.ts).
+ */
 function MemoireMoteurSection() {
-  const [mode, setMode] = useState<ModeMemoire | null>(null)
-  const [etat, setEtat] = useState<'chargement' | 'pret' | 'indisponible' | 'enregistrement'>('chargement')
-
-  useEffect(() => {
-    let annule = false
-    fetch('/lumen/api/reglages')
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-      .then((d: { memoire?: string }) => {
-        if (annule) return
-        setMode(d.memoire === 'econome' ? 'econome' : 'rapide')
-        setEtat('pret')
-      })
-      .catch(() => !annule && setEtat('indisponible'))
-    return () => {
-      annule = true
-    }
-  }, [])
-
-  const choisir = async (m: ModeMemoire) => {
-    if (m === mode || etat !== 'pret') return
-    setEtat('enregistrement')
-    try {
-      const r = await fetch('/lumen/api/reglages', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ memoire: m }),
-      })
-      if (!r.ok) throw new Error(String(r.status))
-      const d = (await r.json().catch(() => ({}))) as { redemarrage?: boolean }
-      setMode(m)
-      toast(
-        d.redemarrage
-          ? 'Mode enregistré : le moteur de Lumen redémarre avec ce réglage'
-          : 'Mode enregistré : il servira au prochain démarrage du moteur de Lumen',
-        'success',
-      )
-    } catch {
-      toast("Impossible d'enregistrer le mode du moteur de Lumen", 'danger')
-    } finally {
-      setEtat('pret')
-    }
-  }
+  const { mode, etat, cible } = useMemoireMoteur()
 
   return (
     <section className="dialog-section">
       <span className="label">Mémoire du moteur de Lumen</span>
       <p className="caption muted">
-        Pour les modèles géants servis par le moteur de Lumen (« lumen/… » dans la liste des modèles). Le modèle entier ne tient pas en
+        Pour les modèles géants du moteur de Lumen (Qwen3.8-Flash-Next, CYBER-FROST). Le modèle entier ne tient pas en
         mémoire : le moteur en garde une partie et lit le reste sur le SSD au moment où il en a besoin.
       </p>
       {etat === 'indisponible' ? (
         <p className="caption muted">Réglage indisponible : le serveur de Lumen ne répond pas sur /lumen.</p>
       ) : (
-        MODES_MEMOIRE.map((m) => (
-          <button
-            key={m.id}
-            type="button"
-            className="toggle-row"
-            onClick={() => void choisir(m.id)}
-            aria-pressed={mode === m.id}
-            disabled={etat === 'chargement'}
-          >
-            <span className="toggle-text">
-              <span className="label-sm">{m.titre}</span>
-              <span className="caption muted">{m.detail}</span>
-            </span>
-            <span className={`switch${mode === m.id ? ' is-on' : ''}`}>
-              <i />
-            </span>
-          </button>
-        ))
+        ORDRE_MODES.map((id) => {
+          const m = MODES_MEMOIRE[id]
+          return (
+            <button
+              key={id}
+              type="button"
+              className="toggle-row"
+              onClick={() => void changerModeMemoire(id)}
+              aria-pressed={mode === id}
+              disabled={etat === 'chargement' || etat === 'changement'}
+            >
+              <span className="toggle-text">
+                <span className="label-sm">
+                  {m.nom} ({m.memoire}){etat === 'changement' && cible === id ? ' · changement…' : ''}
+                </span>
+                <span className="caption muted">{m.detail}</span>
+              </span>
+              <span className={`switch${mode === id ? ' is-on' : ''}`}>
+                <i />
+              </span>
+            </button>
+          )
+        })
       )}
     </section>
   )

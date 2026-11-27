@@ -1,0 +1,33 @@
+{
+  "name": "lumen-mobile",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Lumen mobile — discuter depuis le téléphone avec les modèles qui tournent dans Lumen sur l'ordinateur.",
+  "author": "Nixovel (https://github.com/Nixovel)",
+  "license": "SEE LICENSE IN ../LICENSE",
+  "homepage": "https://github.com/Nixovel/Ia-local",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "typecheck": "tsc -b --noEmit",
+    "ios": "vite build && cap sync ios",
+    "android": "vite build && cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/core": "^8.6.3",
+    "@capacitor/ios": "^8.6.3",
+    "@fontsource-variable/geist": "^5.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.6.3",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8"
+  }
+}

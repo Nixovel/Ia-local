@@ -148,7 +148,7 @@ function OfflineBanner() {
     <div className="banner-offline">
       <TriangleExclamationPoint size={16} />
       <span>
-        Ollama ne répond pas. Lancez <code className="inline-code">ollama serve</code> puis réessayez.
+        Le moteur de Lumen ne répond pas. Relancez Lumen (<code className="inline-code">lumen</code> ou <code className="inline-code">npm run dev</code>) puis réessayez.
       </span>
       <span className="spacer" />
       <Button small variant="secondary" onClick={() => void useStore.getState().refreshRuntime(true)}>

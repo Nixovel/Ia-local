@@ -1,103 +1,51 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 // Accès Internet des modèles (option « Recherche Internet », désactivée par défaut) : recherche, lecture de pages, météo.
-//  - Recherche et lecture : API web d'Ollama (gratuite, compte ollama.com relié avec « ollama signin »),
-//    sinon Wikipédia pour la recherche et le pont local pour lire une page.
+//  - Recherche et lecture : agent/web.ts, par le pont local, SANS COMPTE (Mwmbl, Wikipédia, Wikidata, et des sources
+//    choisies selon la question ; Brave, Marginalia ou Mwmbl avec clé, en option). Adresses locales et privées refusées.
 //  - Météo : Open-Meteo (gratuit, sans compte ni clé).
-import { getBaseUrl } from './ollama'
-import { callTool, type ToolResult } from './agent'
+import { agentInfo, resetAgentInfo, type ToolResult } from './agent'
 
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n).trimEnd()}…` : s)
-const post = (path: string, body: unknown, signal?: AbortSignal) =>
-  fetch(getBaseUrl() + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal })
-
-// ---------- Compte Ollama (débloque la recherche web complète) ----------
-export type OllamaAccount = { signedIn: true; name?: string } | { signedIn: false; signinUrl?: string }
-
-/** null = Ollama injoignable (ou trop ancien pour la recherche web). */
-export async function ollamaAccount(): Promise<OllamaAccount | null> {
-  try {
-    const r = await post('/api/me', {})
-    const body = (await r.json().catch(() => ({}))) as Record<string, unknown>
-    if (r.ok) return { signedIn: true, name: String(body.name ?? body.Name ?? body.email ?? '') || undefined }
-    if (r.status === 401) {
-      const url = typeof body.signin_url === 'string' && body.signin_url.startsWith('https://ollama.com/') ? body.signin_url : undefined
-      return { signedIn: false, signinUrl: url }
-    }
-    return null
-  } catch {
-    return null
+/** Appel au pont local (agent/web.ts) avec le jeton de session ; jeton périmé (serveur redémarré) : redemandé une fois. */
+async function pont<T>(chemin: string, corps?: unknown, retry = true): Promise<T> {
+  const { token } = await agentInfo()
+  const r = await fetch(
+    `/agent/web/${chemin}`,
+    corps === undefined
+      ? { headers: { 'x-lumen-token': token } }
+      : { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-lumen-token': token }, body: JSON.stringify(corps) },
+  )
+  if (r.status === 401 && retry) {
+    resetAgentInfo()
+    return pont<T>(chemin, corps, false)
   }
+  return (await r.json()) as T
 }
 
-const NOT_SIGNED_IN =
-  "Recherche web complète indisponible : Ollama n'est relié à aucun compte ollama.com (gratuit). L'utilisateur peut le relier dans Réglages → Recherche Internet, ou avec la commande « ollama signin »."
+const enOutil = (p: Promise<{ ok?: boolean; output?: string }>): Promise<ToolResult> =>
+  p.then(
+    (r) => ({ ok: r.ok !== false, output: String(r.output ?? '') }),
+    (e: Error) => ({ ok: false, output: `Recherche web injoignable : ${e.message}` }),
+  )
 
 // ---------- Recherche ----------
-type Hit = { title: string; url: string; content: string }
-
-async function wikipedia(query: string, max: number): Promise<Hit[]> {
-  const url = `https://fr.wikipedia.org/w/api.php?action=query&list=search&format=json&origin=*&utf8=1&srlimit=${max}&srsearch=${encodeURIComponent(query)}`
-  const r = await fetch(url)
-  if (!r.ok) throw new Error(`Wikipédia : ${r.status}`)
-  const data = (await r.json()) as { query?: { search?: { title: string; snippet: string }[] } }
-  const strip = (h: string) => new DOMParser().parseFromString(h, 'text/html').body.textContent ?? ''
-  return (data.query?.search ?? []).map((s) => ({
-    title: s.title,
-    url: `https://fr.wikipedia.org/wiki/${encodeURIComponent(s.title.replace(/ /g, '_'))}`,
-    content: strip(s.snippet),
-  }))
-}
-
-const formatHits = (query: string, hits: Hit[], note = '') =>
-  [
-    note,
-    hits.length ? `Résultats pour « ${query} » :` : `Aucun résultat pour « ${query} ».`,
-    ...hits.map((h, i) => `\n[${i + 1}] ${h.title}\n${h.url}\n${clip(h.content.replace(/\s+/g, ' ').trim(), 900)}`),
-  ]
-    .filter(Boolean)
-    .join('\n')
-
-export async function webSearch(query: string, maxResults = 5): Promise<ToolResult> {
+export function webSearch(query: string, maxResults = 5, ville = ''): Promise<ToolResult> {
   const q = query.trim()
-  if (!q) return { ok: false, output: 'Paramètre « query » manquant.' }
+  if (!q) return Promise.resolve({ ok: false, output: 'Paramètre « query » manquant.' })
   const max = Math.min(10, Math.max(1, Math.round(maxResults) || 5))
-  const r = await post('/api/experimental/web_search', { query: q, max_results: max }).catch(() => null)
-  if (r?.ok) {
-    const data = (await r.json()) as { results?: Hit[] }
-    return { ok: true, output: formatHits(q, data.results ?? []) }
-  }
-  // Pas de compte relié (ou Ollama trop ancien) : Wikipédia, pour les faits encyclopédiques
-  try {
-    const hits = await wikipedia(q, max)
-    return { ok: true, output: formatHits(q, hits, `${NOT_SIGNED_IN}\nRésultats de Wikipédia seulement (pas d'actualité).\n`) }
-  } catch (e) {
-    return { ok: false, output: `${NOT_SIGNED_IN}\nWikipédia injoignable : ${(e as Error).message}` }
-  }
+  return enOutil(pont('search', { query: q, max_results: max, ville }))
 }
 
 // ---------- Lecture d'une page ----------
-export async function webFetch(url: string): Promise<ToolResult> {
-  let u: URL
-  try {
-    u = new URL(url.trim())
-  } catch {
-    return { ok: false, output: `URL invalide : ${url}` }
-  }
-  if (!/^https?:$/.test(u.protocol)) return { ok: false, output: 'Seules les adresses http(s) sont acceptées.' }
-  const r = await post('/api/experimental/web_fetch', { url: u.href }).catch(() => null)
-  if (r?.ok) {
-    const data = (await r.json()) as { title?: string; content?: string; links?: string[] }
-    const links = (data.links ?? []).slice(0, 15)
-    return {
-      ok: true,
-      output: [`${data.title ?? u.href}\n${u.href}`, clip(data.content ?? '', 12_000), links.length ? `Liens :\n${links.join('\n')}` : '']
-        .filter(Boolean)
-        .join('\n\n'),
-    }
-  }
-  // Sans compte : le pont local télécharge la page lui-même (adresses locales et privées refusées)
-  return callTool('fetch_url', { url: u.href }, '~')
+export function webFetch(url: string): Promise<ToolResult> {
+  return enOutil(pont('fetch', { url: url.trim() }))
 }
+
+// ---------- Réglages (Réglages → Recherche Internet) : clés facultatives et quota de Mwmbl ----------
+export type CleWeb = 'brave' | 'marginalia' | 'mwmbl'
+export type ReglagesWeb = { cles: Record<CleWeb, boolean>; mwmbl: { mois: string; utilisees: number; limite: number } }
+export const reglagesWeb = () => pont<ReglagesWeb>('reglages')
+/** {"brave": "…"} enregistre la clé, {"brave": null} la retire. Les valeurs ne reviennent jamais vers l'interface. */
+export const enregistrerClesWeb = (cles: Partial<Record<CleWeb, string | null>>) => pont<ReglagesWeb>('reglages', { cles })
 
 // ---------- Météo (Open-Meteo) ----------
 const WMO: Record<number, string> = {

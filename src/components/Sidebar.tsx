@@ -3,10 +3,11 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Box, Command, Cpu, Folder, LoaderCircle, PanelLeft, Pencil, Plus, Search, Settings, Shield, ShieldCheck, Trash, X } from 'lucide-react'
 import { useStore, type Conversation } from '../store'
 import { dayGroup, formatBytes, fr } from '../lib/format'
-import { prettyName } from '../lib/models'
+import { isGiantModel, prettyName } from '../lib/models'
 import { conversationFiles } from '../lib/codeblocks'
 import { IconButton, Kbd, Logo, Meter, StackMeter, StatusDot, Tag, useArmed } from './ui'
 import { GiB, useLiveUsage } from '../lib/hardware'
+import { MemoireBadge } from './MemoireMoteur'
 import { flag, useVpn } from '../lib/vpn'
 
 const GROUP_ORDER = ["Aujourd'hui", 'Hier', '7 derniers jours', '30 derniers jours', 'Plus ancien']
@@ -238,7 +239,7 @@ function RuntimeCard() {
   const live = useLiveUsage(3000)
   const models = GiB(runtime.running.reduce((n, r) => n + r.size, 0))
   const other = live ? Math.max(0, live.ramUsedGB - models) : 0
-  const state = runtime.connected === null ? 'Connexion…' : runtime.connected ? 'Runtime local actif' : 'Ollama injoignable'
+  const state = runtime.connected === null ? 'Connexion…' : runtime.connected ? 'Moteur local actif' : 'Moteur injoignable'
 
   return (
     <button type="button" className="runtime" onClick={() => setView('models')} title="Gérer les modèles locaux">
@@ -246,7 +247,9 @@ function RuntimeCard() {
         <StatusDot tone={runtime.connected ? 'success' : runtime.connected === null ? 'neutral' : 'danger'} />
         <span className="label-sm">{state}</span>
         <span className="spacer" />
-        <span className="mono-sm muted" title="Version d'Ollama">{runtime.version ? `v${runtime.version}` : 'Ollama'}</span>
+        <span className="mono-sm muted" title={runtime.moteur?.calcul ? `Version de Lumen et de son moteur · calcul ${runtime.moteur.calcul}` : 'Version de Lumen et de son moteur'}>
+          {runtime.version ? `v${runtime.version}` : 'Lumen'}
+        </span>
       </div>
       {loaded ? (
         <>
@@ -267,15 +270,19 @@ function RuntimeCard() {
           ) : (
             <Meter value={gpu} />
           )}
-          <div className="caption muted">
-            {live ? `${fr(live.ramUsedGB, 1)} / ${fr(live.ramTotalGB, 0)} Go` : `${Math.round(gpu * 100)} % en VRAM`}
-            {live?.gpuPct != null ? ` · GPU ${live.gpuPct} %` : ''}
-            {tps ? ` · ${fr(tps, 0)} tok/s` : ''}
-            {runtime.running.length > 1 ? ` · +${runtime.running.length - 1} modèle(s)` : ''}
+          <div className="caption muted rt-usage">
+            {/* Modèle géant : le mode mémoire du moteur, à côté de la mémoire en direct (le nom du modèle garde sa place) */}
+            {isGiantModel(runtime.models.find((m) => m.name === loaded.name)) && <MemoireBadge compact />}
+            <span>
+              {live ? `${fr(live.ramUsedGB, 1)} / ${fr(live.ramTotalGB, 0)} Go` : `${Math.round(gpu * 100)} % en VRAM`}
+              {live?.gpuPct != null ? ` · GPU ${live.gpuPct} %` : ''}
+              {tps ? ` · ${fr(tps, 0)} tok/s` : ''}
+              {runtime.running.length > 1 ? ` · +${runtime.running.length - 1} modèle(s)` : ''}
+            </span>
           </div>
         </>
       ) : (
-        <div className="caption muted">{runtime.connected ? 'Aucun modèle en mémoire' : 'Lancez « ollama serve » dans un terminal'}</div>
+        <div className="caption muted">{runtime.connected ? 'Aucun modèle en mémoire' : 'Relancez Lumen : « lumen » ou « npm run dev »'}</div>
       )}
     </button>
   )

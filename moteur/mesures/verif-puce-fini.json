@@ -1,0 +1,123 @@
+{
+  "lot": "vérification sur la puce graphique après les branchements du 2026-11-26",
+  "date": "2026-11-27T00:21:00",
+  "debut": "2026-11-26T23:50",
+  "machine": "Apple M5, 32 Go",
+  "ollama_ps_vide": true,
+  "un_seul_gros_modele_a_la_fois": true,
+  "reserve_generale": "Pendant le créneau, d'autres agents modifiaient le code du moteur (outils_appel/, serveur.py, generateur.py, __main__.py, gabarit.py, tokeniseur.py, tokeniseurs/commun.py, bpe_octets.py, architectures/llama.py…, de 23:58 à 00:06 au moins) et lançaient des tests (charge moyenne 3 à 4, 5,7 à 5,9 Go d'échange). Le premier serveur de l'étape 3 (23:59) a démarré sur un état intermédiaire de ce code ; il a été arrêté et l'étape refaite. Les vitesses sont donc mesurées sur une machine chargée par moments.",
+  "etapes": [
+    {
+      "etape": 1,
+      "nom": "suite de tests (unittest discover -s tests)",
+      "resultat": "réussi",
+      "premier_passage": {"heure": "23:52", "tests": 303, "echecs": 7, "ignores": 5,
+                           "detail": "4 échecs du registre des tokeniseurs (test_tokeniseurs : test_familles, test_expressions_de_llama_cpp, test_famille_choisie_par_le_registre ×2) : les tests attendaient encore la classe historique Tokeniseur pour qwen35 ; 3 échecs test_releves_r0 qwen2 (206/207, écart déjà noté dans R0-fini.json, hors des changements listés)"},
+      "apres_correction": {"heure": "23:55", "tests": 303, "echecs": 3, "detail": "restent les 3 qwen2 206/207 (préexistants, hors des changements listés)"},
+      "final": {"heure": "00:20", "tests": 390, "echecs": 0, "ignores": 5,
+                "detail": "OK ; entre-temps un autre agent a corrigé l'écart qwen2 (tokeniseurs/commun.py) et ajouté ses tests : tous les relevés R0 sont à 207/207 (nomic 206/206), Qwen35 compris"}
+    },
+    {
+      "etape": 2,
+      "nom": "outils/verifier.py",
+      "resultat": "réussi",
+      "flash_next_q2_0": {"reference": "mesures/strata-reference-20261126-120029.json (défaut du README)", "critere": "≥ 95/96",
+                           "mots_identiques": "95/96", "par_test": {"court": "31/32", "histoire": "32/32", "code": "32/32"},
+                           "ecart_moyen_logprob": {"court": 0.0171, "histoire": 0.0313, "code": 0.0032},
+                           "seul_ecart": "mot 31 de court : « crée » / « provoque » (quasi-égalité, la même que dans le README)",
+                           "jetons_prompt": {"court": 26, "histoire": 35, "code": 47}},
+      "cyber_frost": {"reference": "mesures/cyberfrost-llama-20261126-151211.json (README)", "critere": "≥ 94/96",
+                      "mots_identiques": "94/96", "par_test": {"court": "31/32", "histoire": "31/32", "code": "32/32"},
+                      "ecart_moyen_logprob": {"court": 0.0234, "histoire": 0.0155, "code": 0.0092},
+                      "ecarts": "« The » / « \\n\\n » (court, mot 31) et « create » / « write » (histoire, mot 28) : les deux quasi-égalités du README",
+                      "jetons_prompt": {"court": 135, "histoire": 144, "code": 156}}
+    },
+    {
+      "etape": 3,
+      "nom": "chaîne complète : python -m lumen_moteur (port 8081) + outils/banc.py, puis POST /lumen/memoire",
+      "resultat": "textes justes, mémoire à chaud réussie ; vitesse à la limite du seuil (voir critere_vitesse)",
+      "premier_essai_invalide": {"heure": "23:59", "fichier": "mesures/lumen-20261127-000146.json",
+                                 "detail": "serveur démarré pendant que d'autres agents réécrivaient serveur.py / tokeniseurs : prompts de 46 jetons au lieu de 26, réponses vides (banc.py : ÉCHEC texte cassé). Le même code, une fois ces modifications finies, rend 26 jetons (vérifié hors puce) : serveur arrêté, étape refaite."},
+      "mesure_1": {"heure": "00:08", "fichier": "mesures/lumen-20261127-001050.json",
+                   "court": {"jetons_par_s": 14.99, "premier_mot_s": 1.14, "jetons": 101},
+                   "histoire": {"jetons_par_s": 15.78, "premier_mot_s": 1.07, "jetons": 500},
+                   "code": {"jetons_par_s": 14.82, "premier_mot_s": 1.53, "jetons": 345},
+                   "long": {"jetons_prompt": 13810, "premier_mot_s": 52.04, "jetons_par_s": 13.01},
+                   "suite": {"jetons_prompt": 13837, "reutilises": 13803, "premier_mot_s": 1.36, "jetons_par_s": 12.78},
+                   "moyenne_court_histoire_code": 15.2},
+      "mesure_2": {"heure": "00:18", "fichier": "mesures/lumen-verif-puce-20261127-001943.json", "note": "serveur neuf, charge moyenne 2,6 → 4,0 pendant la mesure",
+                   "court": 15.23, "histoire": 15.23, "code": 14.15, "long_premier_mot_s": 52.88, "long": 13.04,
+                   "suite_reutilises": 13803, "suite_premier_mot_s": 1.4, "suite": 13.24, "moyenne_court_histoire_code": 14.87},
+      "textes": "court, histoire, code identiques caractère pour caractère à mesures/lumen-final-20261126-140134.json ; long/suite corrects (le README, donc le prompt « long », a changé) ; aucun texte vide ni « !!! »",
+      "comparaison_avant_changements": {"lumen-flashnext-apres2-20261126-152905.json": {"court": 15.08, "histoire": 15.74, "code": 14.75},
+                                        "lumen-final-20261126-140134.json": {"court": 15.59, "histoire": 16.08, "code": 15.22}},
+      "critere_vitesse": "≥ 15 jetons/s en génération, mode rapide : tenu en moyenne au premier passage (15,2) et pour histoire (15,2 à 15,8) ; court 15,0 à 15,2 ; code 14,2 à 14,8, sous le seuil, comme avant les changements du jour (14,75 le 26/11 à 15 h 29). Pas de régression due aux changements listés : calcul pur inchangé (profil : 56,5 ms/jeton sans lecture, comme le 26/11 à 20 h 29), lecteur aussi rapide que l'ancien preadv (étape 5 ; surcoût Python mesuré 0,3 µs par lecture, ~0,05 ms par jeton).",
+      "memoire_a_chaud": {
+        "vers_econome": {"duree_s": 1.431, "empreinte_gio": [21.48, 12.96], "experts_gardes": 5048, "instantanes": 2},
+        "vers_rapide": {"duree_s": 1.57, "empreinte_gio": [12.67, 19.41], "experts_gardes": 5048, "instantanes": 2},
+        "critere": "< 2 s chacun : tenu",
+        "reprise": {"fichier": "mesures/lumen-apres-memoire-20261127-001128.json", "jetons_prompt": 13837, "reutilises": 13830,
+                    "premier_mot_s": 0.47, "jetons_par_s": 13.7, "meme_texte": true},
+        "apres_retour_en_rapide": "court/histoire/code juste après : 11,8 / 15,1 / 14,3 j/s (arène en cours de remplissage en fond), puis 13,1 / 14,9 / 13,9 (machine chargée par d'autres agents)"
+      }
+    },
+    {
+      "etape": 4,
+      "nom": "outils/profil.py --sans-long (Flash-Next Q2_0)",
+      "resultat": "réussi",
+      "chargement_s": 5.8,
+      "profil_prechauffage": "profils/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-Q2_0.npy (même nom, fichier inchangé : md5 cc6ca8d0a8a8047de3a64a8784240980 avant et après)",
+      "mesures": {"court_froid": {"ms_mediane": 67.0, "jetons_par_s": 14.09, "cache": 0.951, "lus_par_jeton": 23.7},
+                  "echauffement_histoire": {"ms_mediane": 69.6, "jetons_par_s": 14.07},
+                  "chaud_1_code": {"ms_mediane": 76.3, "jetons_par_s": 12.81, "lus_par_jeton": 39.0},
+                  "chaud_1_court": {"ms_mediane": 70.9, "jetons_par_s": 13.6},
+                  "chaud_2_code": {"ms_mediane": 56.5, "jetons_par_s": 17.65, "lus_par_jeton": 0.0},
+                  "chaud_2_court": {"ms_mediane": 56.4, "jetons_par_s": 17.01, "lus_par_jeton": 0.0}},
+      "cache_chaud_jetons_par_s": 15.27,
+      "cache_chaud_ms_mediane": 63.7,
+      "memoire": {"empreinte_gio": 19.43, "pic_gio": 19.69},
+      "rappel": "profil-flashnext-rapide-final.json (26/11 20 h 29) : cache chaud 14,89 j/s, 56,5 ms/jeton sans lecture",
+      "textes_casses": []
+    },
+    {
+      "etape": 5,
+      "nom": "banc du lecteur (python -m lumen_moteur.es.lecteur, Flash-Next morceau 1)",
+      "resultat": "réussi",
+      "modes": [
+        {"mode": "macOS · preadv + F_NOCACHE (mode du cache d'experts)", "go_par_s": 6.8, "lectures_par_s": 4920, "lectures": 4000, "octets": 1382400, "fils": 16},
+        {"mode": "macOS · preadv + F_NOCACHE, plages alignées", "go_par_s": 9.97, "lectures_par_s": 7212}
+      ],
+      "rappel": "ancien chemin (os.preadv + F_NOCACHE dans cache_experts.py) : ~6,7 Go/s, ~4 800 experts/s",
+      "reserves": "le second mode relit les mêmes plages (même graine) juste après le premier : son débit est sans doute flatté ; un processus de tests d'un autre agent tournait (processeur) pendant le banc"
+    },
+    {
+      "etape": 6,
+      "nom": "via Lumen (port 5173)",
+      "resultat": "réussi",
+      "lumen_lance": "Lumen n'écoutait PAS sur 5173 au moment de l'étape : lancé pour l'étape (npm run dev, Vite 8.3.8), puis arrêté à la fin",
+      "tags": ["lumen/lumen-cyber-frost-3.8-q2_k_s", "lumen/lumen-qwen3.8-flash-next-gsq-rco-abliterated-iq3_xxs", "lumen/lumen-qwen3.8-flash-next-gsq-rco-abliterated-q2_0"],
+      "noms_inchanges": true,
+      "chat": [
+        {"question": "Quelle est la capitale de la France ? Réponds en une phrase.", "reponse": "La capitale de la France est Paris.",
+         "http": 200, "total_s": 8.84, "chargement_s": 7.03, "prompt": 27, "sortie": 9, "moteur_demarre_seul": true},
+        {"question": "Et combien d’habitants environ ? Une phrase.", "reponse": "Paris compte environ 2,1 millions d'habitants.",
+         "http": 200, "total_s": 2.88, "prompt": 60, "repris": 20, "sortie": 14}
+      ],
+      "dechargement": "POST /lumen/api/generate {keep_alive: 0} → 200 done_reason « unload » ; moteur arrêté, /lumen/api/ps vide. (Un premier essai par /lumen/api/chat sans message et keep_alive 0 répond 502 « No messages provided » — Lumen transmet la requête au moteur, dont le gabarit refuse une conversation vide — mais arrête bien le moteur ensuite ; le déchargement prévu par Lumen est /api/generate.)"
+    }
+  ],
+  "corrections": [
+    {
+      "fichier": "moteur/tests/test_tokeniseurs.py",
+      "cause": "changement listé « le tokeniseur qwen35 est maintenant la classe exact llama.cpp » : tokeniseur.REGISTRE mappe (gpt2, qwen35) → tokeniseurs.qwen35:Qwen35, mais trois tests attendaient encore la classe historique Tokeniseur",
+      "changement": "attentes mises à jour : test_familles (qwen35 → Qwen35), test_expressions_de_llama_cpp (REGISTRE[(gpt2, qwen35)] == « lumen_moteur.tokeniseurs.qwen35:Qwen35 »), TestVraisVocabulaires.CLASSES (qwen35-27b et qwen35-9b → Qwen35)"
+    },
+    {
+      "fichier": "moteur/lumen_moteur/tokeniseurs/qwen35.py",
+      "cause": "en-tête qui disait encore « NON inscrit au registre »",
+      "changement": "en-tête seulement (aucun code) ; un autre agent l'a réécrit ensuite à sa façon, version gardée"
+    }
+  ],
+  "rien_de_change": "ni blocs optimisés, ni noyaux, ni seuils ; aucun commit",
+  "fin": {"ports_8080_8081_libres": true, "lumen_memoire": "rapide", "ollama_ps_vide": true}
+}

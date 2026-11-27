@@ -1,0 +1,72 @@
+{
+  "nom": "lumen",
+  "url": "http://127.0.0.1:8081",
+  "date": "2026-11-27T00:01:46",
+  "tests": [
+    {
+      "id": "court",
+      "jetons_prompt": 46,
+      "jetons_reutilises": 0,
+      "jetons_sortie": 1,
+      "premier_mot_s": 1.961,
+      "jetons_par_s": null,
+      "total_s": 1.96,
+      "texte": "",
+      "reflexion": "",
+      "logprobs": [],
+      "texte_casse": true
+    },
+    {
+      "id": "histoire",
+      "jetons_prompt": 54,
+      "jetons_reutilises": 0,
+      "jetons_sortie": 1,
+      "premier_mot_s": 1.941,
+      "jetons_par_s": null,
+      "total_s": 1.94,
+      "texte": "",
+      "reflexion": "",
+      "logprobs": [],
+      "texte_casse": true
+    },
+    {
+      "id": "code",
+      "jetons_prompt": 82,
+      "jetons_reutilises": 0,
+      "jetons_sortie": 2,
+      "premier_mot_s": 4.149,
+      "jetons_par_s": 13.78,
+      "total_s": 4.22,
+      "texte": "Vo",
+      "reflexion": "",
+      "logprobs": [],
+      "texte_casse": false
+    },
+    {
+      "id": "long",
+      "jetons_prompt": 20335,
+      "jetons_reutilises": 0,
+      "jetons_sortie": 1,
+      "premier_mot_s": 98.481,
+      "jetons_par_s": null,
+      "total_s": 98.48,
+      "texte": "",
+      "reflexion": "",
+      "logprobs": [],
+      "texte_casse": true
+    },
+    {
+      "id": "suite",
+      "jetons_prompt": 20376,
+      "jetons_reutilises": 20324,
+      "jetons_sortie": 1,
+      "premier_mot_s": 17.295,
+      "jetons_par_s": null,
+      "total_s": 17.3,
+      "texte": "",
+      "reflexion": "",
+      "logprobs": [],
+      "texte_casse": true
+    }
+  ]
+}

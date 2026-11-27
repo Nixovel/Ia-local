@@ -42,7 +42,8 @@ TYPES: dict[int, tuple[str, int, int]] = {
     # Q2_0 (format llama.cpp, utilisé par GSQ-RCO d'ISTA DASLab) : 64 poids = d fp16 + 16 octets de codes 2 bits
     # (docs/formats.md §2).
     42: ("Q2_0", 64, 18),
-    # Formats plus rares, connus pour calculer les tailles (et lister le fichier) ; pas encore décodés par quants.py
+    # Formats plus rares, connus pour calculer les tailles (et lister le fichier) ; TQ1_0 et TQ2_0 pas encore décodés
+    # par quants.py ; MXFP4 (gpt-oss) décodé depuis le lot A7
     34: ("TQ1_0", 256, 54), 35: ("TQ2_0", 256, 66), 39: ("MXFP4", 32, 17),
 }
 

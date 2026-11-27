@@ -1,0 +1,13 @@
+# Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
+# Ce dont la partie commune du moteur de Lumen a besoin sous Windows (x64 ou ARM64, Python 3.12 à 3.15), SANS MLX :
+# lecture GGUF, liste des modèles (--lister), tokeniseurs, gabarits, serveur, générateur, téléchargements et reprise
+# des modèles d'Ollama (docs/multiplateforme.md, lot S1). Le calcul se fait avec ggml (bibliothèques déjà compilées de
+# moteur\ggml\build-windows-<arch>\, chargées par ctypes : rien à ajouter ici).
+# Versions figées : les mêmes que dans requirements-mac.txt. install.ps1 les installe dans moteur\.venv (paquets déjà
+# compilés seulement) ; python.exe y est dans .venv\Scripts\. scripts/doctor.mjs vérifie qu'elles y sont.
+numpy==2.5.5
+regex==2026.11.25
+jinja2==3.1.6
+markupsafe==3.0.4
+# Images (lot V1) : JPEG, WebP, GIF et BMP. Le PNG se lit sans lui (vision/commun.py) ; sous macOS, sips en repli.
+pillow==13.0.0

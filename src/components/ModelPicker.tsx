@@ -2,10 +2,11 @@
 import { useMemo, useRef, useState } from 'react'
 import { Box, Check, ChevronRight, Search } from 'lucide-react'
 import { useStore } from '../store'
-import { capabilityTags, formatCtx, isChatModel, prettyName } from '../lib/models'
+import { capabilityTags, formatCtx, isChatModel, isGiantModel, prettyName } from '../lib/models'
 import type { ModelInfo } from '../lib/ollama'
 import { FIT_INFO, fitHint, fitOf, memoryGB, useHardware } from '../lib/hardware'
 import { LetterTile, Tag, useClickOutside } from './ui'
+import { MemoireBadge } from './MemoireMoteur'
 
 export function ModelPicker({ placement = 'down', onClose }: { placement?: 'up' | 'down'; onClose: () => void }) {
   const models = useStore((s) => s.runtime.models)
@@ -49,6 +50,7 @@ export function ModelPicker({ placement = 'down', onClose }: { placement?: 'up' 
             {t.label}
           </Tag>
         ))}
+        {isGiantModel(m) && <MemoireBadge />}
         {hw && fitOf(memoryGB(m), hw) !== 'fluide' && (
           <span title={fitHint(fitOf(memoryGB(m), hw), hw)}>
             <Tag tone={FIT_INFO[fitOf(memoryGB(m), hw)].tone}>{FIT_INFO[fitOf(memoryGB(m), hw)].label}</Tag>
@@ -66,7 +68,7 @@ export function ModelPicker({ placement = 'down', onClose }: { placement?: 'up' 
         <input autoFocus placeholder="Rechercher un modèle local…" value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
       <div className="mp-list">
-        {!connected && <p className="mp-empty">Ollama est injoignable. Lancez « ollama serve ».</p>}
+        {!connected && <p className="mp-empty">Le moteur de Lumen ne répond pas. Relancez Lumen (« lumen » ou « npm run dev »).</p>}
         {connected && !inMemory.length && !installed.length && <p className="mp-empty">Aucun modèle trouvé.</p>}
         {inMemory.length > 0 && <div className="overline mp-group">En mémoire</div>}
         {inMemory.map(row)}

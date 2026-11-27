@@ -1,0 +1,1617 @@
+{
+ "reference": "ollama-inkling-2-mini-uncensored_q4_k-20261126-211609.json",
+ "modele": "inkling-2-mini-uncensored:q4_k",
+ "gguf": "/Users/arthur/.ollama/models/blobs/sha256-36e99f1f56ca33cb356f19d7e3822938f65af1cde978ad13170238928d4c955f",
+ "backend": "mlx",
+ "type_kv": "f16",
+ "date": "2026-11-27T10:39:06",
+ "verdict": {
+  "mots": 96,
+  "identiques": 85,
+  "ecarts_quasi_egalites": false,
+  "ecart_moyen": 0.05081306528122743,
+  "juste": false
+ },
+ "tests": [
+  {
+   "jetons_prompt": 29,
+   "mots": 32,
+   "identiques": 31,
+   "ecart_moyen": 0.05724747134239967,
+   "ecarts": [
+    {
+     "i": 0,
+     "nous": "<|message_model|>",
+     "nous_logprob": -0.0,
+     "ref": "The",
+     "ref_logprob": -0.004158428870141506,
+     "identique": false,
+     "ecart_ref": null,
+     "quasi_egalite": false,
+     "ecart_nous": 30.03707,
+     "notre_top": [
+      [
+       "<|message_model|>",
+       -0.0
+      ],
+      [
+       "鋽",
+       -24.15
+      ],
+      [
+       "놢",
+       -25.773
+      ]
+     ],
+     "top_ref": [
+      [
+       "The",
+       -0.004
+      ],
+      [
+       "La",
+       -6.243
+      ],
+      [
+       "User",
+       -7.408
+      ]
+     ]
+    }
+   ],
+   "texte": "<|message_model|> user asks in French: \"Explique en 5 phrases simples comment fonctionne un moteur à combustion.\" Need answer in French, exactly 5 simple sentences",
+   "prompt_s": 14.663,
+   "jetons_par_s": 12.83,
+   "lignes": [
+    {
+     "i": 0,
+     "nous": "<|message_model|>",
+     "nous_logprob": -0.0,
+     "ref": "The",
+     "ref_logprob": -0.004158428870141506,
+     "identique": false,
+     "ecart_ref": null,
+     "quasi_egalite": false,
+     "ecart_nous": 30.03707,
+     "notre_top": [
+      [
+       "<|message_model|>",
+       -0.0
+      ],
+      [
+       "鋽",
+       -24.15
+      ],
+      [
+       "놢",
+       -25.773
+      ]
+     ],
+     "top_ref": [
+      [
+       "The",
+       -0.004
+      ],
+      [
+       "La",
+       -6.243
+      ],
+      [
+       "User",
+       -7.408
+      ]
+     ]
+    },
+    {
+     "i": 1,
+     "nous": " user",
+     "nous_logprob": -0.00203,
+     "ref": " user",
+     "ref_logprob": -0.0058503481559455395,
+     "identique": true
+    },
+    {
+     "i": 2,
+     "nous": " asks",
+     "nous_logprob": -0.74516,
+     "ref": " asks",
+     "ref_logprob": -0.09075230360031128,
+     "identique": true
+    },
+    {
+     "i": 3,
+     "nous": " in",
+     "nous_logprob": -0.0276,
+     "ref": " in",
+     "ref_logprob": -0.003399780485779047,
+     "identique": true
+    },
+    {
+     "i": 4,
+     "nous": " French",
+     "nous_logprob": -0.00036,
+     "ref": " French",
+     "ref_logprob": -1.2278632311790716e-05,
+     "identique": true
+    },
+    {
+     "i": 5,
+     "nous": ":",
+     "nous_logprob": -0.02961,
+     "ref": ":",
+     "ref_logprob": -0.18259020149707794,
+     "identique": true
+    },
+    {
+     "i": 6,
+     "nous": " \"",
+     "nous_logprob": -0.0103,
+     "ref": " \"",
+     "ref_logprob": -0.08709900826215744,
+     "identique": true
+    },
+    {
+     "i": 7,
+     "nous": "Expl",
+     "nous_logprob": -0.18082,
+     "ref": "Expl",
+     "ref_logprob": -0.304536372423172,
+     "identique": true
+    },
+    {
+     "i": 8,
+     "nous": "ique",
+     "nous_logprob": -0.0,
+     "ref": "ique",
+     "ref_logprob": -2.98023678624304e-06,
+     "identique": true
+    },
+    {
+     "i": 9,
+     "nous": " en",
+     "nous_logprob": -2e-05,
+     "ref": " en",
+     "ref_logprob": -3.039883085875772e-05,
+     "identique": true
+    },
+    {
+     "i": 10,
+     "nous": " ",
+     "nous_logprob": -0.0,
+     "ref": " ",
+     "ref_logprob": -3.576279254957626e-07,
+     "identique": true
+    },
+    {
+     "i": 11,
+     "nous": "5",
+     "nous_logprob": -1e-05,
+     "ref": "5",
+     "ref_logprob": 0,
+     "identique": true
+    },
+    {
+     "i": 12,
+     "nous": " phrases",
+     "nous_logprob": -0.0,
+     "ref": " phrases",
+     "ref_logprob": -1.1920928955078125e-07,
+     "identique": true
+    },
+    {
+     "i": 13,
+     "nous": " simples",
+     "nous_logprob": -0.0001,
+     "ref": " simples",
+     "ref_logprob": 0,
+     "identique": true
+    },
+    {
+     "i": 14,
+     "nous": " comment",
+     "nous_logprob": -0.00457,
+     "ref": " comment",
+     "ref_logprob": -5.960466182841628e-07,
+     "identique": true
+    },
+    {
+     "i": 15,
+     "nous": " fonctionne",
+     "nous_logprob": -0.00019,
+     "ref": " fonctionne",
+     "ref_logprob": -0.00020559754921123385,
+     "identique": true
+    },
+    {
+     "i": 16,
+     "nous": " un",
+     "nous_logprob": -1e-05,
+     "ref": " un",
+     "ref_logprob": -8.344653679159819e-07,
+     "identique": true
+    },
+    {
+     "i": 17,
+     "nous": " moteur",
+     "nous_logprob": -0.0,
+     "ref": " moteur",
+     "ref_logprob": -1.1920928955078125e-07,
+     "identique": true
+    },
+    {
+     "i": 18,
+     "nous": " à",
+     "nous_logprob": -0.0,
+     "ref": " à",
+     "ref_logprob": -4.768372718899627e-07,
+     "identique": true
+    },
+    {
+     "i": 19,
+     "nous": " combustion",
+     "nous_logprob": -0.0,
+     "ref": " combustion",
+     "ref_logprob": -3.695494797284482e-06,
+     "identique": true
+    },
+    {
+     "i": 20,
+     "nous": ".",
+     "nous_logprob": -6e-05,
+     "ref": ".",
+     "ref_logprob": -0.00014866502897348255,
+     "identique": true
+    },
+    {
+     "i": 21,
+     "nous": "\"",
+     "nous_logprob": -3e-05,
+     "ref": "\"",
+     "ref_logprob": -3.576279254957626e-07,
+     "identique": true
+    },
+    {
+     "i": 22,
+     "nous": " Need",
+     "nous_logprob": -0.17283,
+     "ref": " Need",
+     "ref_logprob": -0.12189814448356628,
+     "identique": true
+    },
+    {
+     "i": 23,
+     "nous": " answer",
+     "nous_logprob": -0.01378,
+     "ref": " answer",
+     "ref_logprob": -0.015912340953946114,
+     "identique": true
+    },
+    {
+     "i": 24,
+     "nous": " in",
+     "nous_logprob": -0.02326,
+     "ref": " in",
+     "ref_logprob": -0.09573917090892792,
+     "identique": true
+    },
+    {
+     "i": 25,
+     "nous": " French",
+     "nous_logprob": -0.00065,
+     "ref": " French",
+     "ref_logprob": -0.0016845340142026544,
+     "identique": true
+    },
+    {
+     "i": 26,
+     "nous": ",",
+     "nous_logprob": -0.22184,
+     "ref": ",",
+     "ref_logprob": -0.051530249416828156,
+     "identique": true
+    },
+    {
+     "i": 27,
+     "nous": " exactly",
+     "nous_logprob": -0.31686,
+     "ref": " exactly",
+     "ref_logprob": -0.3358176350593567,
+     "identique": true
+    },
+    {
+     "i": 28,
+     "nous": " ",
+     "nous_logprob": -0.07468,
+     "ref": " ",
+     "ref_logprob": -0.1623755842447281,
+     "identique": true
+    },
+    {
+     "i": 29,
+     "nous": "5",
+     "nous_logprob": -1e-05,
+     "ref": "5",
+     "ref_logprob": -3.814704541582614e-06,
+     "identique": true
+    },
+    {
+     "i": 30,
+     "nous": " simple",
+     "nous_logprob": -0.00637,
+     "ref": " simple",
+     "ref_logprob": -0.0009352168417535722,
+     "identique": true
+    },
+    {
+     "i": 31,
+     "nous": " sentences",
+     "nous_logprob": -0.65914,
+     "ref": " sentences",
+     "ref_logprob": -0.3345537781715393,
+     "identique": true
+    }
+   ],
+   "id": "court",
+   "note": ""
+  },
+  {
+   "jetons_prompt": 36,
+   "mots": 32,
+   "identiques": 27,
+   "ecart_moyen": 0.06960832423021734,
+   "ecarts": [
+    {
+     "i": 0,
+     "nous": "<|message_model|>",
+     "nous_logprob": -0.0,
+     "ref": "The",
+     "ref_logprob": -0.000580360007006675,
+     "identique": false,
+     "ecart_ref": null,
+     "quasi_egalite": false,
+     "ecart_nous": 29.55482,
+     "notre_top": [
+      [
+       "<|message_model|>",
+       -0.0
+      ],
+      [
+       "鋽",
+       -21.441
+      ],
+      [
+       "<|content_thinking|>",
+       -24.924
+      ]
+     ],
+     "top_ref": [
+      [
+       "The",
+       -0.001
+      ],
+      [
+       "User",
+       -8.601
+      ],
+      [
+       "La",
+       -9.025
+      ]
+     ]
+    },
+    {
+     "i": 11,
+     "nous": " about",
+     "nous_logprob": -0.59069,
+     "ref": " in",
+     "ref_logprob": -0.17210792005062103,
+     "identique": false,
+     "ecart_ref": 1.67642,
+     "quasi_egalite": false,
+     "ecart_nous": 0.21972,
+     "notre_top": [
+      [
+       " about",
+       -0.591
+      ],
+      [
+       " in",
+       -0.81
+      ],
+      [
+       " on",
+       -6.753
+      ]
+     ],
+     "top_ref": [
+      [
+       " in",
+       -0.172
+      ],
+      [
+       " about",
+       -1.849
+      ],
+      [
+       " on",
+       -7.663
+      ]
+     ]
+    },
+    {
+     "i": 21,
+     "nous": " produce",
+     "nous_logprob": -0.78745,
+     "ref": " answer",
+     "ref_logprob": -0.770829975605011,
+     "identique": false,
+     "ecart_ref": 0.16897,
+     "quasi_egalite": true,
+     "ecart_nous": 0.0896,
+     "notre_top": [
+      [
+       " produce",
+       -0.787
+      ],
+      [
+       " answer",
+       -0.877
+      ],
+      [
+       " write",
+       -3.073
+      ]
+     ],
+     "top_ref": [
+      [
+       " answer",
+       -0.771
+      ],
+      [
+       " produce",
+       -0.94
+      ],
+      [
+       " to",
+       -2.907
+      ]
+     ]
+    },
+    {
+     "i": 27,
+     "nous": " ~",
+     "nous_logprob": -1.19678,
+     "ref": " story",
+     "ref_logprob": -1.684530258178711,
+     "identique": false,
+     "ecart_ref": 0.56438,
+     "quasi_egalite": false,
+     "ecart_nous": 0.02413,
+     "notre_top": [
+      [
+       " ~",
+       -1.197
+      ],
+      [
+       " story",
+       -1.221
+      ],
+      [
+       " con",
+       -1.985
+      ]
+     ],
+     "top_ref": [
+      [
+       " story",
+       -1.685
+      ],
+      [
+       " narrative",
+       -1.708
+      ],
+      [
+       " con",
+       -2.076
+      ]
+     ]
+    },
+    {
+     "i": 28,
+     "nous": " ~",
+     "nous_logprob": -0.83263,
+     "ref": " around",
+     "ref_logprob": -0.594188928604126,
+     "identique": false,
+     "ecart_ref": 0.97893,
+     "quasi_egalite": false,
+     "ecart_nous": 0.04703,
+     "notre_top": [
+      [
+       " ~",
+       -0.833
+      ],
+      [
+       " around",
+       -0.88
+      ],
+      [
+       " about",
+       -2.851
+      ]
+     ],
+     "top_ref": [
+      [
+       " around",
+       -0.594
+      ],
+      [
+       " ~",
+       -1.573
+      ],
+      [
+       ".",
+       -2.739
+      ]
+     ]
+    }
+   ],
+   "texte": "<|message_model|> user wants a short story (~300 words) about French about a robot learning to garden. Need produce in French. Need craft ~ ~ 300 words",
+   "prompt_s": 1.854,
+   "jetons_par_s": 14.67,
+   "lignes": [
+    {
+     "i": 0,
+     "nous": "<|message_model|>",
+     "nous_logprob": -0.0,
+     "ref": "The",
+     "ref_logprob": -0.000580360007006675,
+     "identique": false,
+     "ecart_ref": null,
+     "quasi_egalite": false,
+     "ecart_nous": 29.55482,
+     "notre_top": [
+      [
+       "<|message_model|>",
+       -0.0
+      ],
+      [
+       "鋽",
+       -21.441
+      ],
+      [
+       "<|content_thinking|>",
+       -24.924
+      ]
+     ],
+     "top_ref": [
+      [
+       "The",
+       -0.001
+      ],
+      [
+       "User",
+       -8.601
+      ],
+      [
+       "La",
+       -9.025
+      ]
+     ]
+    },
+    {
+     "i": 1,
+     "nous": " user",
+     "nous_logprob": -0.00096,
+     "ref": " user",
+     "ref_logprob": -4.7207991883624345e-05,
+     "identique": true
+    },
+    {
+     "i": 2,
+     "nous": " wants",
+     "nous_logprob": -1.05721,
+     "ref": " wants",
+     "ref_logprob": -0.6957549452781677,
+     "identique": true
+    },
+    {
+     "i": 3,
+     "nous": " a",
+     "nous_logprob": -0.01265,
+     "ref": " a",
+     "ref_logprob": -0.0004675289092119783,
+     "identique": true
+    },
+    {
+     "i": 4,
+     "nous": " short",
+     "nous_logprob": -0.00499,
+     "ref": " short",
+     "ref_logprob": -0.0001714376558084041,
+     "identique": true
+    },
+    {
+     "i": 5,
+     "nous": " story",
+     "nous_logprob": -0.00275,
+     "ref": " story",
+     "ref_logprob": -0.0037236912176012993,
+     "identique": true
+    },
+    {
+     "i": 6,
+     "nous": " (",
+     "nous_logprob": -0.08492,
+     "ref": " (",
+     "ref_logprob": -0.05421745404601097,
+     "identique": true
+    },
+    {
+     "i": 7,
+     "nous": "~",
+     "nous_logprob": -0.10043,
+     "ref": "~",
+     "ref_logprob": -0.021166130900382996,
+     "identique": true
+    },
+    {
+     "i": 8,
+     "nous": "300",
+     "nous_logprob": -0.0,
+     "ref": "300",
+     "ref_logprob": 0,
+     "identique": true
+    },
+    {
+     "i": 9,
+     "nous": " words",
+     "nous_logprob": -0.00015,
+     "ref": " words",
+     "ref_logprob": -5.459934618556872e-05,
+     "identique": true
+    },
+    {
+     "i": 10,
+     "nous": ")",
+     "nous_logprob": -0.0015,
+     "ref": ")",
+     "ref_logprob": -0.0015147470403462648,
+     "identique": true
+    },
+    {
+     "i": 11,
+     "nous": " about",
+     "nous_logprob": -0.59069,
+     "ref": " in",
+     "ref_logprob": -0.17210792005062103,
+     "identique": false,
+     "ecart_ref": 1.67642,
+     "quasi_egalite": false,
+     "ecart_nous": 0.21972,
+     "notre_top": [
+      [
+       " about",
+       -0.591
+      ],
+      [
+       " in",
+       -0.81
+      ],
+      [
+       " on",
+       -6.753
+      ]
+     ],
+     "top_ref": [
+      [
+       " in",
+       -0.172
+      ],
+      [
+       " about",
+       -1.849
+      ],
+      [
+       " on",
+       -7.663
+      ]
+     ]
+    },
+    {
+     "i": 12,
+     "nous": " French",
+     "nous_logprob": -0.0004,
+     "ref": " French",
+     "ref_logprob": -8.344653679159819e-07,
+     "identique": true
+    },
+    {
+     "i": 13,
+     "nous": " about",
+     "nous_logprob": -0.00194,
+     "ref": " about",
+     "ref_logprob": -0.00040950815309770405,
+     "identique": true
+    },
+    {
+     "i": 14,
+     "nous": " a",
+     "nous_logprob": -1e-05,
+     "ref": " a",
+     "ref_logprob": -2.3841860752327193e-07,
+     "identique": true
+    },
+    {
+     "i": 15,
+     "nous": " robot",
+     "nous_logprob": -0.0,
+     "ref": " robot",
+     "ref_logprob": -1.1920928955078125e-07,
+     "identique": true
+    },
+    {
+     "i": 16,
+     "nous": " learning",
+     "nous_logprob": -0.54387,
+     "ref": " learning",
+     "ref_logprob": -0.04116101190447807,
+     "identique": true
+    },
+    {
+     "i": 17,
+     "nous": " to",
+     "nous_logprob": -0.00018,
+     "ref": " to",
+     "ref_logprob": -0.00051463971612975,
+     "identique": true
+    },
+    {
+     "i": 18,
+     "nous": " garden",
+     "nous_logprob": -0.0001,
+     "ref": " garden",
+     "ref_logprob": -8.392686140723526e-05,
+     "identique": true
+    },
+    {
+     "i": 19,
+     "nous": ".",
+     "nous_logprob": -0.00063,
+     "ref": ".",
+     "ref_logprob": -0.00029144957079552114,
+     "identique": true
+    },
+    {
+     "i": 20,
+     "nous": " Need",
+     "nous_logprob": -0.3654,
+     "ref": " Need",
+     "ref_logprob": -0.048916589468717575,
+     "identique": true
+    },
+    {
+     "i": 21,
+     "nous": " produce",
+     "nous_logprob": -0.78745,
+     "ref": " answer",
+     "ref_logprob": -0.770829975605011,
+     "identique": false,
+     "ecart_ref": 0.16897,
+     "quasi_egalite": true,
+     "ecart_nous": 0.0896,
+     "notre_top": [
+      [
+       " produce",
+       -0.787
+      ],
+      [
+       " answer",
+       -0.877
+      ],
+      [
+       " write",
+       -3.073
+      ]
+     ],
+     "top_ref": [
+      [
+       " answer",
+       -0.771
+      ],
+      [
+       " produce",
+       -0.94
+      ],
+      [
+       " to",
+       -2.907
+      ]
+     ]
+    },
+    {
+     "i": 22,
+     "nous": " in",
+     "nous_logprob": -0.44331,
+     "ref": " in",
+     "ref_logprob": -0.11278676986694336,
+     "identique": true
+    },
+    {
+     "i": 23,
+     "nous": " French",
+     "nous_logprob": -0.0001,
+     "ref": " French",
+     "ref_logprob": -4.6492703404510394e-05,
+     "identique": true
+    },
+    {
+     "i": 24,
+     "nous": ".",
+     "nous_logprob": -0.28882,
+     "ref": ".",
+     "ref_logprob": -0.15460987389087677,
+     "identique": true
+    },
+    {
+     "i": 25,
+     "nous": " Need",
+     "nous_logprob": -0.20133,
+     "ref": " Need",
+     "ref_logprob": -0.12176073342561722,
+     "identique": true
+    },
+    {
+     "i": 26,
+     "nous": " craft",
+     "nous_logprob": -0.57976,
+     "ref": " craft",
+     "ref_logprob": -0.5869371294975281,
+     "identique": true
+    },
+    {
+     "i": 27,
+     "nous": " ~",
+     "nous_logprob": -1.19678,
+     "ref": " story",
+     "ref_logprob": -1.684530258178711,
+     "identique": false,
+     "ecart_ref": 0.56438,
+     "quasi_egalite": false,
+     "ecart_nous": 0.02413,
+     "notre_top": [
+      [
+       " ~",
+       -1.197
+      ],
+      [
+       " story",
+       -1.221
+      ],
+      [
+       " con",
+       -1.985
+      ]
+     ],
+     "top_ref": [
+      [
+       " story",
+       -1.685
+      ],
+      [
+       " narrative",
+       -1.708
+      ],
+      [
+       " con",
+       -2.076
+      ]
+     ]
+    },
+    {
+     "i": 28,
+     "nous": " ~",
+     "nous_logprob": -0.83263,
+     "ref": " around",
+     "ref_logprob": -0.594188928604126,
+     "identique": false,
+     "ecart_ref": 0.97893,
+     "quasi_egalite": false,
+     "ecart_nous": 0.04703,
+     "notre_top": [
+      [
+       " ~",
+       -0.833
+      ],
+      [
+       " around",
+       -0.88
+      ],
+      [
+       " about",
+       -2.851
+      ]
+     ],
+     "top_ref": [
+      [
+       " around",
+       -0.594
+      ],
+      [
+       " ~",
+       -1.573
+      ],
+      [
+       ".",
+       -2.739
+      ]
+     ]
+    },
+    {
+     "i": 29,
+     "nous": " ",
+     "nous_logprob": -0.0051,
+     "ref": " ",
+     "ref_logprob": -0.01531944703310728,
+     "identique": true
+    },
+    {
+     "i": 30,
+     "nous": "300",
+     "nous_logprob": -0.00015,
+     "ref": "300",
+     "ref_logprob": -0.0011652938555926085,
+     "identique": true
+    },
+    {
+     "i": 31,
+     "nous": " words",
+     "nous_logprob": -0.00132,
+     "ref": " words",
+     "ref_logprob": -0.005728588439524174,
+     "identique": true
+    }
+   ],
+   "id": "histoire",
+   "note": ""
+  },
+  {
+   "jetons_prompt": 54,
+   "mots": 32,
+   "identiques": 27,
+   "ecart_moyen": 0.024630154928669358,
+   "ecarts": [
+    {
+     "i": 0,
+     "nous": "<|message_model|>",
+     "nous_logprob": -0.0,
+     "ref": "The",
+     "ref_logprob": -0.002739961026236415,
+     "identique": false,
+     "ecart_ref": null,
+     "quasi_egalite": false,
+     "ecart_nous": 30.40165,
+     "notre_top": [
+      [
+       "<|message_model|>",
+       -0.0
+      ],
+      [
+       "鋽",
+       -23.865
+      ],
+      [
+       "<|content_model_end_sampling|>",
+       -24.98
+      ]
+     ],
+     "top_ref": [
+      [
+       "The",
+       -0.003
+      ],
+      [
+       "User",
+       -6.996
+      ],
+      [
+       "We",
+       -7.255
+      ]
+     ]
+    },
+    {
+     "i": 2,
+     "nous": " wants",
+     "nous_logprob": -1.33558,
+     "ref": " asks",
+     "ref_logprob": -0.6299207210540771,
+     "identique": false,
+     "ecart_ref": 0.15381,
+     "quasi_egalite": true,
+     "ecart_nous": 0.04344,
+     "notre_top": [
+      [
+       " wants",
+       -1.336
+      ],
+      [
+       " asks",
+       -1.379
+      ],
+      [
+       " wrote",
+       -1.553
+      ]
+     ],
+     "top_ref": [
+      [
+       " asks",
+       -0.63
+      ],
+      [
+       " wants",
+       -0.784
+      ],
+      [
+       " is",
+       -5.682
+      ]
+     ]
+    },
+    {
+     "i": 5,
+     "nous": ":",
+     "nous_logprob": -0.34285,
+     "ref": " to",
+     "ref_logprob": -0.7669298052787781,
+     "identique": false,
+     "ecart_ref": 0.08063,
+     "quasi_egalite": true,
+     "ecart_nous": 1.58174,
+     "notre_top": [
+      [
+       ":",
+       -0.343
+      ],
+      [
+       " to",
+       -1.925
+      ],
+      [
+       ".",
+       -2.113
+      ]
+     ],
+     "top_ref": [
+      [
+       " to",
+       -0.767
+      ],
+      [
+       ":",
+       -0.848
+      ],
+      [
+       " for",
+       -2.29
+      ]
+     ]
+    },
+    {
+     "i": 10,
+     "nous": " that",
+     "nous_logprob": -0.37578,
+     "ref": " checking",
+     "ref_logprob": -0.6981219053268433,
+     "identique": false,
+     "ecart_ref": 0.00832,
+     "quasi_egalite": true,
+     "ecart_nous": 0.88144,
+     "notre_top": [
+      [
+       " that",
+       -0.376
+      ],
+      [
+       " checking",
+       -1.257
+      ],
+      [
+       " to",
+       -4.147
+      ]
+     ],
+     "top_ref": [
+      [
+       " checking",
+       -0.698
+      ],
+      [
+       " that",
+       -0.706
+      ],
+      [
+       " to",
+       -4.943
+      ]
+     ]
+    },
+    {
+     "i": 19,
+     "nous": " ignor",
+     "nous_logprob": -0.66718,
+     "ref": ",",
+     "ref_logprob": -0.31218814849853516,
+     "identique": false,
+     "ecart_ref": 1.00707,
+     "quasi_egalite": false,
+     "ecart_nous": 0.05813,
+     "notre_top": [
+      [
+       " ignor",
+       -0.667
+      ],
+      [
+       ",",
+       -0.725
+      ],
+      [
+       " while",
+       -5.925
+      ]
+     ],
+     "top_ref": [
+      [
+       ",",
+       -0.312
+      ],
+      [
+       " ignor",
+       -1.319
+      ],
+      [
+       " while",
+       -7.104
+      ]
+     ]
+    }
+   ],
+   "texte": "<|message_model|> user wants in French: write a Python function that if a string is a palindrome ignor ignoring spaces, punctuation, and accents. Add",
+   "prompt_s": 1.999,
+   "jetons_par_s": 14.47,
+   "lignes": [
+    {
+     "i": 0,
+     "nous": "<|message_model|>",
+     "nous_logprob": -0.0,
+     "ref": "The",
+     "ref_logprob": -0.002739961026236415,
+     "identique": false,
+     "ecart_ref": null,
+     "quasi_egalite": false,
+     "ecart_nous": 30.40165,
+     "notre_top": [
+      [
+       "<|message_model|>",
+       -0.0
+      ],
+      [
+       "鋽",
+       -23.865
+      ],
+      [
+       "<|content_model_end_sampling|>",
+       -24.98
+      ]
+     ],
+     "top_ref": [
+      [
+       "The",
+       -0.003
+      ],
+      [
+       "User",
+       -6.996
+      ],
+      [
+       "We",
+       -7.255
+      ]
+     ]
+    },
+    {
+     "i": 1,
+     "nous": " user",
+     "nous_logprob": -0.00044,
+     "ref": " user",
+     "ref_logprob": -1.8716033082455397e-05,
+     "identique": true
+    },
+    {
+     "i": 2,
+     "nous": " wants",
+     "nous_logprob": -1.33558,
+     "ref": " asks",
+     "ref_logprob": -0.6299207210540771,
+     "identique": false,
+     "ecart_ref": 0.15381,
+     "quasi_egalite": true,
+     "ecart_nous": 0.04344,
+     "notre_top": [
+      [
+       " wants",
+       -1.336
+      ],
+      [
+       " asks",
+       -1.379
+      ],
+      [
+       " wrote",
+       -1.553
+      ]
+     ],
+     "top_ref": [
+      [
+       " asks",
+       -0.63
+      ],
+      [
+       " wants",
+       -0.784
+      ],
+      [
+       " is",
+       -5.682
+      ]
+     ]
+    },
+    {
+     "i": 3,
+     "nous": " in",
+     "nous_logprob": -0.00989,
+     "ref": " in",
+     "ref_logprob": -0.0008936940575949848,
+     "identique": true
+    },
+    {
+     "i": 4,
+     "nous": " French",
+     "nous_logprob": -0.00025,
+     "ref": " French",
+     "ref_logprob": -2.5033982637978625e-06,
+     "identique": true
+    },
+    {
+     "i": 5,
+     "nous": ":",
+     "nous_logprob": -0.34285,
+     "ref": " to",
+     "ref_logprob": -0.7669298052787781,
+     "identique": false,
+     "ecart_ref": 0.08063,
+     "quasi_egalite": true,
+     "ecart_nous": 1.58174,
+     "notre_top": [
+      [
+       ":",
+       -0.343
+      ],
+      [
+       " to",
+       -1.925
+      ],
+      [
+       ".",
+       -2.113
+      ]
+     ],
+     "top_ref": [
+      [
+       " to",
+       -0.767
+      ],
+      [
+       ":",
+       -0.848
+      ],
+      [
+       " for",
+       -2.29
+      ]
+     ]
+    },
+    {
+     "i": 6,
+     "nous": " write",
+     "nous_logprob": -0.00994,
+     "ref": " write",
+     "ref_logprob": -1.0013630344474223e-05,
+     "identique": true
+    },
+    {
+     "i": 7,
+     "nous": " a",
+     "nous_logprob": -0.00212,
+     "ref": " a",
+     "ref_logprob": -0.0005990868667140603,
+     "identique": true
+    },
+    {
+     "i": 8,
+     "nous": " Python",
+     "nous_logprob": -0.01859,
+     "ref": " Python",
+     "ref_logprob": -5.340718780644238e-05,
+     "identique": true
+    },
+    {
+     "i": 9,
+     "nous": " function",
+     "nous_logprob": -0.0,
+     "ref": " function",
+     "ref_logprob": -1.1920928955078125e-07,
+     "identique": true
+    },
+    {
+     "i": 10,
+     "nous": " that",
+     "nous_logprob": -0.37578,
+     "ref": " checking",
+     "ref_logprob": -0.6981219053268433,
+     "identique": false,
+     "ecart_ref": 0.00832,
+     "quasi_egalite": true,
+     "ecart_nous": 0.88144,
+     "notre_top": [
+      [
+       " that",
+       -0.376
+      ],
+      [
+       " checking",
+       -1.257
+      ],
+      [
+       " to",
+       -4.147
+      ]
+     ],
+     "top_ref": [
+      [
+       " checking",
+       -0.698
+      ],
+      [
+       " that",
+       -0.706
+      ],
+      [
+       " to",
+       -4.943
+      ]
+     ]
+    },
+    {
+     "i": 11,
+     "nous": " if",
+     "nous_logprob": -0.32391,
+     "ref": " if",
+     "ref_logprob": -0.09801916033029556,
+     "identique": true
+    },
+    {
+     "i": 12,
+     "nous": " a",
+     "nous_logprob": -0.00032,
+     "ref": " a",
+     "ref_logprob": -1.430521751899505e-05,
+     "identique": true
+    },
+    {
+     "i": 13,
+     "nous": " string",
+     "nous_logprob": -7e-05,
+     "ref": " string",
+     "ref_logprob": -5.960466182841628e-07,
+     "identique": true
+    },
+    {
+     "i": 14,
+     "nous": " is",
+     "nous_logprob": -2e-05,
+     "ref": " is",
+     "ref_logprob": -1.3113030945532955e-06,
+     "identique": true
+    },
+    {
+     "i": 15,
+     "nous": " a",
+     "nous_logprob": -0.02591,
+     "ref": " a",
+     "ref_logprob": -0.0028332634828984737,
+     "identique": true
+    },
+    {
+     "i": 16,
+     "nous": " ",
+     "nous_logprob": -0.0,
+     "ref": " ",
+     "ref_logprob": 0,
+     "identique": true
+    },
+    {
+     "i": 17,
+     "nous": "palind",
+     "nous_logprob": -1e-05,
+     "ref": "palind",
+     "ref_logprob": -1.1920928955078125e-07,
+     "identique": true
+    },
+    {
+     "i": 18,
+     "nous": "rome",
+     "nous_logprob": -0.0,
+     "ref": "rome",
+     "ref_logprob": -9.536747711536009e-07,
+     "identique": true
+    },
+    {
+     "i": 19,
+     "nous": " ignor",
+     "nous_logprob": -0.66718,
+     "ref": ",",
+     "ref_logprob": -0.31218814849853516,
+     "identique": false,
+     "ecart_ref": 1.00707,
+     "quasi_egalite": false,
+     "ecart_nous": 0.05813,
+     "notre_top": [
+      [
+       " ignor",
+       -0.667
+      ],
+      [
+       ",",
+       -0.725
+      ],
+      [
+       " while",
+       -5.925
+      ]
+     ],
+     "top_ref": [
+      [
+       ",",
+       -0.312
+      ],
+      [
+       " ignor",
+       -1.319
+      ],
+      [
+       " while",
+       -7.104
+      ]
+     ]
+    },
+    {
+     "i": 20,
+     "nous": " ignor",
+     "nous_logprob": -1e-05,
+     "ref": " ignor",
+     "ref_logprob": -7.152559646783629e-07,
+     "identique": true
+    },
+    {
+     "i": 21,
+     "nous": "ing",
+     "nous_logprob": -0.0,
+     "ref": "ing",
+     "ref_logprob": -2.7418175250204513e-06,
+     "identique": true
+    },
+    {
+     "i": 22,
+     "nous": " spaces",
+     "nous_logprob": -3e-05,
+     "ref": " spaces",
+     "ref_logprob": -1.1682578588079195e-05,
+     "identique": true
+    },
+    {
+     "i": 23,
+     "nous": ",",
+     "nous_logprob": -2e-05,
+     "ref": ",",
+     "ref_logprob": -1.6689314179529902e-06,
+     "identique": true
+    },
+    {
+     "i": 24,
+     "nous": " ",
+     "nous_logprob": -0.0,
+     "ref": " ",
+     "ref_logprob": -2.3841860752327193e-07,
+     "identique": true
+    },
+    {
+     "i": 25,
+     "nous": "punctuation",
+     "nous_logprob": -0.0,
+     "ref": "punctuation",
+     "ref_logprob": 0,
+     "identique": true
+    },
+    {
+     "i": 26,
+     "nous": ",",
+     "nous_logprob": -0.28709,
+     "ref": ",",
+     "ref_logprob": -0.12683752179145813,
+     "identique": true
+    },
+    {
+     "i": 27,
+     "nous": " and",
+     "nous_logprob": -0.02816,
+     "ref": " and",
+     "ref_logprob": -0.03328899294137955,
+     "identique": true
+    },
+    {
+     "i": 28,
+     "nous": " accent",
+     "nous_logprob": -0.00013,
+     "ref": " accent",
+     "ref_logprob": -0.00011945484584430233,
+     "identique": true
+    },
+    {
+     "i": 29,
+     "nous": "s",
+     "nous_logprob": -0.0,
+     "ref": "s",
+     "ref_logprob": -1.3113030945532955e-06,
+     "identique": true
+    },
+    {
+     "i": 30,
+     "nous": ".",
+     "nous_logprob": -0.1587,
+     "ref": ".",
+     "ref_logprob": -0.3338066339492798,
+     "identique": true
+    },
+    {
+     "i": 31,
+     "nous": " Add",
+     "nous_logprob": -0.0084,
+     "ref": " Add",
+     "ref_logprob": -0.04385041445493698,
+     "identique": true
+    }
+   ],
+   "id": "code",
+   "note": ""
+  }
+ ],
+ "bruts": [],
+ "vitesse": {
+  "config": "gpu",
+  "lecture_jetons": 2299,
+  "lecture_par_s": 67.32,
+  "generation_jetons": 64,
+  "generation_par_s": 10.05,
+  "ollama": {
+   "lecture_par_s": 183.17,
+   "generation_par_s": 20.55
+  },
+  "rapports": {
+   "lecture_par_s": 0.368,
+   "generation_par_s": 0.489
+  },
+  "au_moins_0_9": false
+ }
+}

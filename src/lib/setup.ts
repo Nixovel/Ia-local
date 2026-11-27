@@ -1,50 +1,25 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
-// Assistant d'installation : Ollama (détecter, installer, démarrer) et diagnostic complet, via le pont local.
+// Assistant d'installation : état du moteur de Lumen et diagnostic complet, via le pont local (agent/bridge.ts).
 import { agentInfo } from './agent'
 
-export type OllamaStatus = { platform: string; installed: boolean; running: boolean; canInstall: boolean; command: string }
-export type InstallEvent = { status?: 'download' | 'install' | 'start'; loaded?: number; total?: number; done?: boolean; error?: string; command?: string }
+/**
+ * État du moteur de Lumen (GET /agent/moteur) : son environnement Python est-il en place (moteur/.venv), où sont ses
+ * modèles (~/.lumen/modeles) et combien, et la commande d'installation à lancer dans le dossier de Lumen s'il manque.
+ */
+export type MoteurStatus = { platform: string; installe: boolean; python: string; dossier: string; modeles: number; commande: string }
 
 export async function bridge(path: string, init: RequestInit = {}) {
   const { token } = await agentInfo()
   return fetch(path, { ...init, headers: { 'Content-Type': 'application/json', 'x-lumen-token': token, ...(init.headers ?? {}) }, cache: 'no-store' })
 }
 
-export async function ollamaStatus(): Promise<OllamaStatus> {
-  const r = await bridge('/agent/ollama')
+export async function moteurStatus(): Promise<MoteurStatus> {
+  const r = await bridge('/agent/moteur')
   if (!r.ok) throw new Error(`Pont local indisponible (${r.status})`)
-  return (await r.json()) as OllamaStatus
+  return (await r.json()) as MoteurStatus
 }
 
-export async function startOllama(): Promise<boolean> {
-  const r = await bridge('/agent/ollama', { method: 'POST', body: JSON.stringify({ action: 'start' }) })
-  return !!((await r.json()) as { ok?: boolean }).ok
-}
-
-/** Installe Ollama (téléchargement officiel) ; `onEvent` reçoit la progression. Résout sur le dernier événement. */
-export async function installOllama(onEvent: (e: InstallEvent) => void): Promise<InstallEvent> {
-  const r = await bridge('/agent/ollama', { method: 'POST', body: JSON.stringify({ action: 'install' }) })
-  if (!r.ok || !r.body) throw new Error(`Pont local indisponible (${r.status})`)
-  const reader = r.body.pipeThrough(new TextDecoderStream()).getReader()
-  let buf = ''
-  let last: InstallEvent = {}
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buf += value
-    let nl: number
-    while ((nl = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, nl).trim()
-      buf = buf.slice(nl + 1)
-      if (!line) continue
-      last = JSON.parse(line) as InstallEvent
-      onEvent(last)
-    }
-  }
-  return last
-}
-
-/** Le même diagnostic que « lumen doctor » : Node, dépendances, build, voix, Ollama, test de l'IA. */
+/** Le même diagnostic que « lumen doctor » : Node, dépendances, build, voix, moteur de Lumen, test de l'IA. */
 export async function runDoctor(): Promise<{ ok: boolean; output: string }> {
   const r = await bridge('/agent/doctor')
   if (!r.ok) throw new Error(`Pont local indisponible (${r.status})`)

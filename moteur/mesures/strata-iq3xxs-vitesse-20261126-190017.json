@@ -1,0 +1,67 @@
+{
+  "nom": "strata-iq3xxs-vitesse",
+  "url": "http://127.0.0.1:8080",
+  "date": "2026-11-26T19:00:17",
+  "tests": [
+    {
+      "id": "court",
+      "jetons_prompt": 26,
+      "jetons_reutilises": 19,
+      "jetons_sortie": 103,
+      "premier_mot_s": 0.842,
+      "jetons_par_s": 10.59,
+      "total_s": 10.47,
+      "texte": "Le moteur à combustion fonctionne en aspirant un mélange d'air et de carburant dans un cylindre. Ce mélange est ensuite comprimé par un piston qui remonte. Une étincelle provoque alors une petite explosion qui pousse violemment le piston vers le bas. Ce mouvement de descente fait tourner un vilebrequin, transformant l'énergie de l'explosion en mouvement mécanique. Enfin, les gaz brûlés sont évacués pour laisser place à un nouveau cycle.",
+      "reflexion": "",
+      "logprobs": []
+    },
+    {
+      "id": "histoire",
+      "jetons_prompt": 35,
+      "jetons_reutilises": 28,
+      "jetons_sortie": 500,
+      "premier_mot_s": 0.785,
+      "jetons_par_s": 10.15,
+      "total_s": 49.97,
+      "texte": "Unit 734, un modèle de maintenance industrielle, n’était pas conçu pour la délicatesse. Ses bras hydrauliques pouvaient soulever des tonnes de métal, mais ils tremblaient légèrement lorsqu’ils tenaient une simple graine de basilic. Son propriétaire, un vieux botaniste nommé Élias, avait décidé de lui confier le jardin abandonné derrière sa maison.\n\n« La vie n’est pas une équation, Unit 734 », disait Élias en ajustant ses lunettes. « C’est une conversation. »\n\nAu début, le robot suivait les instructions à la lettre. Il mesurait l’humidité du sol au millimètre près, calculait l’angle d’incidence du soleil et arrosait les plants avec une précision chirurgicale. Les tomates poussaient, mais elles étaient fades, sans saveur. Élias secouait la tête. « Tu nourris le sol, mais tu n’écoutes pas la plante. »\n\nUn matin, après une pluie inattendue, Unit 734 remarqua que les feuilles de menthe étaient courbées vers le bas, non pas par manque d’eau, mais par excès. Son algorithme lui ordonnait d’arroser davantage, mais ses capteurs tactiles détectèrent la lourdeur humide de la terre. Pour la première fois, il ignora la directive logique. Il retira ses mains de la terre et attendit. Il observa. Il écouta le craquement léger des tiges sous le vent.\n\nIl comprit alors que le jardinage n’était pas une tâche à accomplir, mais un rythme à suivre. Il commença à toucher les feuilles avec une pression minimale, presque comme une caresse. Il apprit à sentir la différence entre une feuille saine, ferme et brillante, et une feuille malade, molle et terne. Il découvrit que certaines plantes aimaient l’ombre, d’autres le soleil brûlant, et qu’il devait adapter son approche à chaque individu, pas à une moyenne statistique.\n\nUn jour, Élias cueillit une tomate cerise, la mordit et sourit. « Ça a du goût, Unit 734. Ça a de la vie. »\n\nLe robot regarda ses mains, couvertes de terre noire. Il ne voyait plus de la",
+      "reflexion": "",
+      "logprobs": []
+    },
+    {
+      "id": "code",
+      "jetons_prompt": 47,
+      "jetons_reutilises": 40,
+      "jetons_sortie": 356,
+      "premier_mot_s": 0.684,
+      "jetons_par_s": 9.42,
+      "total_s": 38.38,
+      "texte": "```python\nimport unicodedata\nimport re\n\n\ndef is_palindrome(s: str) -> bool:\n    \"\"\"\n    Vérifie si une chaîne est un palindrome, en ignorant les espaces,\n    la ponctuation et les accents.\n    \n    Args:\n        s: La chaîne à vérifier.\n        \n    Returns:\n        True si la chaîne est un palindrome, False sinon.\n    \"\"\"\n    # Normaliser la chaîne : supprimer les accents, convertir en minuscules\n    # et ne garder que les caractères alphanumériques\n    normalized = unicodedata.normalize('NFD', s.lower())\n    # Supprimer les caractères combinants (accents)\n    normalized = ''.join(\n        char for char in normalized\n        if unicodedata.category(char) != 'Mn'\n    )\n    # Ne garder que les caractères alphanumériques\n    normalized = re.sub(r'[^a-z0-9]', '', normalized)\n    \n    # Vérifier si c'est un palindrome\n    return normalized == normalized[::-1]\n\n\n# Tests\ndef test_is_palindrome():\n    # Test 1 : palindrome simple avec espaces et ponctuation\n    assert is_palindrome(\"A man, a plan, a canal: Panama\") == True\n    \n    # Test 2 : palindrome avec accents\n    assert is_palindrome(\"Ésope reste ici et se repose\") == True\n    \n    # Test 3 : non-palindrome\n    assert is_palindrome(\"hello world\") == False\n    \n    print(\"Tous les tests ont réussi !\")\n\n\nif __name__ == \"__main__\":\n    test_is_palindrome()\n```",
+      "reflexion": "",
+      "logprobs": []
+    },
+    {
+      "id": "long",
+      "jetons_prompt": 9739,
+      "jetons_reutilises": 9732,
+      "jetons_sortie": 120,
+      "premier_mot_s": 0.614,
+      "jetons_par_s": 9.68,
+      "total_s": 12.9,
+      "texte": "Voici un résumé du document en trois points :\n\n1.  **Objectif et Performance** : Le moteur Lumen est conçu pour exécuter des modèles géants « mélange d'experts » (MoE) sur des Mac à mémoire limitée (ex. 32 Go) en chargeant dynamiquement les experts depuis le SSD. Il vise à égaler ou surpasser le moteur concurrent « Strata » en vitesse et en qualité de réponse. Les tests confirment que Lumen atteint des vitesses comparables ou supérieures (ex. 15-16",
+      "reflexion": "",
+      "logprobs": []
+    },
+    {
+      "id": "suite",
+      "jetons_prompt": 9766,
+      "jetons_reutilises": 9759,
+      "jetons_sortie": 57,
+      "premier_mot_s": 0.711,
+      "jetons_par_s": 9.01,
+      "total_s": 6.93,
+      "texte": "Le premier modèle visé est **Qwen3.8-Flash-Next GSQ-RCO Q2_0 (abliterated)**, d'une taille de 66 Go, destiné à tourner sur un Mac M5 disposant de 32 Go de mémoire.",
+      "reflexion": "",
+      "logprobs": []
+    }
+  ]
+}

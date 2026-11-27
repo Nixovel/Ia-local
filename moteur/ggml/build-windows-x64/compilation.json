@@ -1,0 +1,445 @@
+{
+  "ggml": {
+    "depot": "https://github.com/ggml-org/ggml",
+    "etiquette": "v1.1.1",
+    "commit": "bb877c0c51f38c52ee2d5e41d58e3d0c20f3fed4",
+    "date": "2026-11-26T06:40:09Z",
+    "archive_sha256": "c8f34b9474cf802c2baa4c0f7eed11996ad38c08ac74b8a6060a07c31d154cf2",
+    "empreinte_arbre": "d8d4f2497b5b4cfe6e72b8bf3c2edcc0c37a163bc85ca5ddaa2316f069be89c9"
+  },
+  "systeme": "windows-x64",
+  "cmake": "3.22.1",
+  "compilateur": "zig (x86_64-windows-gnu) : zig 0.17.1",
+  "chaine": {
+    "nom": "zig",
+    "cible": "x86_64-windows-gnu",
+    "hote": "darwin-arm64"
+  },
+  "variantes": {
+    "cpu": {
+      "options": [
+        "-G",
+        "Ninja",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DBUILD_SHARED_LIBS=ON",
+        "-DGGML_BACKEND_DL=ON",
+        "-DGGML_NATIVE=OFF",
+        "-DGGML_BUILD_TESTS=OFF",
+        "-DGGML_BUILD_EXAMPLES=OFF",
+        "-DGGML_CCACHE=OFF",
+        "-DGGML_OPENMP=OFF",
+        "-DGGML_OPENMP_FETCH=OFF",
+        "-DGGML_CPU_KLEIDIAI=OFF",
+        "-DGGML_BLAS=OFF",
+        "-DGGML_RPC=OFF",
+        "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
+        "-DGGML_METAL=OFF",
+        "-DGGML_VULKAN=OFF",
+        "-DGGML_CUDA=OFF",
+        "-DGGML_HIP=OFF",
+        "-DGGML_SYCL=OFF",
+        "-DGGML_MUSA=OFF",
+        "-DGGML_CANN=OFF",
+        "-DGGML_OPENCL=OFF",
+        "-DGGML_WEBGPU=OFF",
+        "-DGGML_ZDNN=OFF",
+        "-DGGML_ZENDNN=OFF",
+        "-DGGML_HEXAGON=OFF",
+        "-DGGML_VIRTGPU=OFF",
+        "-DGGML_OPENVINO=OFF",
+        "-DGGML_CPU=ON",
+        "-DGGML_CPU_ALL_VARIANTS=ON",
+        "-DCMAKE_TOOLCHAIN_FILE=/Users/arthur/Documents/projet/Ia-local/moteur/ggml/travail/windows-x64/chaine-zig/chaine.cmake",
+        "-DCMAKE_SHARED_LINKER_FLAGS=-s",
+        "-DCMAKE_MODULE_LINKER_FLAGS=-s",
+        "-DCMAKE_MAKE_PROGRAM=/Users/arthur/Library/Android/sdk/cmake/3.22.1/bin/ninja"
+      ],
+      "fichiers": [
+        "ggml-base.dll",
+        "ggml-cpu-alderlake.dll",
+        "ggml-cpu-cannonlake.dll",
+        "ggml-cpu-cascadelake.dll",
+        "ggml-cpu-cooperlake.dll",
+        "ggml-cpu-haswell.dll",
+        "ggml-cpu-icelake.dll",
+        "ggml-cpu-ivybridge.dll",
+        "ggml-cpu-piledriver.dll",
+        "ggml-cpu-sandybridge.dll",
+        "ggml-cpu-sapphirerapids.dll",
+        "ggml-cpu-skylakex.dll",
+        "ggml-cpu-sse42.dll",
+        "ggml-cpu-x64.dll",
+        "ggml-cpu-zen4.dll",
+        "ggml.dll"
+      ],
+      "duree_s": 59.4,
+      "date": "2026-11-27T10:12:25+00:00"
+    }
+  },
+  "fichiers": {
+    "ggml-base.dll": {
+      "octets": 931328,
+      "sha256": "71c01449a232c5750e3ab6f4f4453159cc39f8cf5234bf91ace0266573ebd78f",
+      "dependances": {
+        "format": "PE",
+        "machine": "x64",
+        "necessaires": [
+          "KERNEL32.dll",
+          "api-ms-win-crt-convert-l1-1-0.dll",
+          "api-ms-win-crt-environment-l1-1-0.dll",
+          "api-ms-win-crt-heap-l1-1-0.dll",
+          "api-ms-win-crt-math-l1-1-0.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "api-ms-win-crt-stdio-l1-1-0.dll",
+          "api-ms-win-crt-string-l1-1-0.dll",
+          "api-ms-win-crt-time-l1-1-0.dll",
+          "api-ms-win-crt-utility-l1-1-0.dll",
+          "api-ms-win-crt-filesystem-l1-1-0.dll",
+          "api-ms-win-crt-private-l1-1-0.dll",
+          "api-ms-win-crt-locale-l1-1-0.dll"
+        ]
+      }
+    },
+    "ggml-cpu-alderlake.dll": {
+      "octets": 1431040,
+      "sha256": "2d0244cf72cb6edbcf84a2f70118261a97b399f16ff65f045caefb830ec60805",
+      "dependances": {
+        "format": "PE",
+        "machine": "x64",
+        "necessaires": [
+          "ggml-base.dll",
+          "KERNEL32.dll",
+          "ADVAPI32.dll",
+          "api-ms-win-crt-convert-l1-1-0.dll",
+          "api-ms-win-crt-environment-l1-1-0.dll",
+          "api-ms-win-crt-math-l1-1-0.dll",
+          "api-ms-win-crt-private-l1-1-0.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "api-ms-win-crt-stdio-l1-1-0.dll",
+          "api-ms-win-crt-string-l1-1-0.dll",
+          "api-ms-win-crt-filesystem-l1-1-0.dll",
+          "api-ms-win-crt-heap-l1-1-0.dll",
+          "api-ms-win-crt-locale-l1-1-0.dll"
+        ]
+      }
+    },
+    "ggml-cpu-cannonlake.dll": {
+      "octets": 1474048,
+      "sha256": "b254db5b08ab95da1ab2652a76362ca2b58f6b4855ce0a530494e0108142798f",
+      "dependances": {
+        "format": "PE",
+        "machine": "x64",
+        "necessaires": [
+          "ggml-base.dll",
+          "KERNEL32.dll",
+          "ADVAPI32.dll",
+          "api-ms-win-crt-convert-l1-1-0.dll",
+          "api-ms-win-crt-environment-l1-1-0.dll",
+          "api-ms-win-crt-math-l1-1-0.dll",
+          "api-ms-win-crt-private-l1-1-0.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "api-ms-win-crt-stdio-l1-1-0.dll",
+          "api-ms-win-crt-string-l1-1-0.dll",
+          "api-ms-win-crt-filesystem-l1-1-0.dll",
+          "api-ms-win-crt-heap-l1-1-0.dll",
+          "api-ms-win-crt-locale-l1-1-0.dll"
+        ]
+      }
+    },
+    "ggml-cpu-cascadelake.dll": {
+      "octets": 1485312,
+      "sha256": "f174af65b8046fec408fa2140c0ad6cad48cb3c33edcbcc4af5bab528ef4d880",
+      "dependances": {
+        "format": "PE",
+        "machine": "x64",
+        "necessaires": [
+          "ggml-base.dll",
+          "KERNEL32.dll",
+          "ADVAPI32.dll",
+          "api-ms-win-crt-convert-l1-1-0.dll",
+          "api-ms-win-crt-environment-l1-1-0.dll",
+          "api-ms-win-crt-math-l1-1-0.dll",
+          "api-ms-win-crt-private-l1-1-0.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "api-ms-win-crt-stdio-l1-1-0.dll",
+          "api-ms-win-crt-string-l1-1-0.dll",
+          "api-ms-win-crt-filesystem-l1-1-0.dll",
+          "api-ms-win-crt-heap-l1-1-0.dll",
+          "api-ms-win-crt-locale-l1-1-0.dll"
+        ]
+      }
+    },
+    "ggml-cpu-cooperlake.dll": {
+      "octets": 1485312,
+      "sha256": "a9bf58e3dde3486226393c993e2873ffb7a42389494ed5acfa6a495cb412a3d6",
+      "dependances": {
+        "format": "PE",
+        "machine": "x64",
+        "necessaires": [
+          "ggml-base.dll",
+          "KERNEL32.dll",
+          "ADVAPI32.dll",
+          "api-ms-win-crt-convert-l1-1-0.dll",
+          "api-ms-win-crt-environment-l1-1-0.dll",
+          "api-ms-win-crt-math-l1-1-0.dll",
+          "api-ms-win-crt-private-l1-1-0.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "api-ms-win-crt-stdio-l1-1-0.dll",
+          "api-ms-win-crt-string-l1-1-0.dll",
+          "api-ms-win-crt-filesystem-l1-1-0.dll",
+          "api-ms-win-crt-heap-l1-1-0.dll",
+          "api-ms-win-crt-locale-l1-1-0.dll"
+        ]
+      }
+    },
+    "ggml-cpu-haswell.dll": {
+      "octets": 1436160,
+      "sha256": "b82d82e68d9e6046baef604baac476c32c6cdb7c2150b0b12ce61aac6e07f48d",
+      "dependances": {
+        "format": "PE",
+        "machine": "x64",
+        "necessaires": [
+          "ggml-base.dll",
+          "KERNEL32.dll",
+          "ADVAPI32.dll",
+          "api-ms-win-crt-convert-l1-1-0.dll",
+          "api-ms-win-crt-environment-l1-1-0.dll",
+          "api-ms-win-crt-math-l1-1-0.dll",
+          "api-ms-win-crt-private-l1-1-0.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "api-ms-win-crt-stdio-l1-1-0.dll",
+          "api-ms-win-crt-string-l1-1-0.dll",
+          "api-ms-win-crt-filesystem-l1-1-0.dll",
+          "api-ms-win-crt-heap-l1-1-0.dll",
+          "api-ms-win-crt-locale-l1-1-0.dll"
+        ]
+      }
+    },
+    "ggml-cpu-icelake.dll": {
+      "octets": 1486336,
+      "sha256": "7191d4464ec90bdc2fa9505d683fac82b32e3c06a61cd5c259f448cf76a05f2b",
+      "dependances": {
+        "format": "PE",
+        "machine": "x64",
+        "necessaires": [
+          "ggml-base.dll",
+          "KERNEL32.dll",
+          "ADVAPI32.dll",
+          "api-ms-win-crt-convert-l1-1-0.dll",
+          "api-ms-win-crt-environment-l1-1-0.dll",
+          "api-ms-win-crt-math-l1-1-0.dll",
+          "api-ms-win-crt-private-l1-1-0.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "api-ms-win-crt-stdio-l1-1-0.dll",
+          "api-ms-win-crt-string-l1-1-0.dll",
+          "api-ms-win-crt-filesystem-l1-1-0.dll",
+          "api-ms-win-crt-heap-l1-1-0.dll",
+          "api-ms-win-crt-locale-l1-1-0.dll"
+        ]
+      }
+    },
+    "ggml-cpu-ivybridge.dll": {
+      "octets": 1364992,
+      "sha256": "aae35c22d6be2cef79ec0294b418493304eb53589468f4a281d3b1fd2b7e15c1",
+      "dependances": {
+        "format": "PE",
+        "machine": "x64",
+        "necessaires": [
+          "ggml-base.dll",
+          "KERNEL32.dll",
+          "ADVAPI32.dll",
+          "api-ms-win-crt-convert-l1-1-0.dll",
+          "api-ms-win-crt-environment-l1-1-0.dll",
+          "api-ms-win-crt-math-l1-1-0.dll",
+          "api-ms-win-crt-private-l1-1-0.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "api-ms-win-crt-stdio-l1-1-0.dll",
+          "api-ms-win-crt-string-l1-1-0.dll",
+          "api-ms-win-crt-filesystem-l1-1-0.dll",
+          "api-ms-win-crt-heap-l1-1-0.dll",
+          "api-ms-win-crt-locale-l1-1-0.dll"
+        ]
+      }
+    },
+    "ggml-cpu-piledriver.dll": {
+      "octets": 1364480,
+      "sha256": "c36e3d47b9a4ee805b8e69c99645ffb08db8c47bb7f82feb3f5b171a08030742",
+      "dependances": {
+        "format": "PE",
+        "machine": "x64",
+        "necessaires": [
+          "ggml-base.dll",
+          "KERNEL32.dll",
+          "ADVAPI32.dll",
+          "api-ms-win-crt-convert-l1-1-0.dll",
+          "api-ms-win-crt-environment-l1-1-0.dll",
+          "api-ms-win-crt-math-l1-1-0.dll",
+          "api-ms-win-crt-private-l1-1-0.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "api-ms-win-crt-stdio-l1-1-0.dll",
+          "api-ms-win-crt-string-l1-1-0.dll",
+          "api-ms-win-crt-filesystem-l1-1-0.dll",
+          "api-ms-win-crt-heap-l1-1-0.dll",
+          "api-ms-win-crt-locale-l1-1-0.dll"
+        ]
+      }
+    },
+    "ggml-cpu-sandybridge.dll": {
+      "octets": 1399296,
+      "sha256": "d9d2f004c91299d4ce8588df220214614872cda9ac1739a0d49b3381538c1cb5",
+      "dependances": {
+        "format": "PE",
+        "machine": "x64",
+        "necessaires": [
+          "ggml-base.dll",
+          "KERNEL32.dll",
+          "ADVAPI32.dll",
+          "api-ms-win-crt-convert-l1-1-0.dll",
+          "api-ms-win-crt-environment-l1-1-0.dll",
+          "api-ms-win-crt-math-l1-1-0.dll",
+          "api-ms-win-crt-private-l1-1-0.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "api-ms-win-crt-stdio-l1-1-0.dll",
+          "api-ms-win-crt-string-l1-1-0.dll",
+          "api-ms-win-crt-filesystem-l1-1-0.dll",
+          "api-ms-win-crt-heap-l1-1-0.dll",
+          "api-ms-win-crt-locale-l1-1-0.dll"
+        ]
+      }
+    },
+    "ggml-cpu-sapphirerapids.dll": {
+      "octets": 1719296,
+      "sha256": "765196dc707d36526e1d9df0aed407c8f9aac47c8af32ba3c5a2fbf703d5dd50",
+      "dependances": {
+        "format": "PE",
+        "machine": "x64",
+        "necessaires": [
+          "ggml-base.dll",
+          "KERNEL32.dll",
+          "ADVAPI32.dll",
+          "api-ms-win-crt-convert-l1-1-0.dll",
+          "api-ms-win-crt-environment-l1-1-0.dll",
+          "api-ms-win-crt-heap-l1-1-0.dll",
+          "api-ms-win-crt-math-l1-1-0.dll",
+          "api-ms-win-crt-private-l1-1-0.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "api-ms-win-crt-stdio-l1-1-0.dll",
+          "api-ms-win-crt-string-l1-1-0.dll",
+          "api-ms-win-crt-filesystem-l1-1-0.dll",
+          "api-ms-win-crt-locale-l1-1-0.dll"
+        ]
+      }
+    },
+    "ggml-cpu-skylakex.dll": {
+      "octets": 1472512,
+      "sha256": "fb4dee97781a65cdde091c4051c524b5ccafdc90656984a1046ff3966f51cebd",
+      "dependances": {
+        "format": "PE",
+        "machine": "x64",
+        "necessaires": [
+          "ggml-base.dll",
+          "KERNEL32.dll",
+          "ADVAPI32.dll",
+          "api-ms-win-crt-convert-l1-1-0.dll",
+          "api-ms-win-crt-environment-l1-1-0.dll",
+          "api-ms-win-crt-math-l1-1-0.dll",
+          "api-ms-win-crt-private-l1-1-0.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "api-ms-win-crt-stdio-l1-1-0.dll",
+          "api-ms-win-crt-string-l1-1-0.dll",
+          "api-ms-win-crt-filesystem-l1-1-0.dll",
+          "api-ms-win-crt-heap-l1-1-0.dll",
+          "api-ms-win-crt-locale-l1-1-0.dll"
+        ]
+      }
+    },
+    "ggml-cpu-sse42.dll": {
+      "octets": 1139712,
+      "sha256": "06e16a1b20adfdf76cee56d0c4906552617ad93bc8f13d05f47cc8f9911ce624",
+      "dependances": {
+        "format": "PE",
+        "machine": "x64",
+        "necessaires": [
+          "ggml-base.dll",
+          "KERNEL32.dll",
+          "ADVAPI32.dll",
+          "api-ms-win-crt-convert-l1-1-0.dll",
+          "api-ms-win-crt-environment-l1-1-0.dll",
+          "api-ms-win-crt-math-l1-1-0.dll",
+          "api-ms-win-crt-private-l1-1-0.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "api-ms-win-crt-stdio-l1-1-0.dll",
+          "api-ms-win-crt-string-l1-1-0.dll",
+          "api-ms-win-crt-filesystem-l1-1-0.dll",
+          "api-ms-win-crt-heap-l1-1-0.dll",
+          "api-ms-win-crt-locale-l1-1-0.dll"
+        ]
+      }
+    },
+    "ggml-cpu-x64.dll": {
+      "octets": 1139712,
+      "sha256": "f582e411059aeef4dbc5a48f0d9edd8f48953592257870e968e57d303b33336e",
+      "dependances": {
+        "format": "PE",
+        "machine": "x64",
+        "necessaires": [
+          "ggml-base.dll",
+          "KERNEL32.dll",
+          "ADVAPI32.dll",
+          "api-ms-win-crt-convert-l1-1-0.dll",
+          "api-ms-win-crt-environment-l1-1-0.dll",
+          "api-ms-win-crt-math-l1-1-0.dll",
+          "api-ms-win-crt-private-l1-1-0.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "api-ms-win-crt-stdio-l1-1-0.dll",
+          "api-ms-win-crt-string-l1-1-0.dll",
+          "api-ms-win-crt-filesystem-l1-1-0.dll",
+          "api-ms-win-crt-heap-l1-1-0.dll",
+          "api-ms-win-crt-locale-l1-1-0.dll"
+        ]
+      }
+    },
+    "ggml-cpu-zen4.dll": {
+      "octets": 1486336,
+      "sha256": "d77a192873e9e3c32e6b2ceea01f2c6bf1569598318c94aef74a35e35d2f4c74",
+      "dependances": {
+        "format": "PE",
+        "machine": "x64",
+        "necessaires": [
+          "ggml-base.dll",
+          "KERNEL32.dll",
+          "ADVAPI32.dll",
+          "api-ms-win-crt-convert-l1-1-0.dll",
+          "api-ms-win-crt-environment-l1-1-0.dll",
+          "api-ms-win-crt-math-l1-1-0.dll",
+          "api-ms-win-crt-private-l1-1-0.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "api-ms-win-crt-stdio-l1-1-0.dll",
+          "api-ms-win-crt-string-l1-1-0.dll",
+          "api-ms-win-crt-filesystem-l1-1-0.dll",
+          "api-ms-win-crt-heap-l1-1-0.dll",
+          "api-ms-win-crt-locale-l1-1-0.dll"
+        ]
+      }
+    },
+    "ggml.dll": {
+      "octets": 280576,
+      "sha256": "43a2039ed23d0db5bf6c3253748f184ca520e4005bad952368d5865188411986",
+      "dependances": {
+        "format": "PE",
+        "machine": "x64",
+        "necessaires": [
+          "ggml-base.dll",
+          "KERNEL32.dll",
+          "api-ms-win-crt-environment-l1-1-0.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "api-ms-win-crt-string-l1-1-0.dll",
+          "api-ms-win-crt-stdio-l1-1-0.dll",
+          "api-ms-win-crt-heap-l1-1-0.dll",
+          "api-ms-win-crt-private-l1-1-0.dll"
+        ]
+      }
+    }
+  },
+  "liens": {}
+}

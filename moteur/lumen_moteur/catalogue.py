@@ -4,30 +4,121 @@ Quels modèles le moteur de Lumen sait-il lire ? Rien qu'avec l'en-tête du GGUF
 
   diagnostic(g) -> str | None
       None si le modèle ouvert `g` (gguf.ouvrir) est pris en charge, sinon la raison, en français, à montrer telle
-      quelle (architecture, dimensions, format d'un tenseur, tenseur manquant…). Le moteur s'en sert au chargement
-      (modele.Modele) pour refuser proprement un fichier au lieu de planter au milieu du calcul.
+      quelle (architecture, dimensions, tokeniseur, format d'un tenseur, tenseur manquant…). Le moteur s'en sert au
+      chargement (modele.Modele) pour refuser proprement un fichier au lieu de planter au milieu du calcul. Le
+      tokeniseur est jugé par le registre de tokeniseur.py (tokeniseur.pris_en_charge) ; une architecture que le
+      moteur ne calcule pas encore est refusée d'abord, c'est donc elle que dit la raison, avec le système et le
+      backend pour lesquels elle vaut (« sous Linux (calcul ggml-cpu) »).
+  regle(environ=None) -> Regle
+      Les architectures acceptées selon le backend de calcul (calcul.choisir) : règle du Mac pour mlx (ARCHITECTURES :
+      justes ET au moins 0,9 fois Ollama sur la puce, Ollama servant de relais), règle du PC pour les autres (ggml-cpu
+      sous Windows et Linux, ou LUMEN_CALCUL imposé : ARCHITECTURES_GGML, toutes celles qui sont justes contre Ollama
+      sur ggml-cpu, car le moteur y est le seul moyen de faire tourner un modèle) ; les embeddings partout ; qwen4exp
+      (MLX et noyaux Metal) sur un Mac à puce Apple seulement.
   couches(meta) -> int
       Couches de la passe avant : block_count moins les couches de prédiction multi-jetons (MTP, « nextn »), qui
       sont dans le fichier (CYBER-FROST : blk.48) mais ne servent pas à produire le texte.
+  identifiant_modele(chemin, fiche=None, dossier=None) -> str
+      Le nom sous lequel Lumen connaît le modèle : celui de sa fiche lumen.json (preparation.py : nom d'origine dans
+      Ollama, source demandée au téléchargement) ; sinon le nom du dossier pour un fichier sans nom propre
+      (« modele.gguf » d'un modèle repris d'Ollama) ; sinon le nom du fichier sans « .gguf » ni « -0000k-of-0000N ».
+  nom_lumen(identifiant) -> str
+      « lumen- » + identifiant en minuscules, chaque caractère hors de [a-z0-9._-] remplacé par « - ».
   nom_modele(chemin) -> str
-      Nom annoncé par le moteur dans /v1/models : « lumen- » + nom du fichier sans « .gguf » ni « -0000k-of-0000N ».
-  lister(dossiers) -> list[dict]
-      Tous les GGUF des dossiers (sous-dossiers compris, morceaux 2..N regroupés avec le morceau 1), avec leur
-      diagnostic. Utilisé par Lumen (agent/moteurs.ts) : `python -m lumen_moteur --lister DOSSIER…` imprime
-      {"modeles": [{nom, chemin, fichiers, taille, modifie, architecture, titre, contexte, pris_en_charge, raison}]}.
+      Nom annoncé par le moteur dans /v1/models : nom_lumen(identifiant_modele(chemin, sa fiche)). Pour un fichier
+      nommé sans fiche (Flash-Next, CYBER-FROST), « lumen- » + nom du fichier en minuscules, comme avant.
+  lister(dossiers, bibliotheque=True) -> list[dict]
+      Tous les modèles GGUF des dossiers et de la bibliothèque ~/.lumen/modeles (sous-dossiers compris, morceaux
+      2..N regroupés avec le morceau 1), avec leur diagnostic. Les fichiers de vision (« mmproj*.gguf », et tout GGUF
+      d'architecture « clip ») ne sont pas des modèles : ils sont rattachés au modèle de leur dossier (champ vision).
+      Utilisé par Lumen (agent/moteurs.ts) : `python -m lumen_moteur --lister DOSSIER…` imprime
+      {"modeles": [{nom, chemin, fichiers, taille, modifie, architecture, titre, contexte, pris_en_charge, raison,
+                    embeddings, identifiant, vision, fiche}]}
+        embeddings   vrai pour un modèle d'embeddings (EMBEDDINGS : nomic-embed-text) : Lumen ne le propose pas en
+                     discussion ; le moteur le sert par /v1/embeddings et /api/embed (embeddings.py)
+        identifiant  voir identifiant_modele ; nom = nom_lumen(identifiant)
+        vision       chemin du fichier de vision (mmproj) du modèle, ou null
+        fiche        chemin de sa fiche lumen.json, ou null
+      Un modèle repris d'Ollama sans lien physique possible (preparation.py : « reference ») n'a que sa fiche dans
+      la bibliothèque : il est listé avec le chemin du blob d'Ollama.
 """
 from __future__ import annotations
 
+import json
 import os
+import platform
 import re
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .gguf import Gguf, morceaux, ouvrir
 from .quants import DECODEURS
-from .tokeniseur import PRE_DECOUPAGE
+from .tokeniseur import pris_en_charge as tokeniseur_pris_en_charge
 
-ARCHITECTURES = ("qwen4exp",)
+ARCHITECTURES_F = ("llama", "qwen2", "qwen35", "gemma4", "inkling2_loop", "mistral3")
+# Architectures écrites contre l'interface de calcul F (architectures/*.py) que Lumen propose : TOUS leurs modèles
+# mesurés justes contre Ollama (R0) sur la puce ET au moins 0,9 fois sa vitesse sans MTP, en génération et en lecture
+# du prompt, Ollama remesuré juste après notre moteur dans les mêmes conditions (deuxième créneau puce du 27/11/2026,
+# mesures/creneau-puce-20261127-apres.json ; génération / lecture, en multiple d'Ollama) :
+#   llama          BaronLLM 8B : 0,91 / 1,03 (96/96) ;
+#   qwen2          Qwen2.5-Coder 7B 0,92 / 1,34 (96/96), WhiteRabbitNeo 7B 0,94 / 1,26 (93/96), mon-ia 0,93 / 1,25 ;
+#   qwen35         Qwen3.8 9B 0,99 / 1,08 (96/96), Qwen3.8 27B 0,94 / 1,13 (96/96) ;
+#   gemma4         Gemma 4 12B 0,98 / 1,20 (96/96), Gemma 4 26B-A4B 0,94 / 1,02 (96/96) ;
+#   inkling2_loop  Inkling-2-Mini 0,92 / 0,95 (95/96, jetons de contrôle justes) ; trois mesures : génération 0,92,
+#                  0,89 et 0,93, lecture 0,95, 0,92 et 0,97 : la plus proche du seuil.
+#   mistral3       lot A7, contre le llama-server livré avec Ollama sur la puce, mêmes prompts (27/11/2026) :
+#                  Ministral 3 3B Q4_K_M 0,92 / 1,30 (91/96 sur la puce, 91/96 sur ggml-cpu).
+# Pas encore (lot A4, créneau puce du 27/11/2026, contre le llama-server livré avec Ollama sur la puce, mêmes prompts) :
+#   qwen3          Qwen3 0,6B Q8_0 : juste (95/96), génération 0,88 / lecture 1,12 ;
+#   gemma3         Gemma 3 1B Q4_K_M : juste (92/96), 0,94 / 0,62 ; Gemma 3 270M Q8_0 : 92/96 avec un vrai écart
+#                  (0,54 chez la référence) sur la puce, juste sur ggml-cpu ; 0,94 / 0,50 ;
+#   qwen3moe       Qwen3-30B-A3B : juste sur ggml-cpu (96/96), puce pas encore mesurée (il faut 22 Go libres) ; la
+#                  fusion Qwen3-MOE-6x0.6B pas juste (routeur fragile, voir ARCHITECTURES_GGML), 0,75 / 1,35.
+# Pas encore (lot A7, même méthode) :
+#   phi3           Phi-4-mini Q4_K_M juste (93/96), 0,92 / 1,26 ; Phi-3.5-mini Q4_K_M pas juste sur la puce (90/96, deux
+#                  vrais écarts, le premier au 6e mot), 0,93 / 1,39 ;
+#   gpt-oss        juste sur ggml-cpu, mais ses experts MXFP4 n'ont pas de noyau MLX : décodés en float32 sur la puce,
+#                  ils ne tiennent pas en mémoire (20 milliards de poids) ; llama-server sur la puce : 42 jetons/s ;
+#   deepseek2      DeepSeek-V2-Lite-Chat Q4_K_M juste sur la puce (95/96), mais 0,84 / 0,84 ; (Q2_K : 83/96,
+#                  0,73 / 0,62).
+# Chacune est jugée par la lecture d'en-tête de son module (_LECTEURS_F : sans lire les poids, sans MLX).
+ARCHITECTURES = ("qwen4exp", "nomic-bert") + ARCHITECTURES_F
+# Architectures d'embeddings (drapeau Architecture.embeddings du registre, sans importer leurs modules : --lister
+# n'importe ni MLX ni le code des architectures) ; nomic-bert : 20 vecteurs d'Ollama à un cosinus ≥ 0,999998 (lot E1)
+EMBEDDINGS = ("nomic-bert",)
+# Sur PC (backend de calcul autre que mlx : ggml-cpu sous Windows et Linux, ou LUMEN_CALCUL imposé), le moteur est le
+# SEUL moyen de faire tourner un modèle : pas d'Ollama en relais, un modèle refusé n'y serait utilisable nulle part. Une
+# architecture écrite contre F y est donc proposée dès qu'elle est JUSTE contre Ollama (R0) sur ggml-cpu, sans condition
+# de vitesse (mesures/verif-r0-*-ggml-cpu-*.json, 27/11/2026, dernière vérification de chaque modèle) : llama
+# (BaronLLM 8B 94/96, mon-ia 94/96), qwen2 (qwen2.5-coder 7B 95/96, WhiteRabbitNeo 94/96), qwen35 (9B 94/96), gemma4
+# (12B 96/96, 26B MoE 95/96), inkling2_loop (91/96, écarts sur des quasi-égalités). nomic-bert (EMBEDDINGS) l'est partout.
+# Lot A4 (27/11/2026), modèles que l'utilisateur n'a pas dans Ollama, jugés contre llama.cpp (le llama-server livré
+# avec Ollama, lancé sur le GGUF : outils/reference_llamacpp.py, mesures/llamacpp-*.json) : qwen3 (Qwen3 0,6B Q8_0
+# 96/96) et gemma3 (Gemma 3 270M Q8_0 95/96, Gemma 3 1B Q4_K_M 92/96, écarts sur des quasi-égalités), puis qwen3moe
+# (Qwen3-30B-A3B Q4_K_M officiel 96/96, écart moyen 0,035 ; mmap sans copie, poids relus sur le SSD avec 13 Go libres :
+# les mots ne changent pas, seulement le temps). La fusion communautaire Qwen3-MOE-6x0.6B, elle, fait 90/96 avec 3 vrais
+# écarts : son routeur a des logits de ~200, 1er et 2e expert parfois à 0,003 près, et change d'expert au moindre
+# arrondi ; même calcul que llama.cpp à 1e-4 sur « court » quand ses poids ne sont pas réarrangés (--no-repack).
+# Lot A7 (27/11/2026), même méthode (llama-server d'Ollama sur le GGUF, cache f16, mesures/llamacpp-*.json et
+# verif-r0-*-ggml-cpu-*.json) : mistral3 (Ministral 3 3B Q4_K_M 91/96, écarts sur des quasi-égalités) et gpt-oss
+# (gpt-oss-20b MXFP4 92/96, écart moyen 0,008). Pas encore : phi3 (Phi-4-mini Q4_K_M 94/96 juste, mais Phi-3.5-mini
+# Q4_K_M 93/96 avec un écart de 0,35 chez la référence, au-dessus de 0,3 ; juste, 91/96 et 0,015, contre le même
+# llama-server sans réarrangement des poids, --no-repack). « gptoss » (conversion d'Ollama) n'est pas mesurée.
+# deepseek2 (lot A7, même méthode) : DeepSeek-V2-Lite-Chat Q4_K_M 95/96, écarts sur des quasi-égalités, écart moyen
+# 0,031 ; llama.cpp y diffère de lui-même, avec et sans --no-repack, de 0,03 à 0,06 en moyenne (jusqu'à 0,33). Le Q2_K
+# du même modèle fait 86/96, mais llama.cpp y diffère de lui-même de 0,1 à 0,18 en moyenne et jusqu'à 0,53 dès le
+# premier jeton : trop quantifié pour juger, d'où la mesure sur le Q4_K_M.
+ARCHITECTURES_GGML = ("llama", "qwen2", "qwen35", "gemma4", "inkling2_loop", "qwen3", "gemma3", "mistral3", "gpt-oss",
+                      "phi3", "qwen3moe", "deepseek2")
+# phi3 ajoutée sur PC le 27/11/2026 (décision du coordinateur) : Phi-4-mini juste (94/96) ; l'unique écart de Phi-3.5-mini
+# (0,35) tombe dans la variation de llama.cpp lui-même (jusqu'à 0,53 selon le réarrangement des poids), et sans
+# réarrangement nos sorties sont celles de llama.cpp (91/96, 0,015). Sur Mac, elle attend : deux vrais écarts sur la puce.
+# Architectures qui calculent sans F, avec MLX et nos noyaux Metal (architectures/qwen4exp.py) : sur un Mac à puce Apple
+# seulement, quel que soit LUMEN_CALCUL.
+CALCUL_INTERNE = ("qwen4exp",)
+_SYSTEMES = {"Darwin": "Mac", "Linux": "Linux", "Windows": "Windows"}
+BIBLIOTHEQUE = Path("~/.lumen/modeles")       # modèles téléchargés et repris d'Ollama (comme preparation.BIBLIOTHEQUE)
 # Dimensions écrites en dur dans nos blocs (gdn.py, qsa.py, hyper.py) : un modèle qui en a d'autres est refusé.
 DIMENSIONS = {
     "embedding_length": 2560, "hyper_connection.count": 4, "hyper_connection.low_rank": 320,
@@ -45,10 +136,77 @@ QSA = ("attn_q", "attn_k", "attn_v", "attn_output", "attn_q_norm", "attn_k_norm"
 PLE = ("ple_key", "ple_value", "ple_norm_key", "ple_norm_query", "ple_norm_conv", "ple_conv1d")
 GLOBAUX = ("token_embd.weight", "output.weight", "output_hc_norm.weight", "output_hc_down.weight",
            "output_hc_up.weight")
+_MORCEAU = re.compile(r"^.*-(\d{5})-of-\d{5}\.gguf$")
 
 
 class ModeleNonPrisEnCharge(ValueError):
     """Le fichier n'est pas lisible par ce moteur ; le message dit pourquoi, en français."""
+
+
+@dataclass(frozen=True)
+class Regle:
+    """Ce que le moteur accepte sur cette machine (voir regle)."""
+    systeme: str                       # « Mac », « Linux », « Windows » (ou le nom que donne platform.system)
+    calcul: str                        # backend de calcul que prendra le moteur (calcul.choisir) : mlx, ggml-cpu…
+    architectures: tuple[str, ...]     # architectures acceptées
+
+    @property
+    def ici(self) -> str:
+        """« sur Mac (calcul mlx) », « sous Linux (calcul ggml-cpu) »… : pour dire dans un refus où il vaut."""
+        lieu = "sur Mac" if self.systeme == "Mac" else f"sous {self.systeme}"
+        return f"{lieu} (calcul {self.calcul})" if self.calcul else lieu
+
+
+def regle(environ=None) -> Regle:
+    """Les architectures acceptées selon le backend de calcul (calcul.choisir : LUMEN_CALCUL, sinon mlx sur un Mac à puce
+    Apple et ggml-cpu ailleurs), sans rien importer de lourd :
+      mlx, mlx-cpu   la règle du Mac : ARCHITECTURES (ARCHITECTURES_F : justes ET au moins 0,9 fois Ollama sur la puce) ;
+      autre          la règle du PC : ARCHITECTURES_GGML (justes contre Ollama sur ggml-cpu) ;
+    plus les embeddings (EMBEDDINGS) partout, et CALCUL_INTERNE (qwen4exp) sur un Mac à puce Apple seulement."""
+    from . import calcul                                     # choix du backend seul : ni MLX ni ggml importés
+    env = os.environ if environ is None else environ
+    try:
+        nom = calcul.choisir(env)
+    except calcul.CalculIndisponible:                        # valeur inconnue : le moteur la refusera au chargement
+        nom = str(env.get(calcul.VARIABLE, "")).strip().lower()
+    puce_apple = platform.system() == "Darwin" and platform.machine() == "arm64"
+    internes = CALCUL_INTERNE if puce_apple else ()
+    if nom.startswith("mlx"):
+        acceptees = internes + tuple(a for a in ARCHITECTURES if a not in CALCUL_INTERNE)
+    else:
+        acceptees = internes + EMBEDDINGS + ARCHITECTURES_GGML
+    systeme = platform.system()
+    return Regle(_SYSTEMES.get(systeme, systeme or "système inconnu"), nom, acceptees)
+
+
+def _liste_lisible(r: Regle) -> str:
+    """« qwen4exp (Qwen3.8-Flash-Next et ses dérivés), llama et les embeddings nomic-bert (nomic-embed-text) »."""
+    modeles = [("qwen4exp (Qwen3.8-Flash-Next et ses dérivés)" if a == "qwen4exp" else a)
+               for a in r.architectures if a not in EMBEDDINGS]
+    embeddings = [("nomic-bert (nomic-embed-text)" if a == "nomic-bert" else a) for a in r.architectures
+                  if a in EMBEDDINGS]
+    texte = ", ".join(modeles)
+    if embeddings:
+        texte += (" et les embeddings " if texte else "les embeddings ") + ", ".join(embeddings)
+    return texte or "aucun modèle"
+
+
+def _refus_architecture(arch: str, r: Regle) -> str:
+    """Pourquoi l'architecture `arch` est refusée, et pour quel système (Regle.ici)."""
+    if arch in CALCUL_INTERNE:
+        return (f"architecture « {arch} » non prise en charge {r.ici} : ce modèle calcule avec MLX et les noyaux Metal "
+                f"de Lumen, sur un Mac à puce Apple seulement")
+    if arch in ARCHITECTURES_GGML and r.calcul.startswith("mlx"):
+        return (f"architecture « {arch} » non prise en charge {r.ici} : juste contre Ollama, elle n'atteint pas encore "
+                f"0,9 fois sa vitesse avec MLX ; elle est prise en charge sous Windows et Linux (calcul ggml-cpu)")
+    return (f"architecture « {arch} » non prise en charge {r.ici} : le moteur de Lumen y lit pour l'instant les "
+            f"modèles {_liste_lisible(r)}")
+
+
+def _preparation():
+    """preparation.py (fiches lumen.json, noms, fichiers de vision), importé à la demande : il importe ce module."""
+    from . import preparation
+    return preparation
 
 
 def couches(meta) -> int:
@@ -56,9 +214,21 @@ def couches(meta) -> int:
     return int(meta[f"{arch}.block_count"]) - int(meta.get(f"{arch}.nextn_predict_layers", 0) or 0)
 
 
+def nom_lumen(identifiant: str) -> str:
+    return "lumen-" + re.sub(r"[^a-z0-9._-]", "-", identifiant.lower())
+
+
+def identifiant_modele(chemin: str | os.PathLike, fiche: dict | None = None,
+                       dossier: str | os.PathLike | None = None) -> str:
+    """Voir l'en-tête. dossier : celui de la fiche quand le fichier est ailleurs (blob d'Ollama en référence)."""
+    identifiant = (fiche or {}).get("identifiant")
+    if isinstance(identifiant, str) and identifiant:
+        return identifiant
+    return _preparation().nom_de_base(chemin, dossier)
+
+
 def nom_modele(chemin: str | os.PathLike) -> str:
-    base = Path(chemin).name.removesuffix(".gguf")
-    return "lumen-" + re.sub(r"-\d{5}-of-\d{5}$", "", base).lower()
+    return nom_lumen(identifiant_modele(chemin, _preparation().lire_fiche(chemin)))
 
 
 def _nom_tenseur(g: Gguf, l: int, cle: str) -> str | None:
@@ -71,19 +241,22 @@ def _nom_tenseur(g: Gguf, l: int, cle: str) -> str | None:
 def diagnostic(g: Gguf) -> str | None:
     m = g.meta
     arch = m.get("general.architecture", "?")
-    if arch not in ARCHITECTURES:
+    r = regle()
+    if arch not in r.architectures:
         if str(arch).endswith("-mtp"):
             return f"fichier annexe (couche de prédiction multi-jetons « {arch} »), pas un modèle complet"
-        return (f"architecture « {arch} » non prise en charge : le moteur de Lumen lit pour l'instant les modèles "
-                f"{', '.join(ARCHITECTURES)} (Qwen3.8-Flash-Next et ses dérivés)")
+        return _refus_architecture(str(arch), r)
+    if arch in EMBEDDINGS:
+        return _diagnostic_embeddings(g)
+    if arch in ARCHITECTURES_F or arch in _LECTEURS_F:
+        return _diagnostic_f(g, arch)
     for cle, attendu in DIMENSIONS.items():
         v = m.get(f"{arch}.{cle}")
         if v is not None and int(v) != attendu:
             return f"dimension {cle} = {v} non prise en charge (le moteur attend {attendu})"
-    if m.get("tokenizer.ggml.model") != "gpt2":
-        return f"tokeniseur « {m.get('tokenizer.ggml.model')} » non pris en charge (seul le BPE « gpt2 » l'est)"
-    if m.get("tokenizer.ggml.pre", "") not in PRE_DECOUPAGE:
-        return f"règle de découpage du tokeniseur « {m.get('tokenizer.ggml.pre', '')} » inconnue du moteur"
+    raison = tokeniseur_pris_en_charge(m)
+    if raison:
+        return raison
     try:
         n = couches(m)
         intervalle = int(m[f"{arch}.full_attention_interval"])
@@ -116,57 +289,210 @@ def diagnostic(g: Gguf) -> str | None:
     return None
 
 
-def _date(p: Path) -> str:
-    return datetime.fromtimestamp(p.stat().st_mtime, timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+def _gemma4(g: Gguf) -> None:
+    from .architectures.gemma4 import formes_attendues, lire_config
+    formes_attendues(lire_config(g.meta), g.tenseurs)
 
 
-def decrire(chemin: str | os.PathLike) -> dict:
-    """Fiche d'un fichier GGUF (morceau 1 s'il y en a plusieurs), diagnostic compris ; ne lève pas d'exception."""
-    chemin = Path(chemin).expanduser().absolute()
+def _lecteur_f(module: str, fonction: str):
+    def lire(g: Gguf):
+        import importlib
+        return getattr(importlib.import_module(f".architectures.{module}", __package__), fonction)(g)
+    return lire
+
+
+# Lecture d'en-tête de chaque architecture écrite contre F : rend la raison d'un refus (str), ou None, ou lève
+# ModeleNonPrisEnCharge. Importée à la demande (ces modules importent ce module-ci).
+_LECTEURS_F = {"llama": _lecteur_f("llama", "lire_hyper"), "qwen2": _lecteur_f("llama", "lire_hyper"),
+               "mistral": _lecteur_f("llama", "lire_hyper"), "qwen35": _lecteur_f("qwen35", "diagnostic"),
+               "gemma4": _gemma4, "inkling2_loop": _lecteur_f("inkling2", "lire_hyper"),
+               "qwen3": _lecteur_f("qwen3", "lire_hyper"), "qwen3moe": _lecteur_f("qwen3", "lire_hyper"),
+               "gemma3": _lecteur_f("gemma3", "lire_hyper"),
+               "phi3": _lecteur_f("phi3", "lire_config"), "mistral3": _lecteur_f("mistral3", "lire_config"),
+               "gpt-oss": _lecteur_f("gptoss", "Config"), "gptoss": _lecteur_f("gptoss", "Config"),
+               "deepseek2": _lecteur_f("deepseek2", "Config")}
+
+
+def _diagnostic_f(g: Gguf, arch: str) -> str | None:
+    """Architecture écrite contre F : tokeniseur, puis l'en-tête tel que le lit son module (architectures/*.py)."""
+    raison = tokeniseur_pris_en_charge(g.meta)
+    if raison:
+        return raison
+    try:
+        raison = _LECTEURS_F[arch](g)
+    except ModeleNonPrisEnCharge as e:
+        return str(e)
+    return raison if isinstance(raison, str) else None
+
+
+def _diagnostic_embeddings(g: Gguf) -> str | None:
+    """nomic-bert : tokeniseur, puis l'en-tête tel que le lit l'architecture (architectures/nomic_bert.lire_hyper,
+    importée ici seulement : elle importe ce module)."""
+    raison = tokeniseur_pris_en_charge(g.meta)
+    if raison:
+        return raison
+    from .architectures.nomic_bert import lire_hyper
+    try:
+        lire_hyper(g)
+    except ModeleNonPrisEnCharge as e:
+        return str(e)
+    return None
+
+
+# ---------- fiches de la liste
+
+def _date(p: Path) -> str | None:
+    try:
+        t = p.stat().st_mtime
+    except OSError:
+        return None
+    return datetime.fromtimestamp(t, timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _entete(chemin: Path) -> dict:
+    """Ce que dit l'en-tête du fichier `chemin` (morceau 1), diagnostic compris ; ne lève pas d'exception. Les champs
+    identifiant, nom, vision et fiche sont remplis par _completer."""
     fichiers = morceaux(chemin)
-    fiche = {"nom": nom_modele(chemin), "chemin": str(chemin), "fichiers": [str(f) for f in fichiers],
-             "taille": sum(f.stat().st_size for f in fichiers if f.exists()), "modifie": _date(chemin),
-             "architecture": None, "titre": None, "contexte": None, "pris_en_charge": False, "raison": None}
+    entree = {"nom": None, "chemin": str(chemin), "fichiers": [str(f) for f in fichiers],
+              "taille": sum(f.stat().st_size for f in fichiers if f.exists()), "modifie": _date(chemin),
+              "architecture": None, "titre": None, "contexte": None, "pris_en_charge": False, "raison": None,
+              "embeddings": False, "identifiant": None, "vision": None, "fiche": None}
     try:
         g = ouvrir(chemin, leger=True)
     except FileNotFoundError as e:
-        fiche["raison"] = str(e)
-        return fiche
+        entree["raison"] = str(e)
+        return entree
     except (ValueError, OSError) as e:
-        fiche["raison"] = f"fichier illisible ({e})"
-        return fiche
-    arch = g.meta.get("general.architecture")
-    fiche["architecture"] = arch
-    fiche["titre"] = g.meta.get("general.name")
-    fiche["contexte"] = g.meta.get(f"{arch}.context_length")
+        entree["raison"] = f"fichier illisible ({e})"
+        return entree
     try:
-        raison = diagnostic(g)
-    except Exception as e:                                       # en-tête inattendu : on le dit, sans planter
-        raison = f"en-tête inattendu ({type(e).__name__} : {e})"
-    fiche["pris_en_charge"], fiche["raison"] = raison is None, raison
-    return fiche
+        arch = g.meta.get("general.architecture")
+        entree["architecture"] = arch
+        entree["embeddings"] = arch in EMBEDDINGS
+        entree["titre"] = g.meta.get("general.name")
+        entree["contexte"] = g.meta.get(f"{arch}.context_length")
+        try:
+            raison = diagnostic(g)
+        except Exception as e:                                   # en-tête inattendu : on le dit, sans planter
+            raison = f"en-tête inattendu ({type(e).__name__} : {e})"
+        entree["pris_en_charge"], entree["raison"] = raison is None, raison
+    finally:
+        g.fermer()
+    return entree
 
 
-def lister(dossiers, profondeur: int = 4) -> list[dict]:
-    """Les modèles GGUF trouvés dans `dossiers` (les absents sont ignorés), triés par nom."""
+def _vision(chemin: Path, fiche: dict | None, dossier: Path, visions: list[Path], seul: bool) -> str | None:
+    """Le fichier de vision du modèle `chemin` : celui de sa fiche (« vision », pris dans sa « reference » si le lien
+    physique vers Ollama était impossible), s'il existe ; sinon, parmi les fichiers de vision du dossier, celui qui
+    porte le nom du modèle, ou n'importe lequel si le modèle est seul dans son dossier ; F16, puis BF16, puis Q8_0
+    (comme preparation.py)."""
+    prep = _preparation()
+    nom = (fiche or {}).get("vision")
+    if isinstance(nom, str) and nom:
+        ailleurs = ((fiche or {}).get("reference") or {}).get(nom)
+        for p in ([Path(ailleurs)] if isinstance(ailleurs, str) else []) + [dossier / nom]:
+            if p.is_file():
+                return str(p.absolute())
+    if not visions:
+        return None
+    base = prep.base_modele(chemin.name).lower()
+    siennes = [p for p in visions if base in p.name.lower()]
+    if not siennes and not seul:
+        return None                                              # à quel modèle est-il ? on ne devine pas
+    return str(min(siennes or visions, key=lambda p: (prep.rang_vision(p.name), p.name)))
+
+
+def _completer(entree: dict, chemin: Path, fiche: dict | None, chemin_fiche: Path | None, dossier: Path,
+               visions: list[Path], seul: bool) -> dict:
+    identifiant = identifiant_modele(chemin, fiche, dossier)
+    entree.update(nom=nom_lumen(identifiant), identifiant=identifiant,
+                  vision=_vision(chemin, fiche, dossier, visions, seul),
+                  fiche=str(chemin_fiche) if fiche is not None and chemin_fiche is not None else None)
+    return entree
+
+
+def _suivant(nom: str) -> bool:
+    """Morceau 2..N d'un modèle en plusieurs fichiers (compté avec le morceau 1)."""
+    m = _MORCEAU.match(nom)
+    return bool(m) and int(m.group(1)) != 1
+
+
+def _visions_par_nom(dossier: Path) -> list[Path]:
+    prep = _preparation()
+    return sorted(p.absolute() for p in dossier.glob("*.gguf")
+                  if prep.est_vision(p.name) and not p.name.startswith(".") and not _suivant(p.name))
+
+
+def decrire(chemin: str | os.PathLike) -> dict:
+    """Fiche d'un fichier GGUF (morceau 1 s'il y en a plusieurs), comme une entrée de lister (fichiers de vision du
+    dossier : les « mmproj*.gguf ») ; ne lève pas d'exception."""
+    prep = _preparation()
+    chemin = Path(chemin).expanduser().absolute()
+    fiche = prep.lire_fiche(chemin)
+    seul = len(prep.modeles_du_dossier(chemin.parent)) <= 1
+    return _completer(_entete(chemin), chemin, fiche, prep.chemin_fiche(chemin) if fiche else None, chemin.parent,
+                      _visions_par_nom(chemin.parent), seul)
+
+
+def _en_reference(dossier: Path, noms: list[str]) -> tuple[Path, dict] | None:
+    """(blob d'Ollama, fiche) d'un modèle repris sans lien physique : lumen.json du dossier, avec « reference », dont
+    le fichier n'est pas dans le dossier (preparation._importer_groupe)."""
+    if "lumen.json" not in noms:
+        return None
+    try:
+        fiche = json.loads((dossier / "lumen.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    reference = fiche.get("reference") if isinstance(fiche, dict) else None
+    if not isinstance(reference, dict) or fiche.get("fichier") in noms:
+        return None
+    blob = reference.get("modele.gguf")
+    return (Path(blob).expanduser().absolute(), fiche) if isinstance(blob, str) and blob else None
+
+
+def _lister_dossier(dossier: Path, noms: list[str], vus: set) -> list[dict]:
+    """Les modèles d'un dossier (sans ses sous-dossiers), fichiers de vision rattachés."""
+    prep = _preparation()
+    ggufs = [n for n in sorted(noms) if n.endswith(".gguf") and not n.startswith(".") and not _suivant(n)]
+    visions = [(dossier / n).absolute() for n in ggufs if prep.est_vision(n)]
+    trouves: list[tuple[Path, dict]] = []
+    for n in ggufs:
+        if prep.est_vision(n):
+            continue
+        p = (dossier / n).absolute()
+        if p.resolve() in vus:
+            continue
+        vus.add(p.resolve())
+        entree = _entete(p)
+        if entree["architecture"] == "clip":                  # projecteur d'images sans « mmproj » dans son nom
+            visions.append(p)
+            continue
+        trouves.append((p, entree))
+    seul = len(trouves) <= 1
+    fiches = []
+    for p, entree in trouves:
+        fiche = prep.lire_fiche(p)
+        fiches.append(_completer(entree, p, fiche, prep.chemin_fiche(p) if fiche else None, dossier, visions, seul))
+    ref = _en_reference(dossier, noms)
+    if ref is not None and ref[0].resolve() not in vus:
+        blob, fiche = ref
+        vus.add(blob.resolve())
+        fiches.append(_completer(_entete(blob), blob, fiche, dossier / "lumen.json", dossier, visions, seul=True))
+    return fiches
+
+
+def lister(dossiers, profondeur: int = 4, bibliotheque: bool = True) -> list[dict]:
+    """Les modèles GGUF trouvés dans `dossiers` puis, si `bibliotheque`, dans ~/.lumen/modeles (les dossiers absents
+    sont ignorés, un fichier vu deux fois n'est compté qu'une fois), triés par nom."""
+    racines = list(dossiers) + ([BIBLIOTHEQUE] if bibliotheque else [])
     vus, fiches = set(), []
-    for dossier in dossiers:
+    for dossier in racines:
         racine = Path(dossier).expanduser()
         if not racine.is_dir():
             continue
         for base, sous, noms in os.walk(racine):
-            if Path(base).relative_to(racine).parts.__len__() >= profondeur:
+            if len(Path(base).relative_to(racine).parts) >= profondeur:
                 sous[:] = []
             sous[:] = [d for d in sous if not d.startswith(".")]
-            for n in sorted(noms):
-                if not n.endswith(".gguf") or n.startswith("."):
-                    continue
-                m = re.match(r"^.*-(\d{5})-of-\d{5}\.gguf$", n)
-                if m and int(m.group(1)) != 1:
-                    continue                                     # morceaux 2..N : comptés avec le morceau 1
-                p = (Path(base) / n).absolute()
-                if p.resolve() in vus:
-                    continue
-                vus.add(p.resolve())
-                fiches.append(decrire(p))
+            fiches.extend(_lister_dossier(Path(base), noms, vus))
     return sorted(fiches, key=lambda f: f["nom"])

@@ -18,7 +18,6 @@ export default function App() {
   const sidebarOpen = useStore((s) => s.sidebarOpen)
   const settingsOpen = useStore((s) => s.settingsOpen)
   const showOnboarding = useStore((s) => s.onboardingOpen || (!s.onboarded && s.runtime.connected !== null))
-  const baseUrl = useStore((s) => s.baseUrl)
 
   // Petites machines (≤ 6 Go) : contexte par défaut réduit pour que les modèles tiennent en mémoire.
   useEffect(() => {
@@ -42,7 +41,7 @@ export default function App() {
       clearInterval(b)
       window.removeEventListener('focus', onFocus)
     }
-  }, [hydrated, baseUrl])
+  }, [hydrated])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

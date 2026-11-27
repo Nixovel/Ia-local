@@ -1,0 +1,145 @@
+{
+  "ggml": {
+    "depot": "https://github.com/ggml-org/ggml",
+    "etiquette": "v1.1.1",
+    "commit": "bb877c0c51f38c52ee2d5e41d58e3d0c20f3fed4",
+    "date": "2026-11-26T06:40:09Z",
+    "archive_sha256": "c8f34b9474cf802c2baa4c0f7eed11996ad38c08ac74b8a6060a07c31d154cf2",
+    "empreinte_arbre": "d8d4f2497b5b4cfe6e72b8bf3c2edcc0c37a163bc85ca5ddaa2316f069be89c9"
+  },
+  "systeme": "darwin-arm64",
+  "cmake": "3.22.1",
+  "compilateur": "/usr/bin/c++ : Apple clang version 21.0.0 (clang-2100.4.1.1)",
+  "variantes": {
+    "cpu": {
+      "options": [
+        "-G",
+        "Ninja",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DBUILD_SHARED_LIBS=ON",
+        "-DGGML_BACKEND_DL=ON",
+        "-DGGML_NATIVE=OFF",
+        "-DGGML_BUILD_TESTS=OFF",
+        "-DGGML_BUILD_EXAMPLES=OFF",
+        "-DGGML_CCACHE=OFF",
+        "-DGGML_OPENMP=OFF",
+        "-DGGML_OPENMP_FETCH=OFF",
+        "-DGGML_CPU_KLEIDIAI=OFF",
+        "-DGGML_BLAS=OFF",
+        "-DGGML_RPC=OFF",
+        "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
+        "-DGGML_METAL=OFF",
+        "-DGGML_VULKAN=OFF",
+        "-DGGML_CUDA=OFF",
+        "-DGGML_HIP=OFF",
+        "-DGGML_SYCL=OFF",
+        "-DGGML_MUSA=OFF",
+        "-DGGML_CANN=OFF",
+        "-DGGML_OPENCL=OFF",
+        "-DGGML_WEBGPU=OFF",
+        "-DGGML_ZDNN=OFF",
+        "-DGGML_ZENDNN=OFF",
+        "-DGGML_HEXAGON=OFF",
+        "-DGGML_VIRTGPU=OFF",
+        "-DGGML_OPENVINO=OFF",
+        "-DGGML_CPU=ON",
+        "-DGGML_CPU_ALL_VARIANTS=ON",
+        "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON",
+        "-DCMAKE_INSTALL_RPATH=@loader_path",
+        "-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0",
+        "-DCMAKE_OSX_ARCHITECTURES=arm64",
+        "-DCMAKE_MAKE_PROGRAM=/Users/arthur/Library/Android/sdk/cmake/3.22.1/bin/ninja"
+      ],
+      "fichiers": [
+        "libggml-cpu-apple_m1.so",
+        "libggml-cpu-apple_m2_m3.so",
+        "libggml-cpu-apple_m4.so",
+        "libggml-base.1.1.1.dylib",
+        "libggml-base.1.dylib",
+        "libggml-base.dylib",
+        "libggml.1.1.1.dylib",
+        "libggml.1.dylib",
+        "libggml.dylib"
+      ],
+      "duree_s": 16.5,
+      "date": "2026-11-26T20:10:20+00:00"
+    },
+    "metal": {
+      "options": [
+        "-G",
+        "Ninja",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DBUILD_SHARED_LIBS=ON",
+        "-DGGML_BACKEND_DL=ON",
+        "-DGGML_NATIVE=OFF",
+        "-DGGML_BUILD_TESTS=OFF",
+        "-DGGML_BUILD_EXAMPLES=OFF",
+        "-DGGML_CCACHE=OFF",
+        "-DGGML_OPENMP=OFF",
+        "-DGGML_OPENMP_FETCH=OFF",
+        "-DGGML_CPU_KLEIDIAI=OFF",
+        "-DGGML_BLAS=OFF",
+        "-DGGML_RPC=OFF",
+        "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
+        "-DGGML_VULKAN=OFF",
+        "-DGGML_CUDA=OFF",
+        "-DGGML_HIP=OFF",
+        "-DGGML_SYCL=OFF",
+        "-DGGML_MUSA=OFF",
+        "-DGGML_CANN=OFF",
+        "-DGGML_OPENCL=OFF",
+        "-DGGML_WEBGPU=OFF",
+        "-DGGML_ZDNN=OFF",
+        "-DGGML_ZENDNN=OFF",
+        "-DGGML_HEXAGON=OFF",
+        "-DGGML_VIRTGPU=OFF",
+        "-DGGML_OPENVINO=OFF",
+        "-DGGML_CPU=OFF",
+        "-DGGML_METAL=ON",
+        "-DGGML_METAL_EMBED_LIBRARY=ON",
+        "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON",
+        "-DCMAKE_INSTALL_RPATH=@loader_path",
+        "-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0",
+        "-DCMAKE_OSX_ARCHITECTURES=arm64",
+        "-DCMAKE_MAKE_PROGRAM=/Users/arthur/Library/Android/sdk/cmake/3.22.1/bin/ninja"
+      ],
+      "fichiers": [
+        "libggml-metal.so"
+      ],
+      "duree_s": 4.5,
+      "date": "2026-11-26T20:13:09+00:00"
+    }
+  },
+  "fichiers": {
+    "libggml-base.1.1.1.dylib": {
+      "octets": 775416,
+      "sha256": "21c0943121060fe948ed2c2b5a149f4873e078c060306987a4d5d8d6254dc975"
+    },
+    "libggml-cpu-apple_m1.so": {
+      "octets": 921736,
+      "sha256": "737b31dd0e77554bec4318fd4312a4302d0bcff99f874536da7b615ab38676c7"
+    },
+    "libggml-cpu-apple_m2_m3.so": {
+      "octets": 938248,
+      "sha256": "2553fbbff9ce7101883412461fedbd4e2dca473eea5b9687c64d7c0b2aed9c69"
+    },
+    "libggml-cpu-apple_m4.so": {
+      "octets": 938248,
+      "sha256": "8d97145dc28a4b6686a6ed68db70c0bcd81741bf2993ffe35ddcf537996b349c"
+    },
+    "libggml-metal.so": {
+      "octets": 6119296,
+      "sha256": "22762f7400fec9be04f0159f91054a915adb52e641acd49caedf532464bb9c40"
+    },
+    "libggml.1.1.1.dylib": {
+      "octets": 60368,
+      "sha256": "6e9d1e44f2c4144993dddd3a8df91bb94ae54a414a1d7857456d27bae1bae44f"
+    }
+  },
+  "liens": {
+    "libggml-base.1.dylib": "libggml-base.1.1.1.dylib",
+    "libggml-base.dylib": "libggml-base.1.dylib",
+    "libggml.1.dylib": "libggml.1.1.1.dylib",
+    "libggml.dylib": "libggml.1.dylib"
+  }
+}

@@ -1,0 +1,770 @@
+{
+ "titre": "Créneau puce graphique : moteur de Lumen (F-mlx) contre Ollama",
+ "date": "2026-11-27",
+ "machine": "Apple M5, 32 Go (Mac de l'utilisateur), MLX 0.32.5, Ollama 0.40.18 pour les contrôles",
+ "conditions": {
+  "verrou": "~/.lumen/moteur/creneau-puce.verrou posé à 09:27, retiré à la fin",
+  "attente": "20 min sans atteindre 20 Go disponibles (15,6 Go, échange stable à 3,6-4,4 Go) : petits modèles d'abord ; ≥ 20 Go à partir de 09:56 (19 à 27 Go ensuite)",
+  "echange": "5,1 Go au début ; 7,2 Go après Flash-Next, 9,2 Go après Gemma4 26B et Inkling (copie MLX des poids + pages du fichier projeté) ; stable ensuite",
+  "un_modele_a_la_fois": true,
+  "ollama_ps_vide_pendant_nos_mesures": true,
+  "cache_kv_moteur": "f16 (défaut du serveur et du Plan) ; Ollama R0 : q8_0 + flash attention",
+  "methodes": {
+   "moteur_verifier_r0": "outils/verifier_r0.py --backend mlx --puce --kv f16 --vitesse : prompt « long » exact de R0 (≈ 2 300 jetons) lu d'un coup, puis 64 mots ; même mesure que lecture_par_s et generation_par_s d'Ollama (prompt_eval, eval) : c'est elle qui décide",
+   "moteur_serveur": "vrai serveur (python -m lumen_moteur --modele … --port 8082), mode rapide puis économe (POST /lumen/memoire) : « histoire » (500 jetons) pour la génération, « long » (messages de R0) pour la lecture = jetons lus / délai du 1er mot (gabarit, découpe aux frontières de message, instantanés et 1er jeton compris), « suite » pour la reprise ; préfixe unique par passe dans le message système (pas de reprise entre passes)",
+   "ollama_maintenant": "contrôle dans le même créneau, après notre moteur, réglages gpu de R0, 2 passes"
+  }
+ },
+ "flash_next_non_regression": {
+  "commande": "python -m lumen_moteur --modele ~/modeles-geants/flash-next-q2_0/…-00001-of-00002.gguf --port 8081 puis outils/banc.py --nom lumen-creneau",
+  "fichier": "mesures/lumen-creneau-20261127-102124.json",
+  "reference": "mesures/lumen-verif-puce-20261127-001943.json",
+  "tests": {
+   "court": {
+    "jetons_par_s": 12.72,
+    "reference_jetons_par_s": 15.23,
+    "premier_mot_s": 2.85,
+    "meme_texte": true
+   },
+   "histoire": {
+    "jetons_par_s": 14.19,
+    "reference_jetons_par_s": 15.23,
+    "premier_mot_s": 1.113,
+    "meme_texte": true
+   },
+   "code": {
+    "jetons_par_s": 14.15,
+    "reference_jetons_par_s": 14.15,
+    "premier_mot_s": 1.663,
+    "meme_texte": true
+   },
+   "long": {
+    "jetons_par_s": 12.88,
+    "reference_jetons_par_s": 13.04,
+    "premier_mot_s": 53.492,
+    "meme_texte": true
+   },
+   "suite": {
+    "jetons_par_s": 13.67,
+    "reference_jetons_par_s": 13.24,
+    "premier_mot_s": 1.334,
+    "meme_texte": true
+   }
+  },
+  "verdict": "textes identiques à la référence sur les 5 tests ; 14,2 jetons/s (histoire, code), 12,9 à 13,7 (long, suite) ; « court » 12,7 : première requête après le chargement (1er mot 2,85 s au lieu de 1,25). Environ 15 jetons/s : tenu (le chemin qwen4exp n'a pas été touché)."
+ },
+ "modeles": [
+  {
+   "modele": "qwen2.5-coder-abliterate 7B Q4_K_M",
+   "architecture": "qwen2",
+   "reference_r0": "ollama-huihui_ai_qwen2.5-coder-abliterate_7b-20261126-204921.json",
+   "ollama_r0": {
+    "generation_par_s": 26.82,
+    "lecture_par_s": 650.74,
+    "generation_avec_mtp_par_s": null
+   },
+   "ollama_maintenant": {
+    "generation_par_s": [
+     25.13,
+     26.18
+    ],
+    "lecture_par_s": [
+     653.5,
+     649.5
+    ],
+    "note": "contrôle dans le créneau, mêmes réglages que R0 (gpu), puis déchargé"
+   },
+   "justesse_puce": {
+    "fichier": "verif-r0-huihui_ai_qwen2.5-coder-abliterate_7b-mlx-20261127-100709.json",
+    "type_kv": "f16",
+    "identiques": 96,
+    "mots": 96,
+    "ecart_moyen": 0.004,
+    "juste": true
+   },
+   "moteur_verifier_r0": {
+    "generation_par_s": 21.53,
+    "lecture_par_s": 609.96,
+    "rapports_r0": {
+     "lecture_par_s": 0.937,
+     "generation_par_s": 0.803
+    }
+   },
+   "moteur_serveur": {
+    "rapide": {
+     "generation_par_s": 23.0,
+     "lecture_par_s": 590.86,
+     "lecture_premier_mot_s": 3.896,
+     "jetons_prompt_long": 2302,
+     "generation_apres_long_par_s": 21.58,
+     "reprise_suite": {
+      "jetons_reutilises": 2299,
+      "premier_mot_s": 0.475
+     },
+     "textes_casses": [],
+     "rapports_r0": {
+      "generation": 0.858,
+      "lecture": 0.908
+     }
+    },
+    "econome": {
+     "generation_par_s": 23.06,
+     "lecture_par_s": 568.54,
+     "lecture_premier_mot_s": 4.049,
+     "jetons_prompt_long": 2302,
+     "generation_apres_long_par_s": 19.56,
+     "reprise_suite": {
+      "jetons_reutilises": 2299,
+      "premier_mot_s": 0.549
+     },
+     "textes_casses": [],
+     "rapports_r0": {
+      "generation": 0.86,
+      "lecture": 0.874
+     }
+    }
+   }
+  },
+  {
+   "modele": "WhiteRabbitNeo 2.5 7B Q4_0",
+   "architecture": "qwen2",
+   "reference_r0": "ollama-WhiteRabbitNeo_WhiteRabbitNeo-2.5-Qwen-2.5-Coder-7B_latest-20261126-205329.json",
+   "ollama_r0": {
+    "generation_par_s": 26.91,
+    "lecture_par_s": 710.02,
+    "generation_avec_mtp_par_s": null
+   },
+   "ollama_maintenant": {
+    "generation_par_s": [
+     25.38,
+     25.45
+    ],
+    "lecture_par_s": [
+     680.9,
+     707.5
+    ],
+    "note": "contrôle dans le créneau, mêmes réglages que R0 (gpu), puis déchargé"
+   },
+   "justesse_puce": {
+    "fichier": "verif-r0-WhiteRabbitNeo_WhiteRabbitNeo-2.5-Qwen-2.5-Coder-7B_latest-mlx-20261127-100938.json",
+    "type_kv": "f16",
+    "identiques": 93,
+    "mots": 96,
+    "ecart_moyen": 0.0099,
+    "juste": true
+   },
+   "moteur_verifier_r0": {
+    "generation_par_s": 23.71,
+    "lecture_par_s": 580.39,
+    "rapports_r0": {
+     "lecture_par_s": 0.817,
+     "generation_par_s": 0.881
+    }
+   },
+   "moteur_serveur": {
+    "rapide": {
+     "generation_par_s": 23.27,
+     "lecture_par_s": 530.89,
+     "lecture_premier_mot_s": 4.338,
+     "jetons_prompt_long": 2303,
+     "generation_apres_long_par_s": 18.72,
+     "reprise_suite": {
+      "jetons_reutilises": 2300,
+      "premier_mot_s": 0.467
+     },
+     "textes_casses": [],
+     "rapports_r0": {
+      "generation": 0.865,
+      "lecture": 0.748
+     }
+    },
+    "econome": {
+     "generation_par_s": 22.76,
+     "lecture_par_s": 534.71,
+     "lecture_premier_mot_s": 4.307,
+     "jetons_prompt_long": 2303,
+     "generation_apres_long_par_s": 23.01,
+     "reprise_suite": {
+      "jetons_reutilises": 2300,
+      "premier_mot_s": 0.508
+     },
+     "textes_casses": [],
+     "rapports_r0": {
+      "generation": 0.846,
+      "lecture": 0.753
+     }
+    }
+   }
+  },
+  {
+   "modele": "mon-ia (même GGUF que WhiteRabbitNeo)",
+   "architecture": "qwen2",
+   "reference_r0": "ollama-mon-ia_latest-20261126-205428.json",
+   "ollama_r0": {
+    "generation_par_s": 24.84,
+    "lecture_par_s": 715.31,
+    "generation_avec_mtp_par_s": null
+   },
+   "justesse_puce": {
+    "fichier": "verif-r0-mon-ia_latest-mlx-20261127-100950.json",
+    "type_kv": "f16",
+    "identiques": 93,
+    "mots": 96,
+    "ecart_moyen": 0.0099,
+    "juste": true
+   },
+   "moteur_verifier_r0": {
+    "generation_par_s": 22.59,
+    "lecture_par_s": 603.27,
+    "rapports_r0": {
+     "lecture_par_s": 0.843,
+     "generation_par_s": 0.909
+    }
+   },
+   "moteur_serveur": {
+    "rapide": {
+     "generation_par_s": 24.1,
+     "lecture_par_s": 586.75,
+     "lecture_premier_mot_s": 3.925,
+     "jetons_prompt_long": 2303,
+     "generation_apres_long_par_s": 22.29,
+     "reprise_suite": {
+      "jetons_reutilises": 2300,
+      "premier_mot_s": 0.437
+     },
+     "textes_casses": [],
+     "rapports_r0": {
+      "generation": 0.97,
+      "lecture": 0.82
+     }
+    }
+   }
+  },
+  {
+   "modele": "BaronLLM 8B Q6_K",
+   "architecture": "llama",
+   "reference_r0": "ollama-hf.co_BaronSecurity_Cybersecurity-BaronLLM_Offensive_Security_LLM_Q6_K_GGUF_latest-20261126-205526.json",
+   "ollama_r0": {
+    "generation_par_s": 18.7,
+    "lecture_par_s": 561.3,
+    "generation_avec_mtp_par_s": null
+   },
+   "ollama_maintenant": {
+    "generation_par_s": [
+     18.37,
+     18.45
+    ],
+    "lecture_par_s": [
+     591.9,
+     603.5
+    ],
+    "note": "contrôle dans le créneau, mêmes réglages que R0 (gpu), puis déchargé"
+   },
+   "justesse_puce": {
+    "fichier": "verif-r0-hf.co_BaronSecurity_Cybersecurity-BaronLLM_Offensive_Security_LLM_Q6_K_GGUF_latest-mlx-20261127-101257.json",
+    "type_kv": "f16",
+    "identiques": 96,
+    "mots": 96,
+    "ecart_moyen": 0.0057,
+    "juste": true
+   },
+   "moteur_verifier_r0": {
+    "generation_par_s": 17.2,
+    "lecture_par_s": 557.09,
+    "rapports_r0": {
+     "lecture_par_s": 0.992,
+     "generation_par_s": 0.92
+    }
+   },
+   "moteur_serveur": {
+    "rapide": {
+     "generation_par_s": 17.19,
+     "lecture_par_s": 439.18,
+     "lecture_premier_mot_s": 5.278,
+     "jetons_prompt_long": 2319,
+     "generation_apres_long_par_s": 16.79,
+     "reprise_suite": {
+      "jetons_reutilises": 2315,
+      "premier_mot_s": 0.88
+     },
+     "textes_casses": [],
+     "rapports_r0": {
+      "generation": 0.919,
+      "lecture": 0.782
+     }
+    },
+    "econome": {
+     "generation_par_s": 17.38,
+     "lecture_par_s": 486.27,
+     "lecture_premier_mot_s": 4.769,
+     "jetons_prompt_long": 2319,
+     "generation_apres_long_par_s": 16.65,
+     "reprise_suite": {
+      "jetons_reutilises": 2315,
+      "premier_mot_s": 0.59
+     },
+     "textes_casses": [],
+     "rapports_r0": {
+      "generation": 0.929,
+      "lecture": 0.866
+     }
+    }
+   }
+  },
+  {
+   "modele": "Qwen3.8 9B Q6_K",
+   "architecture": "qwen35",
+   "reference_r0": "ollama-hf.co_mradermacher_Qwen3.8-9B-Distill-uncensored-heretic-GGUF_Q6_K-20261126-205721.json",
+   "ollama_r0": {
+    "generation_par_s": 16.71,
+    "lecture_par_s": 533.21,
+    "generation_avec_mtp_par_s": null
+   },
+   "ollama_maintenant": {
+    "generation_par_s": [
+     15.83,
+     14.97
+    ],
+    "lecture_par_s": [
+     483.0,
+     491.7
+    ],
+    "note": "contrôle dans le créneau, mêmes réglages que R0 (gpu), puis déchargé"
+   },
+   "justesse_puce": {
+    "fichier": "verif-r0-hf.co_mradermacher_Qwen3.8-9B-Distill-uncensored-heretic-GGUF_Q6_K-mlx-20261127-105134.json",
+    "type_kv": "f16",
+    "identiques": 96,
+    "mots": 96,
+    "ecart_moyen": 0.0013,
+    "juste": true
+   },
+   "moteur_verifier_r0": {
+    "generation_par_s": 17.22,
+    "lecture_par_s": 550.65,
+    "rapports_r0": {
+     "lecture_par_s": 1.033,
+     "generation_par_s": 1.031
+    }
+   },
+   "moteur_serveur": {
+    "rapide": {
+     "generation_par_s": 17.07,
+     "lecture_par_s": 510.75,
+     "lecture_premier_mot_s": 4.513,
+     "jetons_prompt_long": 2305,
+     "generation_apres_long_par_s": 16.99,
+     "reprise_suite": {
+      "jetons_reutilises": 2298,
+      "premier_mot_s": 0.576
+     },
+     "textes_casses": [],
+     "rapports_r0": {
+      "generation": 1.022,
+      "lecture": 0.958
+     }
+    },
+    "econome": {
+     "generation_par_s": 17.13,
+     "lecture_par_s": 506.04,
+     "lecture_premier_mot_s": 4.555,
+     "jetons_prompt_long": 2305,
+     "generation_apres_long_par_s": 17.15,
+     "reprise_suite": {
+      "jetons_reutilises": 2298,
+      "premier_mot_s": 0.615
+     },
+     "textes_casses": [],
+     "rapports_r0": {
+      "generation": 1.025,
+      "lecture": 0.949
+     }
+    }
+   }
+  },
+  {
+   "modele": "Gemma4 12B Q4_K_M",
+   "architecture": "gemma4",
+   "reference_r0": "ollama-hf.co_HauhauCS_Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced_Q4_K_M-20261126-210145.json",
+   "ollama_r0": {
+    "generation_par_s": 15.8,
+    "lecture_par_s": 364.08,
+    "generation_avec_mtp_par_s": null
+   },
+   "ollama_maintenant": {
+    "generation_par_s": [
+     15.09,
+     14.86
+    ],
+    "lecture_par_s": [
+     382.6,
+     389.8
+    ],
+    "note": "contrôle dans le créneau, mêmes réglages que R0 (gpu), puis déchargé"
+   },
+   "justesse_puce": {
+    "fichier": "verif-r0-hf.co_HauhauCS_Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced_Q4_K_M-mlx-20261127-103105.json",
+    "type_kv": "f16",
+    "identiques": 96,
+    "mots": 96,
+    "ecart_moyen": 0.0034,
+    "juste": true
+   },
+   "moteur_verifier_r0": {
+    "generation_par_s": 13.72,
+    "lecture_par_s": 325.97,
+    "rapports_r0": {
+     "lecture_par_s": 0.895,
+     "generation_par_s": 0.868
+    }
+   },
+   "moteur_serveur": {
+    "rapide": {
+     "generation_par_s": 14.53,
+     "lecture_par_s": 296.18,
+     "lecture_premier_mot_s": 7.769,
+     "jetons_prompt_long": 2302,
+     "generation_apres_long_par_s": 13.93,
+     "reprise_suite": {
+      "jetons_reutilises": 2295,
+      "premier_mot_s": 0.963
+     },
+     "textes_casses": [],
+     "rapports_r0": {
+      "generation": 0.92,
+      "lecture": 0.814
+     }
+    },
+    "econome": {
+     "generation_par_s": 13.99,
+     "lecture_par_s": 301.03,
+     "lecture_premier_mot_s": 7.647,
+     "jetons_prompt_long": 2302,
+     "generation_apres_long_par_s": 13.92,
+     "reprise_suite": {
+      "jetons_reutilises": 2295,
+      "premier_mot_s": 1.038
+     },
+     "textes_casses": [],
+     "rapports_r0": {
+      "generation": 0.885,
+      "lecture": 0.827
+     }
+    }
+   }
+  },
+  {
+   "modele": "Gemma4 26B-A4B Q4_K_M (MoE)",
+   "architecture": "gemma4",
+   "reference_r0": "ollama-hf.co_HauhauCS_Gemma4-26B-A4B-QAT-Uncensored-HauhauCS-Balanced-MTP_Q4_K_M-20261126-210632.json",
+   "ollama_r0": {
+    "generation_par_s": 39.39,
+    "lecture_par_s": 772.22,
+    "generation_avec_mtp_par_s": null
+   },
+   "ollama_maintenant": {
+    "generation_par_s": [
+     39.87,
+     39.8
+    ],
+    "lecture_par_s": [
+     857.5,
+     850.8
+    ],
+    "note": "contrôle dans le créneau, mêmes réglages que R0 (gpu), puis déchargé"
+   },
+   "justesse_puce": {
+    "fichier": "verif-r0-hf.co_HauhauCS_Gemma4-26B-A4B-QAT-Uncensored-HauhauCS-Balanced-MTP_Q4_K_M-mlx-20261127-103322.json",
+    "type_kv": "f16",
+    "identiques": 96,
+    "mots": 96,
+    "ecart_moyen": 0.0075,
+    "juste": true
+   },
+   "moteur_verifier_r0": {
+    "generation_par_s": 25.26,
+    "lecture_par_s": 233.91,
+    "rapports_r0": {
+     "lecture_par_s": 0.303,
+     "generation_par_s": 0.641
+    }
+   },
+   "moteur_serveur": {
+    "rapide": {
+     "generation_par_s": 33.84,
+     "lecture_par_s": 270.64,
+     "lecture_premier_mot_s": 8.502,
+     "jetons_prompt_long": 2302,
+     "generation_apres_long_par_s": 31.57,
+     "reprise_suite": {
+      "jetons_reutilises": 2295,
+      "premier_mot_s": 1.949
+     },
+     "textes_casses": [],
+     "rapports_r0": {
+      "generation": 0.859,
+      "lecture": 0.35
+     }
+    },
+    "econome": {
+     "generation_par_s": 34.01,
+     "lecture_par_s": 390.24,
+     "lecture_premier_mot_s": 5.899,
+     "jetons_prompt_long": 2302,
+     "generation_apres_long_par_s": 32.25,
+     "reprise_suite": {
+      "jetons_reutilises": 2295,
+      "premier_mot_s": 1.978
+     },
+     "textes_casses": [],
+     "rapports_r0": {
+      "generation": 0.863,
+      "lecture": 0.505
+     }
+    }
+   }
+  },
+  {
+   "modele": "Inkling-2-Mini Q4_K",
+   "architecture": "inkling2_loop",
+   "reference_r0": "ollama-inkling-2-mini-uncensored_q4_k-20261126-211609.json",
+   "ollama_r0": {
+    "generation_par_s": 20.55,
+    "lecture_par_s": 183.17,
+    "generation_avec_mtp_par_s": null
+   },
+   "ollama_maintenant": {
+    "generation_par_s": [
+     22.08,
+     22.02
+    ],
+    "lecture_par_s": [
+     198.6,
+     199.4
+    ],
+    "note": "contrôle dans le créneau, mêmes réglages que R0 (gpu), puis déchargé"
+   },
+   "justesse_puce": {
+    "methode": "comme tests/test_arch_inkling2.TestVraiModele (jetons de contrôle <|message_model|> <|content_thinking|> choisis par le modèle, puis ajoutés)",
+    "type_kv": "f16",
+    "identiques": 96,
+    "mots": 96,
+    "ecart_moyen": 0.0037,
+    "jetons_de_controle_justes": true,
+    "juste": true,
+    "note": "verif-r0-inkling-…-mlx-20261127-103906.json (85/96) n'est PAS valable : le vérificateur générique ne connaît pas ces deux jetons de contrôle"
+   },
+   "moteur_verifier_r0": {
+    "generation_par_s": 9.89,
+    "lecture_par_s": 58.44,
+    "rapports_r0": {
+     "lecture_par_s": 0.319,
+     "generation_par_s": 0.481
+    }
+   },
+   "moteur_serveur": {
+    "rapide": {
+     "generation_par_s": 15.37,
+     "lecture_par_s": 49.67,
+     "lecture_premier_mot_s": 46.205,
+     "jetons_prompt_long": 2302,
+     "generation_apres_long_par_s": 14.73,
+     "reprise_suite": {
+      "jetons_reutilises": 2301,
+      "premier_mot_s": 3.966
+     },
+     "textes_casses": [],
+     "rapports_r0": {
+      "generation": 0.748,
+      "lecture": 0.271
+     }
+    },
+    "econome": {
+     "generation_par_s": 15.03,
+     "lecture_par_s": 62.79,
+     "lecture_premier_mot_s": 36.55,
+     "jetons_prompt_long": 2303,
+     "generation_apres_long_par_s": 14.88,
+     "reprise_suite": {
+      "jetons_reutilises": 2302,
+      "premier_mot_s": 2.997
+     },
+     "textes_casses": [],
+     "rapports_r0": {
+      "generation": 0.731,
+      "lecture": 0.343
+     }
+    }
+   }
+  },
+  {
+   "modele": "Qwen3.8 27B UD-Q4_K_XL",
+   "architecture": "qwen35",
+   "reference_r0": "ollama-hf.co_huihui-ai_Huihui-Qwen3.8-27B-abliterated-GGUF_UD-Q4_K_XL-20261126-210902.json",
+   "ollama_r0": {
+    "generation_par_s": 7.11,
+    "lecture_par_s": 170.89,
+    "generation_avec_mtp_par_s": null
+   },
+   "ollama_maintenant": {
+    "generation_par_s": [
+     7.03,
+     6.66
+    ],
+    "lecture_par_s": [
+     172.1,
+     173.8
+    ],
+    "note": "contrôle dans le créneau, mêmes réglages que R0 (gpu), puis déchargé"
+   },
+   "justesse_puce": {
+    "fichier": "verif-r0-hf.co_huihui-ai_Huihui-Qwen3.8-27B-abliterated-GGUF_UD-Q4_K_XL-mlx-20261127-105741.json",
+    "type_kv": "f16",
+    "identiques": 96,
+    "mots": 96,
+    "ecart_moyen": 0.001,
+    "juste": true
+   },
+   "moteur_verifier_r0": {
+    "generation_par_s": 5.85,
+    "lecture_par_s": 147.88,
+    "rapports_r0": {
+     "lecture_par_s": 0.865,
+     "generation_par_s": 0.823
+    }
+   },
+   "moteur_serveur": {
+    "rapide": {
+     "generation_par_s": 6.24,
+     "lecture_par_s": 109.95,
+     "lecture_premier_mot_s": 20.965,
+     "jetons_prompt_long": 2305,
+     "generation_apres_long_par_s": 6.28,
+     "reprise_suite": {
+      "jetons_reutilises": 2298,
+      "premier_mot_s": 2.126
+     },
+     "textes_casses": [],
+     "rapports_r0": {
+      "generation": 0.878,
+      "lecture": 0.643
+     }
+    },
+    "econome": {
+     "generation_par_s": 6.39,
+     "lecture_par_s": 147.54,
+     "lecture_premier_mot_s": 15.623,
+     "jetons_prompt_long": 2305,
+     "generation_apres_long_par_s": 6.33,
+     "reprise_suite": {
+      "jetons_reutilises": 2298,
+      "premier_mot_s": 1.974
+     },
+     "textes_casses": [],
+     "rapports_r0": {
+      "generation": 0.899,
+      "lecture": 0.863
+     }
+    }
+   }
+  }
+ ],
+ "architectures": {
+  "llama": {
+   "decision": "acceptée",
+   "modeles": [
+    "BaronLLM 8B"
+   ],
+   "raison": "96/96 ; 0,92 fois R0 en génération (17,2 j/s) et 0,99 en lecture (557 j/s)"
+  },
+  "qwen2": {
+   "decision": "refusée",
+   "modeles": [
+    "qwen2.5-coder 7B",
+    "WhiteRabbitNeo 7B",
+    "mon-ia"
+   ],
+   "raison": "justes (96, 93, 93/96) mais aucun n'atteint 0,9 fois R0 sur les deux : qwen2.5-coder génération 0,80-0,86 ; WhiteRabbitNeo génération 0,85-0,88, lecture 0,75-0,82 ; mon-ia lecture 0,82-0,84. Face à Ollama mesuré dans le créneau : 0,87-0,94 en génération."
+  },
+  "qwen35": {
+   "decision": "refusée (un modèle sur deux)",
+   "modeles": [
+    "Qwen3.8 9B",
+    "Qwen3.8 27B"
+   ],
+   "raison": "9B : 96/96, 1,03 fois R0 en génération et en lecture ; 27B (première vérification, 96/96) : génération 0,82-0,90, lecture 0,65-0,87 (modèle de 17,4 Go à la limite de la mémoire : copie MLX des poids + pages du fichier, échange à 9 Go). Pas de majorité."
+  },
+  "gemma4": {
+   "decision": "refusée",
+   "modeles": [
+    "Gemma4 12B",
+    "Gemma4 26B-A4B"
+   ],
+   "raison": "justes (96/96 les deux) ; 12B génération 0,87-0,92, lecture 0,81-0,90 ; 26B génération 0,64-0,86, lecture 0,30-0,50 (experts déquantifiés en float16 à chaque passe de prompt)"
+  },
+  "inkling2_loop": {
+   "decision": "refusée",
+   "modeles": [
+    "Inkling-2-Mini"
+   ],
+   "raison": "96/96 sur la puce (jetons de contrôle compris) ; génération 0,48-0,75, lecture 0,27-0,37 : ≈ 4 500 opérations F par jeton (couches bouclées, contrôles, requêtes de résidu), lancement des noyaux et Python dominent"
+  },
+  "nomic-bert": {
+   "decision": "acceptée (inchangée)",
+   "raison": "déjà au catalogue (lot E1), non remesurée"
+  },
+  "qwen4exp": {
+   "decision": "acceptée (inchangée)",
+   "raison": "non-régression Flash-Next tenue"
+  }
+ },
+ "corrections": [
+  {
+   "fichier": "lumen_moteur/calcul/mlx/calcul.py",
+   "quoi": "F.copier rend une copie déjà calculée (mx.eval)",
+   "pourquoi": "le serveur sert chaque requête dans un fil neuf ; une copie paresseuse gardait le flux MLX de son fil : toute reprise de conversation (instantané) plantait sur F-mlx (« There is no Stream(gpu, n) in current thread »), puce et processeur",
+   "test": "tests/test_calcul_mlx.py TestProcesseur.test_copie_lue_par_un_autre_fil"
+  },
+  {
+   "fichier": "lumen_moteur/architectures/inkling2.py",
+   "quoi": "tenseurs dérivés au chargement (requêtes remises en forme…) calculés dans le fil qui charge (F-mlx)",
+   "pourquoi": "même erreur de flux à CHAQUE requête du serveur Inkling sur la puce"
+  },
+  {
+   "fichier": "lumen_moteur/calcul/mlx/projections.py",
+   "quoi": "blocs GGUF lus tels quels : GEMV par paquets de 8 jetons jusqu'à NT_PAQUETS = 16 jetons au lieu de la matrice déquantifiée en float16",
+   "gain": "toutes les matrices de Qwen2.5-Coder 7B : 5 jetons 74 ms au lieu de 224, 8 jetons 130 au lieu de 238, 16 jetons 243 au lieu de 294 ; reprise « suite » 0,66-0,72 s → 0,44-0,55 s",
+   "test": "tests/test_calcul_mlx.py (T = 12 et 16 exacts)"
+  },
+  {
+   "fichier": "lumen_moteur/architectures/llama.py",
+   "quoi": "passes de 1 024 jetons sur F-mlx puce (MORCEAU_PUCE) ; jeton de génération par la passe ordinaire quand F ne rejoue pas vraiment (F-mlx) ; F.calculer_async toutes les 4 couches en génération",
+   "gain": "lecture 566 → 643 jetons/s (qwen2.5-coder, 2 296 jetons) ; génération 42,7 → 40,9 ms par jeton (300 de contexte) et 45,2 → 42,5 (2 300), A/B entrelacé"
+  },
+  {
+   "fichier": "lumen_moteur/architectures/qwen35.py",
+   "quoi": "passes de 1 024 jetons sur F-mlx puce ; F.calculer_async toutes les 4 couches en génération",
+   "gain": "9B : lecture 500 → 529 jetons/s (R0 : 1,03 au lieu de 0,88) ; 27B : génération 183 → 175 ms par jeton"
+  },
+  {
+   "fichier": "lumen_moteur/architectures/gemma4.py",
+   "quoi": "passes de 1 024 jetons sur F-mlx puce ; F.calculer_async toutes les 6 couches en génération",
+   "gain": "12B : lecture 318 → 329 jetons/s ; génération 74,7 → 71,1 ms par jeton"
+  },
+  {
+   "fichier": "lumen_moteur/catalogue.py",
+   "quoi": "ARCHITECTURES_F = (\"llama\",) : llama acceptée, jugée par llama.lire_hyper (sans lire les poids, sans MLX) ; lecteurs d'en-tête prêts pour qwen2, qwen35, gemma4, inkling2_loop",
+   "test": "tests/test_catalogue.py"
+  }
+ ],
+ "causes_restantes": [
+  "GEMV Q4_K et Q4_0 (noyaux.py, non modifiable : chemin qwen4exp) à 106-116 Go/s contre 120-126 pour Q6_K et ≈ 128 Go/s de plafond mesuré (mx.sum) ; deux variantes essayées dans le créneau (unités de 32 poids, masques à la ggml) : pas de gain mesurable. C'est l'écart principal de qwen2 et gemma4 en génération.",
+  "Lecture de prompt : matrices déquantifiées en float16 à chaque passe puis matmul float16 à ≈ 9,5 TFLOPS (quantized_matmul 4 bits de MLX : 12,2) ; MoE (Gemma4 26B, Inkling) : TOUS les experts d'une couche déquantifiés à chaque passe : ≈ 1,85 s par passe sur le 26B (264 jetons/s en 3 passes, 456 en une).",
+  "Serveur : le générateur coupe le prompt aux frontières de message (instantanés) ; chaque petite passe relit toutes les matrices : la lecture vue du serveur est 5 à 20 % sous celle de verifier_r0 (generateur.py, hors de calcul/mlx et des architectures : non modifié).",
+  "Inkling : ≈ 4 500 opérations F par jeton ; il faudrait fusionner (mx.compile, noyaux) les couches bouclées.",
+  "Mémoire : F-mlx copie les poids dans des tableaux MLX (mx.array depuis la vue NumPy) en plus des pages du fichier projeté : ≈ 2 fois la taille du modèle au chargement (RSS 8,8 Go pour un fichier de 4,7 Go) ; les modes rapide et économe ne changent que le nombre d'instantanés (4 ou 2) hors qwen4exp : mêmes vitesses.",
+  "Python : ≈ 2 ms (7B) à 4 ms (12B) par jeton de construction du graphe, en partie recouverts par le relais ; mx.compile de l'étape de génération impossible tel quel (get_rows décode les plongements sur le processeur).",
+  "Test préexistant en créneau : tests/test_arch_gemma4 TestAutresBackends.test_concordance (mlx, dense) : écart 6,3e-3 pour 5e-3, identique avec les fichiers d'avant le créneau."
+ ],
+ "tests_apres_corrections": "LUMEN_PARITE=numpy,mlx : test_parite, test_calcul_mlx, test_arch_llama, test_arch_qwen35, test_arch_gemma4, test_arch_inkling2, test_catalogue, test_generateur, test_serveur, test_cache_variable : 160 tests, 1 échec préexistant (ci-dessus) ; sans créneau : 125 tests OK ; test_sans_mlx OK"
+}

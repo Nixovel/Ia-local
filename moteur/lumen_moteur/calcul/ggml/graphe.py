@@ -1,0 +1,1429 @@
+# Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
+"""
+Moteur de graphes de F-ggml (lot C2, docs/multiplateforme.md § 4 et § 11) : ce qui se cache derrière les opérations de
+CalculGgml (calcul.py). Processeur seulement dans ce lot ; l'ordonnanceur multi-puces est en place pour la carte.
+
+Modèle paresseux, comme MLX
+  Chaque opération de F crée un Noeud Python (type, forme, une fonction qui construira le tenseur ggml, ses sources)
+  et rend une poignée Tenseur. Rien n'est calculé avant vers_numpy, calculer ou calculer_async : on construit alors
+  UN graphe ggml avec tout ce qui manque, on le calcule, et l'on garde (« matérialise ») :
+    - les tenseurs demandés ;
+    - les tenseurs de ce graphe que le Python tient encore (poignée vivante : états de couches, cache KV…).
+  Un tenseur matérialisé devient une feuille (Stockage + décalage + pas) et lâche son graphe : le suivant repart de
+  lui. Les vues (reshape, permute, vue) d'un tenseur matérialisé sont des feuilles tout de suite, sans calcul.
+  Matérialiser coûte une copie (ggml_cpy dans un Stockage neuf), sauf pour une vue d'une feuille existante :
+  set_rows écrit sur place dans le cache KV, et son résultat EST le cache (aucune copie).
+
+Mémoire
+  Stockage   mémoire d'un seul tenant et son tampon ggml : RAM alignée prise dans une réserve (blocs réutilisés), ou
+             mémoire d'autrui sans copie (poids GGUF en mmap : ggml_backend_cpu_buffer_from_ptr). La réserve rend
+             les blocs à la mort de leur Stockage : deux appels successifs d'un graphe rejoué alternent entre deux blocs.
+  Les tampons de calcul (activations intermédiaires) sont ceux de ggml_backend_sched, réutilisés d'un graphe à
+  l'autre.
+  Poids réarrangés (Moteur.rearranger) : les poids lus par mul_mat et mul_mat_id dans un format que ggml sait
+  entrelacer sur CE processeur (Q4_0, Q4_K, Q5_K, Q6_K, Q8_0, IQ4_NL, MXFP4… : lignes par 4 ou 8 pour les noyaux
+  i8mm, dotprod, AVX2, AVX-512) sont copiés dans le tampon « CPU_REPACK » de ggml (le type de tampon « extra » du
+  backend processeur ; llama.cpp et Ollama le font par défaut) : la lecture d'un prompt va ≈ 2 fois plus vite, un
+  jeton seul aussi vite. Une copie en RAM (≈ la taille du modèle), après quoi le mmap d'origine rend ses pages ;
+  bornée à 85 % de la mémoire disponible ; LUMEN_GGML_REARRANGER=0 la coupe. Cette copie ne se lit que par mul_mat
+  et mul_mat_id (supports_op de ggml) : get_rows et dense gardent les octets d'origine (PoidsGgml.noeud).
+
+Calcul dans un fil à part
+  Un seul fil de calcul (Travailleur) exécute les graphes dans l'ordre où on les lui donne (file FIFO) ; ctypes
+  relâche le GIL pendant le calcul, et le Python prépare la suite. Chaque Stockage connaît le dernier travail qui
+  l'écrit : une lecture par le Python (vers_numpy) l'attend ; une écriture par le Python (ecrire) attend tout.
+  Toutes les opérations sur un graphe en cours (allocation, rebranchement des entrées) se font dans ce fil.
+
+Graphes rejoués (Rejouable, F.rejouable)
+  La fonction (une étape de génération) est tracée une fois par signature (formes et types des arguments) : ses
+  arguments deviennent des feuilles « à rebrancher », ses sorties des copies vers des Stockage neufs (ou des vues
+  des arguments : cache KV écrit par set_rows). Le graphe est alloué une fois, dans son propre ordonnanceur. À
+  chaque appel : on rebranche l'adresse des arguments qui ont changé (tenseur ggml et vues qui en dépendent), on
+  prend des Stockage neufs pour les sorties, et on lance le calcul ; le Python de la fonction ne tourne plus.
+
+Aucune assertion de ggml ne doit échouer : elles ARRÊTENT le processus. Les opérations vérifient formes et types
+en Python avant de créer un nœud (calcul.py), chaque nœud construit est comparé à la forme attendue, chaque vue est
+bornée avant ggml_view_4d, et chaque nœud d'un graphe est vérifié par ggml_backend_supports_op avant le calcul.
+
+Nombre de fils : LUMEN_GGML_FILS, sinon les cœurs performants que le processus peut occuper (coeurs_performants :
+affinité et quota cgroup sous Linux, classe d'efficacité des cœurs sous Windows ; fils_par_defaut), pour la
+génération (bornée par la mémoire) ; pour un graphe qui lit un lot de jetons (prompt ; Moteur.est_un_lot : un produit
+d'au moins LOT_LECTURE lignes), LUMEN_GGML_FILS_LECTURE, sinon tous les cœurs physiques (fils_lecture_par_defaut : la
+lecture est bornée par le calcul). Moteur.regler_fils(n, lecture) règle UN réservoir de fils persistant de ggml, du
+plus grand des deux (aucune création de fil par graphe), et le fil de calcul donne à chaque graphe le nombre de son
+genre ; banc.py sait choisir le meilleur nombre pour la génération.
+
+Pour la carte graphique (lots P2 et P3), ce qui reste à faire ici
+  - Moteur : ajouter le backend de la carte AVANT celui du processeur dans _backends (ggml_backend_sched donne la
+    priorité aux premiers) ; l'ordonnanceur partagé et ceux des traces le prennent tels quels ;
+  - Stockage sur la carte : ggml_backend_buft_alloc_buffer(ggml_backend_dev_buffer_type(dev)) au lieu de la RAM ;
+    lecture et écriture par ggml_backend_tensor_get / _set au lieu de vue_hote et memmove (vers_numpy, entree,
+    ecrire) ; poids copiés une fois sur la carte selon le Plan (couches_carte), les autres restent en mmap ;
+  - feuilles rebranchées : passer par ggml_backend_tensor_alloc (init_tensor de certains tampons de carte) au lieu
+    de l'écriture directe de data et buffer.
+"""
+from __future__ import annotations
+
+import ctypes
+import itertools
+import os
+import platform
+import queue
+import struct as _struct
+import subprocess
+import sys
+import threading
+import time
+import weakref
+from pathlib import Path
+from typing import Callable, Sequence
+
+import numpy as np
+
+from ...gguf import TYPES as TYPES_GGUF
+from . import _lib as L
+
+# Types de F → ggml_type, et formats GGUF → ggml_type (mêmes codes)
+TYPES_F = {"f32": L.GGML_TYPE_F32, "f16": L.GGML_TYPE_F16, "bf16": L.GGML_TYPE_BF16, "i32": L.GGML_TYPE_I32,
+           "q8_0": L.GGML_TYPE_Q8_0}
+NOMS_F = {v: k for k, v in TYPES_F.items()}
+CODES_GGUF = {nom: code for code, (nom, _, _) in TYPES_GGUF.items()}
+ALIGNEMENT = 64                       # octets ; ggml en demande 32 (TENSOR_ALIGNMENT)
+RESERVE_MAX = 512 << 20               # octets gardés au plus dans la réserve de blocs
+TAILLE_ORDONNANCEUR = 16384           # tenseurs par graphe dans l'ordonnanceur partagé (agrandi au besoin)
+LOT_LECTURE = 32                      # lignes d'activations d'un produit à partir desquelles un graphe « lit un lot »
+PART_BUDGET_REARRANGE = 0.85          # poids réarrangés : au plus 85 % de la mémoire disponible au premier poids
+_TENSEUR_ = L.ggml_tensor
+
+
+class ErreurCalcul(RuntimeError):
+    """Un graphe n'a pas pu être alloué ou calculé ; le message dit pourquoi, en français."""
+
+
+def struct(adresse: int) -> L.ggml_tensor:
+    return _TENSEUR_.from_address(adresse)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Fils de calcul
+
+CGROUP = Path("/sys/fs/cgroup")                 # hiérarchie des cgroups (Linux)
+CGROUP_PROCESSUS = Path("/proc/self/cgroup")    # cgroups du processus
+SYSFS_CPU = Path("/sys/devices/system/cpu")     # topologie des processeurs (Linux)
+
+
+def _sous_chemins(base: Path, chemin: str) -> list[Path]:
+    """base/chemin puis chacun de ses parents jusqu'à base : le quota d'un parent vaut aussi pour ses enfants."""
+    parties = [p for p in chemin.strip("/").split("/") if p and p not in (".", "..")]
+    return [base.joinpath(*parties[:i]) for i in range(len(parties), -1, -1)]
+
+
+def _cgroups_du_processus(fichier: Path) -> dict[str, str]:
+    """{contrôleur: chemin} lu dans /proc/self/cgroup (« 0::/chemin » en v2 : contrôleur « » ; « 4:cpu,cpuacct:/x »
+    en v1). Vide si le fichier est absent ou illisible."""
+    groupes: dict[str, str] = {}
+    try:
+        lignes = fichier.read_text().splitlines()
+    except OSError:
+        return groupes
+    for ligne in lignes:
+        morceaux = ligne.split(":", 2)
+        if len(morceaux) == 3:
+            for controleur in morceaux[1].split(",") if morceaux[1] else [""]:
+                groupes.setdefault(controleur, morceaux[2] or "/")
+    return groupes
+
+
+def _lire_quota(fichier: Path, periode: Path | None = None) -> float | None:
+    """Processeurs permis par un fichier de quota : v2 « cpu.max » (« 500000 100000 », ou « max 100000 » sans quota) ;
+    v1 « cpu.cfs_quota_us » (-1 sans quota) avec `periode` (« cpu.cfs_period_us »). None sans quota ou illisible."""
+    try:
+        champs = fichier.read_text().split()
+        if periode is not None:
+            champs = champs[:1] + periode.read_text().split()[:1]
+        if len(champs) < 2 or champs[0] == "max":
+            return None
+        quota, duree = int(champs[0]), int(champs[1])
+    except (OSError, ValueError):
+        return None
+    return quota / duree if quota > 0 and duree > 0 else None
+
+
+def quota_cgroup(racine: Path | None = None, processus: Path | None = None) -> float | None:
+    """Processeurs que le quota cgroup permet à ce processus (conteneur Docker ou Podman « --cpus », service systemd
+    « CPUQuota ») : le plus petit des quotas de son cgroup et de ses parents, v2 (cpu.max) ou v1 (cpu.cfs_quota_us /
+    cpu.cfs_period_us) ; None sans quota. Au-delà, les fils de ggml (qui attendent en tournant) sont suspendus par le
+    noyau à chaque période : 10 fils pour 5 processeurs faisaient tomber la génération à 0,1 jeton/s."""
+    racine = CGROUP if racine is None else racine
+    groupes = _cgroups_du_processus(CGROUP_PROCESSUS if processus is None else processus)
+    quotas = [q for d in _sous_chemins(racine, groupes.get("", "/"))
+              if (q := _lire_quota(d / "cpu.max")) is not None]                            # v2 (hiérarchie unifiée)
+    for nom in ("cpu", "cpu,cpuacct", "cpuacct,cpu"):                                    # v1
+        if (racine / nom).is_dir():
+            quotas += [q for d in _sous_chemins(racine / nom, groupes.get("cpu", "/"))
+                       if (q := _lire_quota(d / "cpu.cfs_quota_us", d / "cpu.cfs_period_us")) is not None]
+    return min(quotas) if quotas else None
+
+
+def _processeurs_permis() -> set[int] | None:
+    """Processeurs logiques où ce processus a le droit de tourner (affinité : taskset, cpuset d'un conteneur) ; None
+    si le système ne le dit pas (macOS, Windows)."""
+    try:
+        return set(os.sched_getaffinity(0)) or None
+    except (AttributeError, OSError):
+        return None
+
+
+def _coeurs_linux(permis: set[int] | None, sysfs: Path | None = None) -> int | None:
+    """Cœurs physiques parmi les processeurs logiques `permis` (tous si None) : groupes de frères d'hyperthreading
+    (topology/thread_siblings_list) distincts. None si la topologie est illisible."""
+    sysfs = SYSFS_CPU if sysfs is None else sysfs
+    freres = set()
+    try:
+        for p in sysfs.glob("cpu[0-9]*/topology/thread_siblings_list"):
+            numero = int(p.parent.parent.name[3:])
+            if permis is None or numero in permis:
+                freres.add(p.read_text().strip())
+    except (OSError, ValueError):
+        return None
+    return len(freres) or None
+
+
+def coeurs_windows(tampon: bytes) -> int | None:
+    """Cœurs performants d'après le tampon de GetLogicalProcessorInformationEx(RelationProcessorCore) : enregistrements
+    SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX (Relationship et Size sur 4 octets chacun, puis PROCESSOR_RELATIONSHIP :
+    Flags, EfficiencyClass…) ; un par cœur physique. Cœurs performants : ceux de la plus haute EfficiencyClass (tous
+    sur un processeur qui n'est pas hybride, où elle vaut 0 partout). None si le tampon ne contient aucun cœur."""
+    classes, i = [], 0
+    while i + 10 <= len(tampon):
+        relation, taille = _struct.unpack_from("<II", tampon, i)
+        if taille < 10:
+            break
+        if relation == 0:                                    # RelationProcessorCore
+            classes.append(tampon[i + 9])                    # EfficiencyClass
+        i += taille
+    return sum(1 for c in classes if c == max(classes)) if classes else None
+
+
+def _tampon_windows() -> bytes | None:
+    """GetLogicalProcessorInformationEx(RelationProcessorCore) par ctypes (kernel32) ; None en cas d'échec."""
+    from ctypes import wintypes
+    noyau = ctypes.WinDLL("kernel32", use_last_error=True)
+    lire = noyau.GetLogicalProcessorInformationEx
+    lire.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD)]
+    lire.restype = wintypes.BOOL
+    taille = wintypes.DWORD(0)
+    lire(0, None, ctypes.byref(taille))                      # taille nécessaire (ERROR_INSUFFICIENT_BUFFER)
+    if not taille.value:
+        return None
+    tampon = ctypes.create_string_buffer(taille.value)
+    if not lire(0, tampon, ctypes.byref(taille)):
+        return None
+    return tampon.raw[:taille.value]
+
+
+def _repli(logiques: int) -> int:
+    """Sans topologie : la moitié des processeurs logiques au-delà de 4 (hyperthreading supposé)."""
+    return logiques // 2 if logiques > 4 else logiques
+
+
+def coeurs_performants() -> int:
+    """Fils de calcul par défaut : les cœurs « performants » physiques que ce processus peut vraiment occuper.
+      macOS    hw.perflevel0.physicalcpu (cœurs P de la puce Apple), sinon hw.physicalcpu ;
+      Linux    cœurs physiques parmi les processeurs de son affinité (os.sched_getaffinity : taskset, cpuset d'un
+               conteneur), bornés par le quota cgroup (quota_cgroup : v2 cpu.max, v1 cfs_quota_us / cfs_period_us),
+               arrondi au-dessous (au moins 1) ;
+      Windows  cœurs de la plus haute classe d'efficacité (GetLogicalProcessorInformationEx : cœurs P d'un processeur
+               hybride, tous sinon), au plus les processeurs logiques permis au processus ;
+      sinon    la moitié des processeurs logiques au-delà de 4.
+    La génération est bornée par la mémoire : au-delà, plus de fils n'apportent rien et se gênent."""
+    systeme = platform.system()
+    try:
+        if systeme == "Darwin":
+            for cle in ("hw.perflevel0.physicalcpu", "hw.physicalcpu"):
+                r = subprocess.run(["sysctl", "-n", cle], capture_output=True, text=True, timeout=5)
+                if r.returncode == 0 and r.stdout.strip().isdigit():
+                    return max(1, int(r.stdout.strip()))
+        if systeme == "Linux":
+            permis = _processeurs_permis()
+            n = _coeurs_linux(permis) or _repli(len(permis) if permis else os.cpu_count() or 1)
+            quota = quota_cgroup()
+            if quota is not None:
+                n = min(n, int(quota))
+            return max(1, n)
+        if systeme == "Windows":
+            logiques = getattr(os, "process_cpu_count", os.cpu_count)() or os.cpu_count() or 1
+            tampon = _tampon_windows()
+            n = coeurs_windows(tampon) if tampon else None
+            return max(1, min(n, logiques)) if n else _repli(logiques)
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError, _struct.error):
+        pass
+    return _repli(os.cpu_count() or 1)
+
+
+def fils_par_defaut() -> int:
+    """LUMEN_GGML_FILS s'il est donné, sinon les cœurs performants (au plus 16)."""
+    env = os.environ.get("LUMEN_GGML_FILS", "").strip()
+    if env.isdigit() and int(env) > 0:
+        return int(env)
+    return min(16, coeurs_performants())
+
+
+def coeurs_physiques() -> int:
+    """Tous les cœurs physiques que ce processus peut occuper, performants ET économes : macOS hw.physicalcpu ;
+    Linux comme coeurs_performants (cœurs physiques de l'affinité, bornés par le quota cgroup) ; Windows, tous les
+    cœurs (GetLogicalProcessorInformationEx, toutes classes d'efficacité), au plus les processeurs logiques permis."""
+    systeme = platform.system()
+    try:
+        if systeme == "Darwin":
+            r = subprocess.run(["sysctl", "-n", "hw.physicalcpu"], capture_output=True, text=True, timeout=5)
+            if r.returncode == 0 and r.stdout.strip().isdigit():
+                return max(1, int(r.stdout.strip()))
+        if systeme == "Windows":
+            logiques = getattr(os, "process_cpu_count", os.cpu_count)() or os.cpu_count() or 1
+            tampon = _tampon_windows()
+            if tampon:
+                n = sum(1 for i in _enregistrements_coeurs(tampon))
+                if n:
+                    return max(1, min(n, logiques))
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError, _struct.error):
+        pass
+    return coeurs_performants()
+
+
+def _enregistrements_coeurs(tampon: bytes):
+    """Les enregistrements RelationProcessorCore du tampon de GetLogicalProcessorInformationEx (voir coeurs_windows)."""
+    i = 0
+    while i + 10 <= len(tampon):
+        relation, taille = _struct.unpack_from("<II", tampon, i)
+        if taille < 10:
+            return
+        if relation == 0:
+            yield i
+        i += taille
+
+
+def fils_lecture_par_defaut(fils_generation: int | None = None) -> int:
+    """Fils de calcul pour LIRE un prompt (graphes à lots de plusieurs jetons) : LUMEN_GGML_FILS_LECTURE s'il est
+    donné ; sinon, si LUMEN_GGML_FILS fixe les fils, les mêmes (réglage explicite de l'utilisateur, ou des tests) ;
+    sinon tous les cœurs physiques (au plus 32). La lecture est bornée par le calcul (produits de matrices en lots,
+    découpés en morceaux que les fils se partagent à la demande) : les cœurs économes y ajoutent leur part, alors que
+    la génération, bornée par la mémoire, n'y gagne rien (fils_par_defaut). Mesuré sur Apple M5 (4 + 6 cœurs), poids
+    réarrangés : produit Q4_K 3584 × 18944 par un lot de 512, 1 077 GFLOP/s à 4 fils, 1 637 à 10."""
+    env = os.environ.get("LUMEN_GGML_FILS_LECTURE", "").strip()
+    if env.isdigit() and int(env) > 0:
+        return int(env)
+    general = os.environ.get("LUMEN_GGML_FILS", "").strip()
+    if general.isdigit() and int(general) > 0:
+        return int(general)
+    return max(fils_generation or 1, min(32, coeurs_physiques()))
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Mémoire
+
+def budget_rearrangement() -> int:
+    """Octets de poids que F-ggml peut réarranger (copie en RAM, voir Moteur.rearranger) : LUMEN_GGML_REARRANGER=1 :
+    sans limite ; sinon 85 % de la mémoire disponible (placement._ram : libre plus ce que le système rend à la
+    demande, dont les pages du fichier du modèle). Au-delà, les poids restent en mmap : un MoE plus gros que la
+    mémoire continue de lire ses experts froids sur le disque au lieu de faire échanger le système."""
+    if os.environ.get("LUMEN_GGML_REARRANGER", "").strip().lower() in ("1", "oui", "vrai", "true", "yes"):
+        return 1 << 62
+    try:
+        from ...placement import _ram
+        _, _, disponible = _ram(platform.system().lower())
+        return int(PART_BUDGET_REARRANGE * disponible)
+    except Exception:                                    # noqa: BLE001 (repli prudent : 4 Gio)
+        return 4 << 30
+
+
+def rendre_pages(adresse: int, octets: int) -> bool:
+    """Signale au système que les pages d'une projection mmap (lecture seule) ne servent plus : elles sortent de la
+    mémoire résidente du processus et restent dans le cache du fichier (une relecture les reprend). Seulement les
+    pages entières de l'intervalle ; madvise(MADV_DONTNEED) sous Linux et macOS, rien sous Windows."""
+    if os.name != "posix" or octets <= 0:
+        return False
+    try:
+        page = os.sysconf("SC_PAGE_SIZE")
+        debut = (adresse + page - 1) // page * page
+        fin = (adresse + octets) // page * page
+        if fin <= debut:
+            return False
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+        libc.madvise.restype = ctypes.c_int
+        return libc.madvise(debut, fin - debut, 4) == 0          # MADV_DONTNEED : 4 sous Linux et macOS
+    except (OSError, AttributeError, ValueError):
+        return False
+
+
+class _Bloc:
+    """RAM alignée (tableau NumPy) et son tampon ggml : l'unité de la réserve."""
+    __slots__ = ("tableau", "adresse", "octets", "tampon")
+
+    def __init__(self, G, octets: int):
+        self.tableau = np.empty(octets + ALIGNEMENT, np.uint8)
+        base = self.tableau.ctypes.data
+        self.adresse = (base + ALIGNEMENT - 1) // ALIGNEMENT * ALIGNEMENT
+        self.octets = octets
+        self.tampon = G.ggml_backend_cpu_buffer_from_ptr(self.adresse, octets)
+        if not self.tampon:
+            raise MemoryError(f"ggml : tampon de {octets} octets refusé")
+
+
+class Reserve:
+    """Blocs libres par taille (multiple de 64 octets), rendus par les Stockage qui meurent."""
+
+    def __init__(self, G):
+        self.G = G
+        self.libres: dict[int, list[_Bloc]] = {}
+        self.octets_libres = 0
+        self.verrou = threading.Lock()
+
+    def prendre(self, octets: int) -> _Bloc:
+        taille = max(ALIGNEMENT, (octets + ALIGNEMENT - 1) // ALIGNEMENT * ALIGNEMENT)
+        with self.verrou:
+            pile = self.libres.get(taille)
+            if pile:
+                self.octets_libres -= taille
+                return pile.pop()
+        return _Bloc(self.G, taille)
+
+    def rendre(self, bloc: _Bloc) -> None:
+        with self.verrou:
+            if self.octets_libres + bloc.octets <= RESERVE_MAX:
+                self.libres.setdefault(bloc.octets, []).append(bloc)
+                self.octets_libres += bloc.octets
+                return
+        self.liberer(bloc)
+
+    def liberer(self, bloc: _Bloc) -> None:
+        if bloc.tampon:
+            self.G.ggml_backend_buffer_free(bloc.tampon)
+            bloc.tampon = None
+
+    def vider(self) -> None:
+        with self.verrou:
+            for pile in self.libres.values():
+                for b in pile:
+                    self.liberer(b)
+            self.libres.clear()
+            self.octets_libres = 0
+
+
+class Stockage:
+    """
+    Mémoire d'un seul tenant pour des tenseurs : adresse, octets, tampon ggml. Soit un bloc de la réserve (rendu à la
+    mort du Stockage), soit une mémoire d'autrui gardée vivante par `garde` (projection mmap d'un GGUF : aucun octet
+    copié), soit un tampon d'un type de ggml (`type_tampon` : le tampon « CPU_REPACK » des poids réarrangés), libéré à
+    la mort du Stockage. ecrivain : dernier Travail qui écrit ici (une lecture par le Python l'attend). extra : le
+    tensor->extra que ggml donne aux tenseurs de ce tampon (poids réarrangés : leur format entrelacé), remis à chaque
+    rebranchement d'un graphe rejoué ; 0 ailleurs.
+    """
+    __slots__ = ("bloc", "adresse", "octets", "tampon", "garde", "ecrivain", "extra", "_reserve", "__weakref__")
+
+    def __init__(self, reserve: Reserve, octets: int, *, zero: bool = False, externe=None, adresse: int = 0,
+                 type_tampon: int | None = None):
+        self._reserve = reserve
+        self.ecrivain = None
+        self.garde = externe
+        self.extra = 0
+        self.bloc = None
+        if type_tampon is not None:
+            self.tampon = reserve.G.ggml_backend_buft_alloc_buffer(type_tampon, max(int(octets), 1))
+            if not self.tampon:
+                raise MemoryError(f"ggml : tampon {reserve.G.ggml_backend_buft_name(type_tampon).decode()} de "
+                                  f"{octets} octets refusé")
+            self.adresse, self.octets = int(reserve.G.ggml_backend_buffer_get_base(self.tampon)), octets
+        elif externe is None:
+            self.bloc = reserve.prendre(octets)
+            self.adresse, self.octets, self.tampon = self.bloc.adresse, octets, self.bloc.tampon
+            if zero:
+                ctypes.memset(self.adresse, 0, self.bloc.octets)
+        else:
+            self.adresse, self.octets = adresse, octets
+            self.tampon = reserve.G.ggml_backend_cpu_buffer_from_ptr(adresse, octets)
+
+    def attendre(self) -> None:
+        t = self.ecrivain
+        if t is not None:
+            t.attendre()
+
+    def vue_hote(self, decalage: int = 0, octets: int | None = None) -> np.ndarray:
+        """Les octets en RAM (tableau np.uint8 sans copie)."""
+        n = self.octets - decalage if octets is None else octets
+        return np.ctypeslib.as_array((ctypes.c_uint8 * n).from_address(self.adresse + decalage))
+
+    def __del__(self):
+        try:
+            if self.bloc is not None:
+                self._reserve.rendre(self.bloc)
+                self.bloc = None
+            elif self.tampon:
+                self._reserve.G.ggml_backend_buffer_free(self.tampon)
+                self.tampon = None
+        except Exception:                                    # fin de l'interpréteur : ggml peut être déjà parti
+            pass
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Nœuds et poignées
+
+_ORDRE = itertools.count()
+
+
+class Noeud:
+    """
+    Un tenseur de F-ggml dans le graphe Python. Formes : `forme` dans l'ordre NumPy ; ne/nb dans l'ordre de ggml
+    (4 axes, ne0 le plus rapide ; nb en octets). Matérialisé : stockage + decalage (op et srcs vidés). En attente :
+    op(construction, *tenseurs_ggml_des_srcs) → adresse du tenseur ggml. arg ≥ 0 : argument d'une fonction en cours
+    de traçage (Rejouable).
+    """
+    __slots__ = ("ordre", "type", "ne", "nb", "forme", "op", "srcs", "stockage", "decalage", "poignee", "trace",
+                 "effet", "copie", "arg", "cout", "__weakref__")
+
+    def __init__(self, type_: int, forme: tuple, ne: tuple, nb: tuple):
+        self.ordre = next(_ORDRE)
+        self.type, self.forme, self.ne, self.nb = type_, forme, ne, nb
+        self.op = None
+        self.srcs: tuple = ()
+        self.stockage: Stockage | None = None
+        self.decalage = 0
+        self.poignee = None
+        self.trace = 0
+        self.effet = False              # écrit dans une de ses sources (set_rows) : à garder dans un graphe tracé
+        self.copie = False              # copie de srcs[0] (contigu, copier, convertir) : matérialisable par un cpy
+        self.arg = -1
+        self.cout = 4                   # tenseurs ggml que op crée au plus
+
+    @property
+    def en_attente(self) -> bool:
+        return self.stockage is None and self.arg < 0
+
+    def materialiser(self, stockage: Stockage, decalage: int, nb: tuple | None = None) -> None:
+        self.stockage, self.decalage = stockage, decalage
+        if nb is not None:
+            self.nb = nb
+        self.op, self.srcs = None, ()
+
+
+class Tenseur:
+    """Poignée d'un tenseur de F-ggml, ce que les opérations de F reçoivent et rendent (voir calcul/interface.py)."""
+    __slots__ = ("noeud", "__weakref__")
+
+    def __init__(self, noeud: Noeud):
+        self.noeud = noeud
+        noeud.poignee = weakref.ref(self)
+
+    @property
+    def forme(self) -> tuple:
+        return self.noeud.forme
+
+    @property
+    def shape(self) -> tuple:
+        return self.noeud.forme
+
+    def __array__(self, dtype=None, copy=None):
+        raise TypeError("un tenseur de F-ggml se lit par F.vers_numpy")
+
+    def __repr__(self) -> str:
+        n = self.noeud
+        etat = "calculé" if n.stockage is not None else ("argument" if n.arg >= 0 else "en attente")
+        return f"Tenseur({NOMS_F.get(n.type, n.type)}, {n.forme}, {etat})"
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Travail (un graphe à calculer dans le fil de calcul)
+
+class Travail:
+    __slots__ = ("faire", "garde", "fait", "erreur", "nom", "duree")
+
+    def __init__(self, faire: Callable[[], None], garde: list, nom: str = ""):
+        self.faire, self.garde, self.nom = faire, garde, nom
+        self.fait = threading.Event()
+        self.erreur: BaseException | None = None
+        self.duree = 0.0                          # secondes passées dans le fil de calcul (allocation + calcul)
+
+    def attendre(self) -> None:
+        self.fait.wait()
+        if self.erreur is not None:
+            raise ErreurCalcul(f"calcul ggml ({self.nom}) : {self.erreur}") from self.erreur
+
+
+class Travailleur(threading.Thread):
+    """Le fil de calcul : exécute les Travail dans l'ordre d'arrivée."""
+
+    def __init__(self):
+        super().__init__(name="lumen-ggml-calcul", daemon=True)
+        self.file: queue.SimpleQueue = queue.SimpleQueue()
+        self.dernier: Travail | None = None
+
+    def soumettre(self, t: Travail) -> Travail:
+        self.dernier = t
+        self.file.put(t)
+        return t
+
+    def run(self):
+        while True:
+            t = self.file.get()
+            if t is None:
+                return
+            debut = time.perf_counter()
+            try:
+                t.faire()
+            except BaseException as e:                   # noqa: BLE001 (rendu à qui attend)
+                t.erreur = e
+            finally:
+                t.duree = time.perf_counter() - debut
+                t.faire = None
+                t.garde = None
+                t.fait.set()
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Construction d'un graphe ggml à partir des nœuds Python
+
+class Construction:
+    """
+    Un contexte ggml (sans allocation) et le graphe d'un calcul : les feuilles (tenseurs matérialisés, liés à leur
+    Stockage), les nœuds (op de chaque Noeud), et les copies des tenseurs à matérialiser.
+    """
+
+    def __init__(self, m: "Moteur", n_tenseurs: int):
+        self.m, self.G = m, m.G
+        # le contexte ne grandit pas, et ggml s'arrête s'il déborde : marge large (un en-tête de tenseur pèse ~370
+        # octets, sans les données)
+        self.taille = 2 * int(n_tenseurs) + 256
+        p = L.ggml_init_params(mem_size=self.G.ggml_tensor_overhead() * self.taille +
+                               self.G.ggml_graph_overhead_custom(self.taille, False) + 4096,
+                               mem_buffer=None, no_alloc=True)
+        self.ctx = self.G.ggml_init(p)
+        if not self.ctx:
+            raise MemoryError("ggml_init : contexte refusé")
+        self.t: dict[int, int] = {}                     # id(noeud) → tenseur ggml
+        self.noeuds: list[Noeud] = []                    # gardés vivants pendant la construction (clés id)
+        self.feuilles: dict[int, tuple[Stockage, int]] = {}   # tenseur racine → (stockage, décalage)
+        self.args: dict[int, int] = {}                   # tenseur feuille → index d'argument (traçage)
+        self.base_args: dict[int, int] = {}              # index d'argument → tenseur feuille à rebrancher
+        self.garde: list = []                            # stockages lus ou écrits par ce calcul
+        self.racines: list[int] = []
+        self.memo: dict = {}                             # constantes partagées dans ce graphe (masques…)
+
+    # ---------- feuilles
+
+    def _tenseur_brut(self, type_: int, ne: tuple, nb: tuple) -> int:
+        G = self.G
+        t = G.ggml_new_tensor_4d(self.ctx, type_, ne[0], ne[1], ne[2], ne[3])
+        if nb != self.m.nb_contigu(type_, ne):
+            s = struct(t)
+            for i in range(4):
+                s.nb[i] = nb[i]
+        return t
+
+    def vue_pas(self, racine: int, ne: tuple, nb: tuple, offs: int) -> int:
+        """Vue de pas quelconques (en mémoire) sur `racine` (pas élémentaire en ne0). ggml_view_4d fixe nb0 à la
+        taille d'un élément : pour une vue permutée, vue « de base » avec l'axe de pas élémentaire en premier, puis
+        ggml_permute vers l'ordre voulu (c'est ce que fait ggml_permute lui-même)."""
+        G = self.G
+        sr = struct(racine)
+        blck, taille = self.m.blocs[sr.type]
+        contigu = taille * (ne[0] // blck) * ne[1] * ne[2] * ne[3]
+        if contigu + offs > G.ggml_nbytes(racine) or sr.nb[0] != taille:     # ggml s'arrêterait (ggml_view_impl)
+            raise ErreurCalcul(f"vue ne {list(ne)} pas {list(nb)} au décalage {offs} hors d'une racine de "
+                               f"{G.ggml_nbytes(racine)} octets (ne {list(sr.ne)}, pas {list(sr.nb)})")
+        if nb[0] == taille or ne[0] == 1:
+            return G.ggml_view_4d(self.ctx, racine, ne[0], ne[1], ne[2], ne[3], nb[1], nb[2], nb[3], offs)
+        j = next(i for i in range(4) if nb[i] == taille and ne[i] > 1)
+        p = [j] + [i for i in range(4) if i != j]
+        ne_b, nb_b = [ne[i] for i in p], [nb[i] for i in p]
+        base = G.ggml_view_4d(self.ctx, racine, ne_b[0], ne_b[1], ne_b[2], ne_b[3], nb_b[1], nb_b[2], nb_b[3], offs)
+        return G.ggml_permute(self.ctx, base, p[0], p[1], p[2], p[3])        # l'axe k de la base va à la place p[k]
+
+    def _base(self, n: Noeud) -> tuple[int, bool]:
+        """Tenseur racine d'une feuille ou d'un argument : n lui-même (pas élémentaire en ne0), ou, pour une vue
+        permutée, un tenseur 1D contigu sur son étendue (la vue se prend ensuite par vue_pas)."""
+        taille = self.m.blocs[n.type][1]
+        if n.nb[0] == taille or n.ne[0] == 1:
+            return self._tenseur_brut(n.type, n.ne, n.nb), False
+        blck = self.m.blocs[n.type][0]
+        e = self.m.etendue(n)
+        return self.G.ggml_new_tensor_1d(self.ctx, n.type, e // taille * blck), True
+
+    def feuille(self, n: Noeud) -> int:
+        S = n.stockage
+        t, permutee = self._base(n)
+        if self.G.ggml_backend_tensor_alloc(S.tampon, t, S.adresse + n.decalage) != L.GGML_STATUS_SUCCESS:
+            raise ErreurCalcul("ggml_backend_tensor_alloc a refusé une feuille")
+        self.feuilles[t] = (S, n.decalage)
+        self.garde.append(S)
+        return self.vue_pas(t, n.ne, n.nb, 0) if permutee else t
+
+    def argument(self, n: Noeud) -> int:
+        t, permutee = self._base(n)
+        self.args[t] = n.arg
+        self.base_args[n.arg] = t
+        return self.vue_pas(t, n.ne, n.nb, 0) if permutee else t
+
+    def constante(self, valeurs: np.ndarray, type_: int | None = None) -> int:
+        """Une petite constante (NumPy, déjà au bon type) gardée avec le graphe."""
+        a = np.ascontiguousarray(valeurs)
+        if type_ is None:
+            type_ = {np.dtype(np.float32): L.GGML_TYPE_F32, np.dtype(np.int32): L.GGML_TYPE_I32,
+                     np.dtype(np.float16): L.GGML_TYPE_F16}[a.dtype]
+        forme = a.shape
+        ne = tuple(reversed(forme)) + (1,) * (4 - len(forme))
+        S = Stockage(self.m.reserve, max(a.nbytes, 1))
+        ctypes.memmove(S.adresse, a.ctypes.data, a.nbytes)
+        n = Noeud(type_, forme, ne, self.m.nb_contigu(type_, ne))
+        n.materialiser(S, 0)
+        return self.feuille(n)
+
+    def de(self, n: Noeud) -> int:
+        """Le tenseur ggml du nœud n (feuille créée à la première demande)."""
+        t = self.t.get(id(n))
+        if t is not None:
+            return t
+        if n.stockage is not None:
+            t = self.feuille(n)
+        elif n.arg >= 0:
+            t = self.argument(n)
+        else:
+            raise ErreurCalcul("nœud hors du graphe en construction (ordre des nœuds)")
+        self.t[id(n)] = t
+        self.noeuds.append(n)
+        return t
+
+    def construire(self, n: Noeud) -> int:
+        t = n.op(self, *(self.de(s) for s in n.srcs))
+        if not t:
+            raise ErreurCalcul(f"ggml a refusé un nœud de forme {n.forme}")
+        s = struct(t)
+        if tuple(s.ne) != n.ne or s.type != n.type:          # garde-fou : un cpy ou une vue mal formés arrêteraient ggml
+            raise ErreurCalcul(f"F-ggml : nœud {n.forme} construit en ne {list(s.ne)} type {s.type} (attendu ne "
+                               f"{list(n.ne)} type {n.type})")
+        self.t[id(n)] = t
+        self.noeuds.append(n)
+        return t
+
+    # ---------- matérialisation
+
+    def racine(self, t: int) -> tuple[int, int]:
+        s = struct(t)
+        return (s.view_src, s.view_offs) if s.view_src else (t, 0)
+
+    def destination(self, n: Noeud, S: Stockage, decalage: int = 0) -> int:
+        """Feuille contiguë de type et de forme n sur S (destination d'une copie)."""
+        d = self.G.ggml_new_tensor_4d(self.ctx, n.type, *n.ne)
+        if self.G.ggml_backend_tensor_alloc(S.tampon, d, S.adresse + decalage) != L.GGML_STATUS_SUCCESS:
+            raise ErreurCalcul("ggml_backend_tensor_alloc a refusé une destination")
+        self.feuilles[d] = (S, decalage)
+        self.garde.append(S)
+        return d
+
+    def graphe(self) -> int:
+        G = self.G
+        gf = G.ggml_new_graph_custom(self.ctx, self.taille, False)
+        for r in self.racines:
+            G.ggml_build_forward_expand(gf, r)
+        return gf
+
+    def verifier(self, gf: int) -> None:
+        """Chaque nœud est accepté par le backend (sinon ggml s'arrêterait au calcul)."""
+        G, be = self.G, self.m.be
+        for i in range(G.ggml_graph_n_nodes(gf)):
+            t = G.ggml_graph_node(gf, i)
+            if not G.ggml_backend_supports_op(be, t):
+                s = struct(t)
+                op = G.ggml_op_desc(t).decode()
+                types = [G.ggml_type_name(struct(x).type).decode() for x in s.src if x]
+                raise ErreurCalcul(f"opération ggml {op} non prise en charge par le processeur (types {types}, "
+                                   f"forme {list(s.ne)})")
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Le moteur
+
+class Moteur:
+    """La bibliothèque, le backend processeur, l'ordonnanceur, le fil de calcul et la réserve de mémoire."""
+
+    def __init__(self, fils: int | None = None):
+        G = self.G = L.charger()
+        G.backend("cpu")
+        self._journal = L.RAPPELS["ggml_log_callback"](self._noter)
+        G.ggml_log_set(self._journal, None)
+        self.messages: list[str] = []
+        dev = G.ggml_backend_dev_by_type(L.GGML_BACKEND_DEVICE_TYPE_CPU)
+        self.be = G.ggml_backend_dev_init(dev, None)
+        if not self.be:
+            raise ErreurCalcul("ggml : backend processeur indisponible")
+        self.dev = dev
+        self.description = (G.ggml_backend_dev_description(dev) or b"").decode()
+        self.blocs = {}
+        for code in set(CODES_GGUF.values()) | set(TYPES_F.values()):
+            if code < L.GGML_TYPE_COUNT:
+                self.blocs[code] = (int(G.ggml_blck_size(code)), int(G.ggml_type_size(code)))
+        self.reserve = Reserve(G)
+        self.fils = 0                   # fils d'un graphe de génération (un jeton : borné par la mémoire)
+        self.fils_lecture = 0           # fils d'un graphe qui lit un lot de jetons (prompt : borné par le calcul)
+        self._fils_actifs = 0           # réglage courant du backend (changé dans le fil de calcul seulement)
+        self.reservoir = None
+        self._taille_reservoir = 0
+        self._backends = (ctypes.c_void_p * 1)(self.be)
+        self.taille_sched = TAILLE_ORDONNANCEUR
+        self.sched = G.ggml_backend_sched_new(self._backends, None, 1, self.taille_sched, False, True)
+        self.travailleur = Travailleur()
+        self.travailleur.start()
+        self.trace_courante = 0
+        self._effets_trace: list | None = None
+        self._traces = itertools.count(1)
+        # Réarrangement des poids (tampon « CPU_REPACK » de ggml) : voir rearranger()
+        self.type_rearrange = self._tampon_rearrange()
+        self._sondes: dict[tuple, int] = {}
+        self._sonde = None              # petit tampon CPU_REPACK : init_tensor dit si un format et une forme se prêtent
+        self.octets_rearranges = 0      # copie en RAM des poids réarrangés (le mmap ne sert plus pour eux)
+        self.budget_rearrange: int | None = None     # octets au plus (None : fixé au premier poids, voir rearranger)
+        self.regler_fils(fils or fils_par_defaut())
+
+    # ---------- journal de ggml (appelé depuis n'importe quel fil)
+
+    def _noter(self, niveau, texte, _donnees):
+        msg = (texte or b"").decode("utf-8", "replace")
+        if len(self.messages) < 1000:
+            self.messages.append(msg)
+        if niveau in (L.GGML_LOG_LEVEL_WARN, L.GGML_LOG_LEVEL_ERROR):
+            sys.stderr.write(f"[ggml] {msg}")
+
+    # ---------- fils
+
+    def regler_fils(self, n: int, lecture: int | None = None) -> int:
+        """Nombre de fils de calcul du processeur pour la génération (`n`) et pour la lecture des prompts (`lecture` ;
+        None : fils_lecture_par_defaut). Un seul réservoir de fils persistant, du plus grand des deux (pas de création
+        à chaque graphe) ; chaque graphe prend le nombre de son genre (_fils_du_graphe), réglé dans le fil de calcul
+        juste avant son calcul. Les fils en trop dorment (ggml ne les réveille pas)."""
+        n = max(1, int(n))
+        lecture = max(1, int(lecture)) if lecture is not None else fils_lecture_par_defaut(n)
+        if n == self.fils and lecture == self.fils_lecture:
+            return n
+        self.synchroniser()
+        G = self.G
+        taille = max(n, lecture)
+        if taille != self._taille_reservoir:
+            params = G.ggml_threadpool_params_default(taille)
+            tp = G.ggml_threadpool_new(ctypes.byref(params))
+            if not tp:
+                raise ErreurCalcul(f"ggml : réservoir de {taille} fils refusé")
+            G.ggml_backend_cpu_set_threadpool(self.be, tp)
+            if self.reservoir:
+                G.ggml_threadpool_free(self.reservoir)
+            self.reservoir, self._taille_reservoir = tp, taille
+        G.ggml_backend_cpu_set_n_threads(self.be, n)
+        self.fils, self.fils_lecture, self._fils_actifs = n, lecture, n
+        return n
+
+    def _fils_du_graphe(self, lot: bool) -> None:
+        """Dans le fil de calcul, avant un calcul : fils de lecture pour un graphe à lots, de génération sinon."""
+        n = self.fils_lecture if lot else self.fils
+        if n != self._fils_actifs:
+            self.G.ggml_backend_cpu_set_n_threads(self.be, n)
+            self._fils_actifs = n
+
+    def est_un_lot(self, gf: int) -> bool:
+        """Le graphe lit-il un lot de jetons ? Vrai si un produit par des poids (mul_mat, mul_mat_id) a au moins
+        LOT_LECTURE lignes d'activations : il est alors borné par le calcul (fils de lecture)."""
+        G = self.G
+        for i in range(G.ggml_graph_n_nodes(gf)):
+            s = struct(G.ggml_graph_node(gf, i))
+            if s.op == L.GGML_OP_MUL_MAT and s.src[1]:
+                b = struct(s.src[1])
+                if b.ne[1] * b.ne[2] * b.ne[3] >= LOT_LECTURE:
+                    return True
+            elif s.op == L.GGML_OP_MUL_MAT_ID and s.src[1]:
+                if struct(s.src[1]).ne[2] >= LOT_LECTURE:
+                    return True
+        return False
+
+    # ---------- réarrangement des poids
+
+    def _tampon_rearrange(self) -> int | None:
+        """Le type de tampon « CPU_REPACK » de ggml (ggml_backend_dev_get_extra_bufts du backend processeur), sauf si
+        LUMEN_GGML_REARRANGER=0 ; None si cette compilation de ggml ne l'a pas."""
+        if os.environ.get("LUMEN_GGML_REARRANGER", "").strip().lower() in ("0", "non", "faux", "false", "no"):
+            return None
+        G = self.G
+        try:
+            reg = G.ggml_backend_dev_backend_reg(self.dev)
+            f = G.ggml_backend_reg_get_proc_address(reg, b"ggml_backend_dev_get_extra_bufts")
+        except AttributeError:
+            return None
+        if not f:
+            return None
+        self._extra_bufts = L.RAPPELS["ggml_backend_dev_get_extra_bufts_t"](f)
+        tableau = self._extra_bufts(self.dev)
+        pas = ctypes.sizeof(ctypes.c_void_p)
+        for i in range(16):
+            b = ctypes.c_void_p.from_address(tableau + i * pas).value if tableau else None
+            if not b:
+                return None
+            if G.ggml_backend_buft_name(b) == b"CPU_REPACK":
+                return int(b)
+        return None
+
+    def sonde_rearrangement(self, type_: int, ne: tuple) -> int:
+        """Le tensor->extra que le tampon CPU_REPACK donnerait à un poids de ce format et de cette forme (le format
+        entrelacé que ggml choisit pour CE processeur : Q4_K → 8×8 avec i8mm, 8×4 avec dotprod, rien sans…), 0 s'il
+        ne s'y prête pas. Rien n'est alloué pour le poids : init_tensor ne lit que le type et la forme."""
+        if self.type_rearrange is None:
+            return 0
+        cle = (type_, tuple(ne))
+        if cle not in self._sondes:
+            G = self.G
+            if self._sonde is None:
+                self._sonde = Stockage(self.reserve, 64, type_tampon=self.type_rearrange)
+            ctx = G.ggml_init(L.ggml_init_params(mem_size=G.ggml_tensor_overhead() * 2 + 1024, mem_buffer=None,
+                                                 no_alloc=True))
+            try:
+                t = G.ggml_new_tensor_4d(ctx, type_, *ne)
+                G.ggml_backend_buffer_init_tensor(self._sonde.tampon, t)
+                self._sondes[cle] = int(struct(t).extra or 0)
+            finally:
+                G.ggml_free(ctx)
+        return self._sondes[cle]
+
+    def rearranger(self, n: Noeud) -> Noeud | None:
+        """
+        Copie d'un poids (feuille contiguë de 2 ou 3 axes, lue par mul_mat ou mul_mat_id) dans le tampon CPU_REPACK de
+        ggml : ggml l'y réécrit dans un format entrelacé (lignes par 4, 8 ou 16) que ses noyaux i8mm, dotprod, AVX2 ou
+        AVX-512 lisent bien plus vite pour un lot de jetons (lecture du prompt ≈ 2 fois plus rapide) ; un jeton seul
+        va aussi vite. C'est ce que llama.cpp (et Ollama) font par défaut. Le résultat n'est lisible QUE par mul_mat
+        et mul_mat_id (ggml refuse toute autre opération dessus) : get_rows et dense gardent la feuille d'origine.
+        Coûte une copie en RAM (les pages du mmap d'origine peuvent être rendues au système) : comptée dans
+        octets_rearranges, bornée par budget_rearrange (au premier poids : 85 % de la mémoire disponible, sauf
+        LUMEN_GGML_REARRANGER=1 qui n'en met pas). None si le format ou la forme ne s'y prête pas sur ce processeur,
+        ou si le budget est atteint.
+        """
+        if self.type_rearrange is None or n.stockage is None or len(n.forme) not in (2, 3) or not self.est_contigu(n):
+            return None
+        if n.type not in self.blocs or self.sonde_rearrangement(n.type, n.ne) == 0:
+            return None
+        blck, _ = self.blocs[n.type]
+        if n.ne[1] * n.ne[2] * n.ne[3] * (n.ne[0] // blck) >= 1 << 31 or n.ne[0] % 8:
+            return None                                  # repack.cpp compte en int ; ne0 multiple de 8 (sinon -1)
+        octets = self.octets(n.type, n.ne)
+        if self.budget_rearrange is None:
+            self.budget_rearrange = budget_rearrangement()
+        if self.octets_rearranges + octets > self.budget_rearrange:
+            return None
+        n.stockage.attendre()
+        G = self.G
+        S = Stockage(self.reserve, octets, type_tampon=self.type_rearrange)
+        ctx = G.ggml_init(L.ggml_init_params(mem_size=G.ggml_tensor_overhead() * 2 + 1024, mem_buffer=None,
+                                             no_alloc=True))
+        try:
+            t = G.ggml_new_tensor_4d(ctx, n.type, *n.ne)
+            if G.ggml_backend_tensor_alloc(S.tampon, t, S.adresse) != L.GGML_STATUS_SUCCESS or not struct(t).extra:
+                return None
+            S.extra = int(struct(t).extra)
+            G.ggml_backend_tensor_set(t, n.stockage.adresse + n.decalage, 0, octets)    # réécrit par ggml (repack)
+        finally:
+            G.ggml_free(ctx)
+        self.octets_rearranges += octets
+        r = Noeud(n.type, n.forme, n.ne, self.nb_contigu(n.type, n.ne))
+        r.materialiser(S, 0)
+        return r
+
+    # ---------- formes
+
+    def nb_contigu(self, type_: int, ne: tuple) -> tuple:
+        blck, taille = self.blocs[type_]
+        nb1 = taille * (ne[0] // blck)
+        return (taille, nb1, nb1 * ne[1], nb1 * ne[1] * ne[2])
+
+    def octets(self, type_: int, ne: tuple) -> int:
+        blck, taille = self.blocs[type_]
+        return taille * (ne[0] // blck) * ne[1] * ne[2] * ne[3]
+
+    def est_contigu(self, n: Noeud) -> bool:
+        """Comme ggml_is_contiguous : les axes de taille 1 ne comptent pas."""
+        blck, taille = self.blocs[n.type]
+        ne, nb = n.ne, n.nb
+        if ne[0] != blck and nb[0] != taille:
+            return False
+        suivant = taille * ne[0] // blck
+        for i in (1, 2, 3):
+            if ne[i] != 1:
+                if nb[i] != suivant:
+                    return False
+                suivant *= ne[i]
+        return True
+
+    def etendue(self, n: Noeud) -> int:
+        """Octets couverts par n à partir de son début (pas compris)."""
+        blck, taille = self.blocs[n.type]
+        if n.nb[0] == taille or n.ne[0] == 1:
+            e = taille * (n.ne[0] // blck)
+        else:                                            # vue permutée (types non quantifiés)
+            e = taille + (n.ne[0] - 1) * n.nb[0]
+        for i in (1, 2, 3):
+            e += (n.ne[i] - 1) * n.nb[i]
+        return e
+
+    # ---------- création de nœuds
+
+    def noeud(self, type_: int, forme: Sequence[int], op, srcs: Sequence[Noeud], *, cout: int = 4,
+              nb: tuple | None = None, effet: bool = False, copie: bool = False) -> Tenseur:
+        forme = tuple(int(d) for d in forme)
+        if len(forme) > 4:
+            raise ValueError(f"F-ggml : {len(forme)} axes (ggml en a 4 au plus)")
+        ne = tuple(reversed(forme)) + (1,) * (4 - len(forme))
+        n = Noeud(type_, forme, ne, nb if nb is not None else self.nb_contigu(type_, ne))
+        n.op, n.srcs, n.cout, n.effet, n.copie = op, tuple(srcs), cout, effet, copie
+        n.trace = self.trace_courante
+        if effet and self._effets_trace is not None:
+            self._effets_trace.append(n)
+        return Tenseur(n)
+
+    def feuille(self, type_: int, forme: Sequence[int], stockage: Stockage, decalage: int = 0,
+                nb: tuple | None = None) -> Tenseur:
+        forme = tuple(int(d) for d in forme)
+        ne = tuple(reversed(forme)) + (1,) * (4 - len(forme))
+        n = Noeud(type_, forme, ne, nb if nb is not None else self.nb_contigu(type_, ne))
+        n.materialiser(stockage, decalage)
+        n.trace = self.trace_courante
+        return Tenseur(n)
+
+    def vue(self, x: Noeud, forme: Sequence[int], nb: tuple, decalage: int) -> Tenseur:
+        """Vue de x (pas nb, décalage en octets depuis le début de x) : une feuille si x est matérialisé."""
+        forme = tuple(int(d) for d in forme)
+        if x.stockage is not None:
+            return self.feuille(x.type, forme, x.stockage, x.decalage + decalage, nb)
+        ne = tuple(reversed(forme)) + (1,) * (4 - len(forme))
+        if nb[0] != self.blocs[x.type][1] and ne[0] > 1 and not any(nb[i] == self.blocs[x.type][1] and ne[i] > 1
+                                                                  for i in range(4)):
+            raise ValueError(f"vue de pas {nb} impossible à exprimer dans ggml (passer par contigu)")
+
+        def op(b, t, ne=ne, nb=nb, d=decalage):
+            # les pas sont des pas en mémoire : on vise la racine de t (ggml refuse une vue d'une vue permutée)
+            s = struct(t)
+            if s.view_src:
+                return b.vue_pas(s.view_src, ne, nb, int(s.view_offs) + d)
+            return b.vue_pas(t, ne, nb, d)
+
+        return self.noeud(x.type, forme, op, (x,), nb=nb, cout=2)
+
+    def allouer(self, octets: int, zero: bool = False) -> Stockage:
+        return Stockage(self.reserve, int(octets), zero=zero)
+
+    def externe(self, octets: int, adresse: int, garde) -> Stockage:
+        return Stockage(self.reserve, int(octets), externe=garde, adresse=adresse)
+
+    # ---------- calcul
+
+    def sous_graphe(self, racines: Sequence[Noeud], trace: int = 0) -> tuple[list[Noeud], list[Noeud]]:
+        """Nœuds en attente nécessaires aux racines, dans l'ordre de création (topologique), et (traçage) les nœuds
+        en attente venus d'ailleurs que la trace, à calculer d'abord."""
+        vus: set[int] = set()
+        pile = [r for r in racines if r.en_attente]
+        sortie, externes = [], []
+        while pile:
+            n = pile.pop()
+            if id(n) in vus:
+                continue
+            vus.add(id(n))
+            if trace and n.trace != trace:
+                externes.append(n)
+                continue
+            sortie.append(n)
+            for s in n.srcs:
+                if s.en_attente and id(s) not in vus:
+                    pile.append(s)
+        sortie.sort(key=lambda n: n.ordre)
+        return sortie, externes
+
+    def calculer(self, noeuds: Sequence[Noeud], attendre: bool = True) -> Travail | None:
+        """Calcule (dans le fil de calcul) les nœuds en attente parmi `noeuds` et tout ce qui en dépend ; matérialise
+        ceux-là et les nœuds du graphe que le Python tient encore. attendre : rend la main une fois fini."""
+        if self.trace_courante:
+            raise ErreurCalcul("vers_numpy, calculer ou copier un tenseur pendant le traçage d'une fonction "
+                               "rejouable : la fonction doit rester un pur graphe (voir F.rejouable)")
+        demandes = [n for n in noeuds if n.en_attente]
+        if not demandes:
+            if attendre:
+                for n in noeuds:
+                    if n.stockage is not None:
+                        n.stockage.attendre()
+            return None
+        graphe, _ = self.sous_graphe(demandes)
+        ids_demandes = {id(n) for n in demandes}
+        a_garder = {id(n) for n in graphe
+                    if id(n) in ids_demandes or (n.poignee is not None and n.poignee() is not None)}
+        b = Construction(self, sum(n.cout for n in graphe) + 3 * len(graphe) + 3 * len(a_garder))
+        plans, ecrits = [], []
+        try:
+            for n in graphe:
+                if n.copie and id(n) in a_garder:
+                    # copie directe vers son Stockage (contigu, copier, convertir) : un seul cpy
+                    S = self.allouer(max(self.octets(n.type, n.ne), 1))
+                    t = b.G.ggml_cpy(b.ctx, b.de(n.srcs[0]), b.destination(n, S))
+                    b.t[id(n)] = t
+                    b.noeuds.append(n)
+                    b.racines.append(t)
+                    plans.append((n, S, 0, self.nb_contigu(n.type, n.ne)))
+                    continue
+                t = b.construire(n)
+                if n.effet:                              # écrit sur place (set_rows) : toujours dans le graphe
+                    b.racines.append(t)
+                    racine, _ = b.racine(t)
+                    if racine in b.feuilles:
+                        ecrits.append(b.feuilles[racine][0])
+                if id(n) in a_garder:
+                    plans.append(self._plan(b, n, t))
+            gf = b.graphe()
+            b.verifier(gf)
+            lot = self.est_un_lot(gf)
+        except BaseException:
+            self.G.ggml_free(b.ctx)
+            raise
+        ctx, G = b.ctx, self.G
+
+        def faire():
+            try:
+                self._calculer_graphe(gf, lot)
+            finally:
+                G.ggml_free(ctx)
+
+        travail = Travail(faire, [b.garde, graphe], "graphe")
+        for (n, S, dec, nb) in plans:
+            n.materialiser(S, dec, nb)
+            S.ecrivain = travail
+        for S in ecrits:                                 # leur prochain lecteur attend ce travail
+            S.ecrivain = travail
+        self.travailleur.soumettre(travail)
+        if attendre:
+            travail.attendre()
+        return travail
+
+    def _plan(self, b: Construction, n: Noeud, t: int):
+        """Comment garder n après le calcul : vue d'une feuille (aucune copie), ou copie vers un Stockage neuf."""
+        racine, offs = b.racine(t)
+        if racine in b.feuilles:
+            S, dec = b.feuilles[racine]
+            return (n, S, dec + offs, None)
+        S = self.allouer(max(self.octets(n.type, n.ne), 1))
+        d = b.destination(n, S)
+        b.racines.append(b.G.ggml_cpy(b.ctx, t, d))
+        return (n, S, 0, self.nb_contigu(n.type, n.ne))
+
+    def _calculer_graphe(self, gf: int, lot: bool = False) -> None:
+        """Dans le fil de calcul : ordonnanceur partagé, remis à zéro, alloué, calculé (fils de lecture si `lot`)."""
+        G = self.G
+        self._fils_du_graphe(lot)
+        n = G.ggml_graph_n_nodes(gf) + G.ggml_graph_size(gf)
+        if n > self.taille_sched:
+            G.ggml_backend_sched_free(self.sched)
+            while self.taille_sched < n:
+                self.taille_sched *= 2
+            self.sched = G.ggml_backend_sched_new(self._backends, None, 1, self.taille_sched, False, True)
+        G.ggml_backend_sched_reset(self.sched)
+        if not G.ggml_backend_sched_alloc_graph(self.sched, gf):
+            raise ErreurCalcul("allocation du graphe refusée (mémoire ?)")
+        statut = G.ggml_backend_sched_graph_compute(self.sched, gf)
+        if statut != L.GGML_STATUS_SUCCESS:
+            raise ErreurCalcul(f"ggml_backend_sched_graph_compute : {L.ggml_status(statut).name}")
+
+    def synchroniser(self) -> None:
+        """Attend la fin de tous les calculs lancés."""
+        t = self.travailleur.dernier
+        if t is not None:
+            t.fait.wait()
+
+    def soumettre(self, faire: Callable[[], None], garde: list, nom: str = "") -> Travail:
+        return self.travailleur.soumettre(Travail(faire, garde, nom))
+
+    def fermer(self) -> None:
+        self.synchroniser()
+        self.travailleur.file.put(None)
+        self._sonde = None
+        self.reserve.vider()
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Graphes rejoués
+
+def aplatir(objet, feuilles: list, constantes: list):
+    """Structure (tuple, list, dict) → squelette hachable ; les tenseurs vont dans `feuilles`, le reste (nombres,
+    chaînes, None) dans `constantes` (ils font partie de la signature)."""
+    from .calcul import PoidsGgml
+    if isinstance(objet, Tenseur):
+        feuilles.append(objet.noeud)
+        return ("T",)
+    if isinstance(objet, PoidsGgml):
+        feuilles.append(objet.noeud)
+        return ("P", objet.nom_type, objet.forme, objet.nom)
+    if isinstance(objet, (tuple, list)):
+        return (type(objet).__name__,) + tuple(aplatir(o, feuilles, constantes) for o in objet)
+    if isinstance(objet, dict):
+        return ("dict",) + tuple((k, aplatir(v, feuilles, constantes)) for k, v in objet.items())
+    if objet is None or isinstance(objet, (bool, int, float, str, bytes)):
+        constantes.append(objet)
+        return ("C",)
+    raise TypeError(f"rejouable : argument de type {type(objet).__name__} (tenseurs, nombres, listes, dicts)")
+
+
+def reconstruire(squelette, feuilles: list, constantes: list):
+    """Inverse d'aplatir : feuilles et constantes consommées dans l'ordre (listes inversées, pop)."""
+    from .calcul import PoidsGgml
+    k = squelette[0]
+    if k == "T":
+        return feuilles.pop()
+    if k == "P":
+        n = feuilles.pop()
+        return n if isinstance(n, PoidsGgml) else PoidsGgml.de_noeud(n.noeud if isinstance(n, Tenseur) else n,
+                                                                    squelette[1], squelette[2], squelette[3])
+    if k == "C":
+        return constantes.pop()
+    if k == "dict":
+        return {cle: reconstruire(v, feuilles, constantes) for cle, v in squelette[1:]}
+    valeurs = [reconstruire(s, feuilles, constantes) for s in squelette[1:]]
+    return tuple(valeurs) if k == "tuple" else valeurs
+
+
+class Trace:
+    """Un graphe tracé pour une signature : son contexte, son ordonnanceur, et comment le rebrancher."""
+
+    def __init__(self, m: Moteur):
+        self.m = m
+        self.ctx = None
+        self.gf = None
+        self.sched = None
+        self.args: list[int] = []                 # tenseur feuille de chaque argument (0 : argument inutilisé)
+        self.dependants: dict[int, list] = {}      # feuille rebranchable → [(struct, view_offs)]
+        self.adresses: dict[int, int] = {}         # feuille rebranchable → adresse courante
+        self.sorties: list[tuple] = []             # comment rendre chaque sortie
+        self.squelette_sortie = None
+        self.constantes_sortie: list = []
+        self.garde: list = []                      # stockages des constantes et des poids
+        self.alloue = False
+        self.ecrits: set[int] = set()              # arguments écrits sur place (set_rows)
+        self.n_noeuds = 0
+        self.lot = False                           # lit un lot de jetons : fils de lecture (Moteur.est_un_lot)
+
+    def liberer(self):
+        G = self.m.G
+        if self.sched:
+            G.ggml_backend_sched_free(self.sched)
+            self.sched = None
+        if self.ctx:
+            G.ggml_free(self.ctx)
+            self.ctx = None
+
+
+class Rejouable:
+    """Voir F.rejouable (calcul/interface.py) : la fonction est tracée une fois par signature, puis rejouée."""
+
+    def __init__(self, m: Moteur, fonction: Callable):
+        self.m, self.fonction = m, fonction
+        self.traces: dict[tuple, Trace] = {}
+        self.appels = 0
+        self.tracages = 0
+
+    def __call__(self, *args):
+        feuilles: list[Noeud] = []
+        constantes: list = []
+        squelette = aplatir(args, feuilles, constantes)
+        sig = (squelette, tuple(constantes), tuple((n.type, n.ne, n.nb) for n in feuilles))
+        trace = self.traces.get(sig)
+        if trace is None:
+            trace = self._tracer(squelette, constantes, feuilles)
+            self.traces[sig] = trace
+        self.appels += 1
+        return self._lancer(trace, feuilles)
+
+    def liberer(self):
+        if threading.current_thread() is not self.m.travailleur:     # jamais attendre le fil de calcul depuis lui-même
+            self.m.synchroniser()
+        for t in self.traces.values():
+            t.liberer()
+        self.traces.clear()
+
+    def __del__(self):
+        try:
+            if self.traces:
+                self.liberer()
+        except Exception:
+            pass
+
+    # ---------- traçage
+
+    def _tracer(self, squelette, constantes, feuilles: list[Noeud]) -> Trace:
+        m = self.m
+        if m.trace_courante:
+            raise ErreurCalcul("rejouable : une fonction rejouable n'en appelle pas une autre pendant son traçage")
+        self.tracages += 1
+        ident = next(m._traces)
+        places = []                                      # un nœud « argument » par tenseur (mêmes type, ne, nb)
+        for i, n in enumerate(feuilles):
+            p = Noeud(n.type, n.forme, n.ne, n.nb)
+            p.arg, p.trace = i, ident
+            places.append(p)
+        # reconstruire() refait la structure des arguments (les Poids redeviennent des PoidsGgml)
+        args_feuilles = list(reversed([Tenseur(p) for p in places]))
+        m.trace_courante = ident
+        effets_avant = []
+        try:
+            args = reconstruire(squelette, args_feuilles, list(reversed(constantes)))
+            m._effets_trace = effets_avant
+            sortie = self.fonction(*args)
+        finally:
+            m.trace_courante = 0
+            m._effets_trace = None
+        sorties: list[Noeud] = []
+        consts_s: list = []
+        trace = Trace(m)
+        trace.squelette_sortie = aplatir(sortie, sorties, consts_s)
+        trace.constantes_sortie = consts_s
+        effets = [n for n in effets_avant if n.en_attente]
+        racines = [n for n in sorties if n.en_attente] + effets
+        # nœuds en attente venus d'ailleurs que la trace : calculés d'abord, puis constantes du graphe
+        graphe, externes = m.sous_graphe(racines, ident)
+        if externes:
+            m.calculer(externes, attendre=True)
+            graphe, externes = m.sous_graphe(racines, ident)
+        b = Construction(m, sum(n.cout for n in graphe) + 3 * len(graphe) + 3 * len(sorties) + len(places) + 8)
+        try:
+            for n in graphe:
+                t = b.construire(n)
+                if n.effet:
+                    b.racines.append(t)
+            trace.args = [b.base_args.get(i, 0) for i in range(len(places))]
+            for n in sorties:
+                trace.sorties.append(self._plan_sortie(b, trace, n, places))
+            gf = b.graphe()
+            b.verifier(gf)
+            trace.lot = m.est_un_lot(gf)
+        except BaseException:
+            m.G.ggml_free(b.ctx)
+            raise
+        trace.ctx, trace.gf = b.ctx, gf
+        trace.garde = list(b.garde)
+        G = m.G
+        trace.n_noeuds = G.ggml_graph_n_nodes(gf)
+        for i in range(trace.n_noeuds):                     # arguments écrits sur place (set_rows sur un argument)
+            s = struct(G.ggml_graph_node(gf, i))
+            if s.op == L.GGML_OP_SET_ROWS and s.view_src in b.args:
+                trace.ecrits.add(b.args[s.view_src])
+        taille = G.ggml_graph_size(gf) + G.ggml_graph_n_nodes(gf) + 64
+        trace.sched = G.ggml_backend_sched_new(m._backends, None, 1, taille, False, True)
+        return trace
+
+    def _plan_sortie(self, b: Construction, trace: Trace, n: Noeud, places: list[Noeud]) -> tuple:
+        if n.arg >= 0:
+            return ("argument", n.arg)
+        if n.stockage is not None:
+            return ("constante", n)
+        t = b.t[id(n)]
+        racine, offs = b.racine(t)
+        if racine in b.args:
+            i = b.args[racine]
+            p = places[i]
+            meme = n.ne == p.ne and n.nb == p.nb and offs == 0 and n.type == p.type
+            return ("vue_argument", i, offs, n.type, n.forme, n.nb, meme)
+        if racine in b.feuilles:
+            S, dec = b.feuilles[racine]
+            return ("constante_vue", S, dec + offs, n.type, n.forme, n.nb)
+        # copie vers une destination rebranchable (Stockage neuf à chaque appel)
+        octets = max(self.m.octets(n.type, n.ne), 1)
+        d = b.G.ggml_new_tensor_4d(b.ctx, n.type, *n.ne)
+        b.racines.append(b.G.ggml_cpy(b.ctx, t, d))
+        return ("copie", d, octets, n.type, n.forme)
+
+    # ---------- appel
+
+    def _lancer(self, trace: Trace, feuilles: list[Noeud]):
+        m = self.m
+        attente = [n for n in feuilles if n.en_attente]
+        if attente:
+            m.calculer(attente, attendre=False)
+        G = m.G
+        # trace.adresses : adresses telles que les laisseront les calculs DÉJÀ soumis (file FIFO), tenue ici
+        liens: list[tuple[int, int, int, int]] = []     # (feuille, adresse, tampon, extra)
+        garde: list = [trace]
+        for a, n in zip(trace.args, feuilles):
+            if not a:
+                continue
+            S = n.stockage
+            garde.append(S)
+            adresse = S.adresse + n.decalage
+            if trace.adresses.get(a) != adresse:
+                liens.append((a, adresse, S.tampon, S.extra))
+                trace.adresses[a] = adresse
+        sorties_n: list = []
+        nouveaux: list[tuple[Stockage, int]] = []
+        for s in trace.sorties:
+            k = s[0]
+            if k == "argument":
+                sorties_n.append(_poignee(feuilles[s[1]]))
+            elif k == "constante":
+                sorties_n.append(_poignee(s[1]))
+            elif k == "vue_argument":
+                _, i, offs, type_, forme, nb, meme = s
+                src = feuilles[i]
+                if meme:
+                    sorties_n.append(_poignee(src))
+                else:
+                    sorties_n.append(m.feuille(type_, forme, src.stockage, src.decalage + offs, nb))
+            elif k == "constante_vue":
+                _, S, dec, type_, forme, nb = s
+                sorties_n.append(m.feuille(type_, forme, S, dec, nb))
+            else:
+                _, d, octets, type_, forme = s
+                S = m.allouer(octets)
+                garde.append(S)
+                nouveaux.append((S, d))
+                if trace.adresses.get(d) != S.adresse:
+                    liens.append((d, S.adresse, S.tampon, 0))
+                    trace.adresses[d] = S.adresse
+                sorties_n.append(m.feuille(type_, forme, S))
+
+        def faire(trace=trace, liens=liens):
+            if not trace.alloue:
+                for (a, adresse, tampon, _extra) in liens:
+                    if G.ggml_backend_tensor_alloc(tampon, a, adresse) != L.GGML_STATUS_SUCCESS:
+                        raise ErreurCalcul("rejouable : ggml_backend_tensor_alloc a refusé une entrée")
+                if not G.ggml_backend_sched_alloc_graph(trace.sched, trace.gf):
+                    raise ErreurCalcul("rejouable : allocation du graphe refusée")
+                # vues des feuilles rebranchables (set_rows, cpy, vues) : décalage noté après l'allocation
+                rebranchables = {a for (a, _, _, _) in liens}
+                trace.dependants = {}
+                for i in range(trace.n_noeuds):
+                    s = struct(G.ggml_graph_node(trace.gf, i))
+                    if s.view_src and s.view_src in rebranchables:
+                        trace.dependants.setdefault(s.view_src, []).append((s, int(s.view_offs)))
+                trace.alloue = True
+            else:
+                for (a, adresse, tampon, extra) in liens:
+                    s = struct(a)
+                    # extra : le format entrelacé d'un poids réarrangé (ce que init_tensor de son tampon y mettrait)
+                    s.data, s.buffer, s.extra = adresse, tampon, extra or None
+                    for (v, offs) in trace.dependants.get(a, ()):
+                        v.data, v.buffer = adresse + offs, tampon
+            m._fils_du_graphe(trace.lot)
+            statut = G.ggml_backend_sched_graph_compute(trace.sched, trace.gf)
+            if statut != L.GGML_STATUS_SUCCESS:
+                raise ErreurCalcul(f"rejouable : calcul {L.ggml_status(statut).name}")
+
+        travail = m.soumettre(faire, garde, "rejoué")
+        for (S, _) in nouveaux:
+            S.ecrivain = travail
+        for i in trace.ecrits:
+            feuilles[i].stockage.ecrivain = travail
+        sorties_rev = list(reversed(sorties_n))
+        return reconstruire(trace.squelette_sortie, sorties_rev, list(reversed(trace.constantes_sortie)))
+
+
+def _poignee(n: Noeud) -> Tenseur:
+    p = n.poignee() if n.poignee is not None else None
+    return p if p is not None else Tenseur(n)
+
+
+__all__ = ["ErreurCalcul", "Moteur", "Noeud", "Rejouable", "Stockage", "Tenseur", "Travail", "coeurs_performants",
+           "fils_par_defaut", "NOMS_F", "TYPES_F", "CODES_GGUF"]

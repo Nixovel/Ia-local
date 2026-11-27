@@ -13,15 +13,15 @@ import type { Connect, Plugin } from 'vite'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { randomBytes } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { promises as fs, createWriteStream, existsSync } from 'node:fs'
-import { lookup } from 'node:dns/promises'
-import net from 'node:net'
+import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isLab, LAB_TOOL_NAMES, labAction, labInput, labScreen, labStatus, labTool, parseScreenInput } from './lab'
 import { buildExe } from './exe'
 import { vpnRoute, vpnTool } from './vpn'
+import { lirePage, routeWeb } from './web'
+import { BIBLIOTHEQUE, enClair, lumenInstalle, MOTEUR_PY } from './bibliotheque'
 
 const TOKEN = randomBytes(24).toString('hex')
 const MAX_OUT = 20_000
@@ -81,81 +81,6 @@ function run(cmd: string, args: string[], opts: { cwd?: string; timeout?: number
     })
     child.stdin.end() // les commandes interactives reçoivent EOF au lieu de bloquer
   })
-}
-
-// ---------- Lecture d'une page web (option « Recherche Internet », quand Ollama n'est relié à aucun compte) ----------
-/** Adresses locales, privées ou réservées : refusées, pour qu'une page ne puisse pas faire lire le réseau local au modèle. */
-function isPrivateIp(ip: string): boolean {
-  if (net.isIPv6(ip)) {
-    const x = ip.toLowerCase()
-    if (x === '::1' || x === '::') return true
-    if (x.startsWith('::ffff:')) return isPrivateIp(x.slice(7))
-    return /^(fc|fd|fe[89ab])/.test(x)
-  }
-  const [a, b] = ip.split('.').map(Number)
-  return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)
-}
-
-const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }
-const decodeEntities = (s: string) =>
-  s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
-    if (e[0] === '#') {
-      const code = e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)
-      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : m
-    }
-    return ENTITIES[e.toLowerCase()] ?? m
-  })
-
-function htmlToText(html: string): { title: string; text: string } {
-  const title = decodeEntities(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '').replace(/\s+/g, ' ').trim()
-  // Code, menus, en-têtes et pieds de page : pas du contenu
-  let t = html
-    .replace(/<(script|style|noscript|svg|template|iframe|head|nav|aside|footer|header|form|button|select)\b[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-  const main = t.match(/<(main|article)\b[\s\S]*?<\/\1>/i)?.[0]
-  if (main && main.length > 800) t = main // le contenu principal, sans menus ni pied de page
-  t = t
-    .replace(/<li\b[^>]*>/gi, '\n- ')
-    .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/tr|\/section|\/article|\/header|\/footer|\/ul|\/ol|\/table|\/blockquote)\b[^>]*>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
-  t = decodeEntities(t).replace(/[ \t\f\v\u00a0]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim()
-  return { title, text: t }
-}
-
-async function fetchUrl(start: string): Promise<ToolResult> {
-  let url = start
-  for (let hop = 0; hop < 5; hop++) {
-    let u: URL
-    try {
-      u = new URL(url)
-    } catch {
-      return { ok: false, output: `URL invalide : ${url}` }
-    }
-    if (!/^https?:$/.test(u.protocol)) return { ok: false, output: 'Seules les adresses http(s) sont acceptées.' }
-    const addrs = await lookup(u.hostname.replace(/^\[|\]$/g, ''), { all: true }).catch(() => [])
-    if (!addrs.length) return { ok: false, output: `Adresse introuvable : ${u.hostname}` }
-    if (addrs.some((x) => isPrivateIp(x.address))) return { ok: false, output: 'Adresse locale ou privée refusée.' }
-    const r = await fetch(u, {
-      redirect: 'manual',
-      signal: AbortSignal.timeout(15_000),
-      headers: { 'User-Agent': 'Lumen/1.0 (assistant local)', Accept: 'text/html,text/plain;q=0.9,*/*;q=0.5', 'Accept-Language': 'fr,en;q=0.8' },
-    })
-    const loc = r.headers.get('location')
-    if (r.status >= 300 && r.status < 400 && loc) {
-      url = new URL(loc, u).href // chaque redirection est revérifiée
-      continue
-    }
-    if (!r.ok) return { ok: false, output: `La page a répondu ${r.status} ${r.statusText}.` }
-    const type = r.headers.get('content-type') ?? ''
-    if (type && !/text\/|json|xml/i.test(type)) return { ok: false, output: `Contenu non textuel (${type}).` }
-    if (Number(r.headers.get('content-length') ?? 0) > 5 * 1024 * 1024) return { ok: false, output: 'Page trop volumineuse.' }
-    const body = Buffer.from(await r.arrayBuffer()).subarray(0, 5 * 1024 * 1024).toString('utf8')
-    const { title, text } = /html/i.test(type) || /^\s*<(!doctype|html)/i.test(body) ? htmlToText(body) : { title: '', text: body }
-    const page = `${title || u.hostname}\n${u.href}\n\n${text}`
-    return { ok: true, output: page.length > 12_000 ? `${page.slice(0, 12_000)}\n… (page tronquée)` : page }
-  }
-  return { ok: false, output: 'Trop de redirections.' }
 }
 
 /** Capture de l'écran principal, réduite à 1600 px de large, selon le système. */
@@ -288,7 +213,7 @@ async function runTool(name: string, a: Record<string, unknown>, cwd: string): P
       return { ok: r.code === 0, output: clip(r.out.trim() || '(aucun résultat)') }
     }
     case 'fetch_url':
-      return fetchUrl(str('url'))
+      return lirePage(str('url')).then((p) => ({ ok: p.ok, output: p.output })) // agent/web.ts : adresses locales et privées refusées
     default:
       // Compilateur .exe (agent/exe.ts) et labos isolés (agent/lab.ts)
       if (name === 'build_exe') return buildExe(a)
@@ -357,128 +282,29 @@ async function detectSystem(): Promise<SystemInfo> {
     if (name) info.cpu = name
     else if (process.arch === 'arm64') info.cpu = 'Processeur ARM 64 bits'
   }
-  const st = await fs.statfs(path.join(os.homedir(), '.ollama')).catch(() => fs.statfs(os.homedir()))
+  // Place libre là où le moteur range ses modèles (~/.lumen/modeles, sinon ~/.lumen, sinon le dossier personnel)
+  const st = await fs.statfs(BIBLIOTHEQUE).catch(() => fs.statfs(path.dirname(BIBLIOTHEQUE))).catch(() => fs.statfs(os.homedir()))
   info.diskFreeGB = (Number(st.bavail) * Number(st.bsize)) / 2 ** 30
   systemCache = { at: Date.now(), info }
   return info
 }
 
-// ---------- Ollama : détection, installation et démarrage (assistant d'installation de l'interface) ----------
-const OLLAMA_URL = (process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434').replace(/\/+$/, '')
-const LUMEN_HOME = path.join(os.homedir(), '.lumen')
-const winOllamaDir = () => path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'Ollama')
-const macOllamaApp = () => ['/Applications/Ollama.app', path.join(os.homedir(), 'Applications', 'Ollama.app')].find((p) => existsSync(p))
-
-async function ollamaUp(): Promise<boolean> {
-  try {
-    return (await fetch(`${OLLAMA_URL}/api/version`, { signal: AbortSignal.timeout(2000) })).ok
-  } catch {
-    return false
-  }
-}
-
-async function which(cmd: string): Promise<string | null> {
-  const r = await run(isWin ? 'where' : 'sh', isWin ? [cmd] : ['-c', `command -v "$1"`, 'sh', cmd], { timeout: 5000 })
-  return r.code === 0 ? r.out.trim().split(/\r?\n/)[0] || null : null
-}
-
-/** Exécutable `ollama` : dans le PATH, ou installé par l'application / par Lumen. */
-async function ollamaBinary(): Promise<string | null> {
-  const known = [
-    isWin ? path.join(winOllamaDir(), 'ollama.exe') : '',
-    path.join(LUMEN_HOME, 'ollama', 'bin', 'ollama'),
-    isMac ? '/Applications/Ollama.app/Contents/Resources/ollama' : '',
-  ].filter((p) => p && existsSync(p))
-  return (await which('ollama')) ?? known[0] ?? null
-}
-
-async function ollamaStatus() {
-  const running = await ollamaUp()
-  const installed = running || !!(isMac && macOllamaApp()) || !!(isWin && existsSync(path.join(winOllamaDir(), 'ollama.exe'))) || !!(await ollamaBinary())
-  const zstd = process.platform === 'linux' ? !!(await which('zstd')) : true
-  return { platform: process.platform, installed, running, canInstall: zstd, command: 'curl -fsSL https://ollama.com/install.sh | sh' }
-}
-
-async function startOllama(): Promise<boolean> {
-  if (await ollamaUp()) return true
-  const app = isMac ? macOllamaApp() : isWin ? path.join(winOllamaDir(), 'ollama app.exe') : null
-  if (app && existsSync(app)) {
-    if (isMac) await run('open', ['-ga', app], { timeout: 10_000 })
-    else spawn(app, [], { detached: true, stdio: 'ignore' }).unref()
-  } else {
-    const bin = await ollamaBinary()
-    if (!bin) return false
-    spawn(bin, ['serve'], { detached: true, stdio: 'ignore', windowsHide: true }).unref()
-  }
-  for (let i = 0; i < 40; i++) {
-    if (await ollamaUp()) return true
-    await new Promise((r) => setTimeout(r, 1000))
-  }
-  return false
-}
-
-async function download(url: string, file: string, progress: (loaded: number, total: number) => void) {
-  const res = await fetch(url, { redirect: 'follow' })
-  if (!res.ok || !res.body) throw new Error(`Téléchargement impossible (${res.status})`)
-  const total = Number(res.headers.get('content-length')) || 0
-  const out = createWriteStream(file)
-  let loaded = 0
-  let last = 0
-  const reader = res.body.getReader()
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    loaded += value.length
-    if (!out.write(value)) await new Promise((r) => out.once('drain', r))
-    if (Date.now() - last > 250) {
-      last = Date.now()
-      progress(loaded, total)
-    }
-  }
-  progress(loaded, total)
-  await new Promise<void>((r, j) => out.end((e?: Error | null) => (e ? j(e) : r())))
-}
-
-/** Installe Ollama depuis ses téléchargements officiels, sans droits administrateur quand c'est possible. */
-async function installOllama(emit: (o: Record<string, unknown>) => void) {
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'lumen-ollama-'))
-  const progress = (loaded: number, total: number) => emit({ status: 'download', loaded, total })
-  try {
-    if (isMac) {
-      const zip = path.join(tmp, 'Ollama.zip')
-      await download('https://ollama.com/download/Ollama-darwin.zip', zip, progress)
-      emit({ status: 'install' })
-      let dest = '/Applications'
-      try {
-        await fs.access(dest, 2) // écriture autorisée ?
-      } catch {
-        dest = path.join(os.homedir(), 'Applications')
-        await fs.mkdir(dest, { recursive: true })
-      }
-      const r = await run('ditto', ['-xk', zip, dest], { timeout: 120_000 })
-      if (r.code !== 0) throw new Error(r.out.trim() || 'Copie de l’application impossible')
-    } else if (isWin) {
-      const exe = path.join(tmp, 'OllamaSetup.exe')
-      await download('https://ollama.com/download/OllamaSetup.exe', exe, progress)
-      emit({ status: 'install' })
-      const r = await run(exe, ['/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES'], { timeout: 300_000 })
-      if (r.code !== 0) throw new Error(r.out.trim() || `Installateur terminé avec le code ${r.code}`)
-    } else {
-      if (!(await which('zstd'))) throw new Error('needs-command')
-      const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
-      const archive = path.join(tmp, 'ollama.tar.zst')
-      await download(`https://ollama.com/download/ollama-linux-${arch}.tar.zst`, archive, progress)
-      emit({ status: 'install' })
-      const dest = path.join(LUMEN_HOME, 'ollama')
-      await fs.mkdir(dest, { recursive: true })
-      const r = await run('tar', ['--use-compress-program=unzstd', '-xf', archive, '-C', dest], { timeout: 300_000 })
-      if (r.code !== 0) throw new Error(r.out.trim() || 'Extraction impossible')
-    }
-    emit({ status: 'start' })
-    if (!(await startOllama())) throw new Error('Ollama est installé mais ne démarre pas : lancez-le depuis vos applications.')
-    emit({ done: true })
-  } finally {
-    await fs.rm(tmp, { recursive: true, force: true }).catch(() => {})
+// ---------- Le moteur de Lumen : état pour l'accueil et le diagnostic (GET /agent/moteur) ----------
+/**
+ * Le moteur est-il installé (son environnement Python, moteur/.venv) et combien de modèles a sa bibliothèque
+ * (~/.lumen/modeles) ? Il s'installe avec install.sh (macOS, Linux) ou install.ps1 (Windows) : l'accueil donne la
+ * commande quand l'environnement manque. Lumen ne lance ni n'installe aucun autre programme pour faire tourner les
+ * modèles.
+ */
+async function moteurStatus() {
+  const dossiers = await fs.readdir(BIBLIOTHEQUE, { withFileTypes: true }).catch(() => [])
+  return {
+    platform: process.platform,
+    installe: lumenInstalle(),
+    python: enClair(MOTEUR_PY),
+    dossier: enClair(BIBLIOTHEQUE),
+    modeles: dossiers.filter((d) => d.isDirectory()).length,
+    commande: isWin ? 'powershell -ExecutionPolicy Bypass -File .\\install.ps1' : './install.sh',
   }
 }
 
@@ -651,30 +477,19 @@ const handler: Connect.NextHandleFunction = async (req, res, next) => {
       if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })
       return vpnRoute(req, res, send, readBody)
     }
+    // Recherche web et lecture de pages sans compte (agent/web.ts)
+    if (req.url?.startsWith('/agent/web/')) {
+      if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })
+      return routeWeb(req, res, send, readBody)
+    }
     if (req.url === '/agent/system' && req.method === 'GET') {
       if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })
       return send(res, 200, await detectSystem())
     }
-    if (req.url === '/agent/ollama') {
+    // État du moteur de Lumen (accueil, Réglages)
+    if (req.url === '/agent/moteur' && req.method === 'GET') {
       if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })
-      if (req.method === 'GET') return send(res, 200, await ollamaStatus())
-      const { action } = (await readBody(req)) as { action?: string }
-      if (action === 'start') return send(res, 200, { ok: await startOllama() })
-      if (action === 'install') {
-        // Progression en NDJSON (une ligne JSON par étape), comme « ollama pull »
-        res.statusCode = 200
-        res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8')
-        res.setHeader('Cache-Control', 'no-store')
-        const emit = (o: Record<string, unknown>) => res.write(JSON.stringify(o) + '\n')
-        try {
-          await installOllama(emit)
-        } catch (e) {
-          const m = (e as Error).message
-          emit(m === 'needs-command' ? { error: 'Sous Linux, Ollama s’installe avec une commande (mot de passe demandé).', command: 'curl -fsSL https://ollama.com/install.sh | sh' } : { error: m })
-        }
-        return res.end()
-      }
-      return send(res, 400, { ok: false, output: 'Action inconnue' })
+      return send(res, 200, await moteurStatus())
     }
     if (req.url === '/agent/doctor' && req.method === 'GET') {
       if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })

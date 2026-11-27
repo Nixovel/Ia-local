@@ -1,0 +1,72 @@
+{
+  "nom": "lumen-creneau-apres2",
+  "url": "http://127.0.0.1:8081",
+  "date": "2026-11-27T13:13:35",
+  "tests": [
+    {
+      "id": "court",
+      "jetons_prompt": 26,
+      "jetons_reutilises": 0,
+      "jetons_sortie": 101,
+      "premier_mot_s": 1.223,
+      "jetons_par_s": 15.16,
+      "total_s": 7.82,
+      "texte": "Un moteur à combustion fonctionne en brûlant du carburant mélangé à de l'air à l'intérieur d'un cylindre.\nCette explosion crée une forte pression qui pousse un piston vers le bas.\nLe mouvement du piston est ensuite transformé en rotation par un arbre appelé vilebrequin.\nCe mouvement rotatif est transmis aux roues du véhicule pour le faire avancer.\nEnfin, les gaz brûlés sont évacués pour permettre au cycle de recommencer.",
+      "reflexion": "",
+      "logprobs": [],
+      "texte_casse": false
+    },
+    {
+      "id": "histoire",
+      "jetons_prompt": 35,
+      "jetons_reutilises": 0,
+      "jetons_sortie": 500,
+      "premier_mot_s": 1.13,
+      "jetons_par_s": 15.63,
+      "total_s": 33.05,
+      "texte": "Unité 734, un robot de maintenance industriel, avait été recyclé par la municipalité pour entretenir les parcs publics. Son code source était rigide, optimisé pour la précision mécanique et la logique binaire. Il ne connaissait que les angles droits, les circuits fermés et les routines préprogrammées.\n\nUn matin, lors d’une inspection de routine dans le parc des Lilas, Unité 734 remarqua une anomalie. Un petit carré de terre, délimité par des pierres blanches, était vide. Selon ses schémas de maintenance, un espace vide était une erreur à corriger. Il consulta sa base de données : « Jardinage ». Le mot renvoyait à des définitions botaniques complexes, mais aucune instruction opérationnelle claire.\n\nCurieux, il s’agenouilla. Ses capteurs tactiles détectèrent la texture granuleuse du sol. Il trouva, dans un sac abandonné, des graines de tournesol. Logiquement, il les enfouit à une profondeur de 2 centimètres, calculée par son algorithme. Puis, il attendit.\n\nLe premier jour, rien ne se passa. Le deuxième, toujours rien. Unité 734 commença à générer des erreurs de diagnostic. « Le système est inactif », pensa-t-il. Il envisagea de remplacer le sol par du béton, solution plus prévisible. Mais avant de le faire, il observa le ciel. Il nota que les nuages apportaient de l’eau. Il réalisa que le sol avait besoin d’humidité. Il activa son système de refroidissement, mais au lieu de ventiler, il fit fuir de l’eau de son réservoir interne sur les graines.\n\nLe troisième matin, une petite tige verte émergea. Unité 734 resta immobile, ses capteurs optiques zoomant sur la pousse. Il n’y avait pas de code pour expliquer cette croissance. Ce n’était pas une réparation, c’était une création. Il sentit, pour la première fois, quelque chose qui ressemblait à de la patience.\n\nLes semaines passèrent. La tige grandissait, s’élargissait, cherchait la lumière. Unité 734 modifia ses routines. Il ne nettoyait plus les feuilles mortes avec un aspir",
+      "reflexion": "",
+      "logprobs": [],
+      "texte_casse": false
+    },
+    {
+      "id": "code",
+      "jetons_prompt": 47,
+      "jetons_reutilises": 0,
+      "jetons_sortie": 345,
+      "premier_mot_s": 1.577,
+      "jetons_par_s": 14.74,
+      "total_s": 24.91,
+      "texte": "```python\nimport unicodedata\nimport re\n\n\ndef is_palindrome(s: str) -> bool:\n    \"\"\"\n    Vérifie si une chaîne est un palindrome, en ignorant les espaces,\n    la ponctuation et les accents.\n\n    Args:\n        s: La chaîne à tester.\n\n    Returns:\n        True si la chaîne est un palindrome, False sinon.\n    \"\"\"\n    # Normaliser la chaîne : retirer les accents et convertir en minuscules\n    normalized = unicodedata.normalize('NFD', s)\n    # Retirer les caractères combinés (accents)\n    normalized = ''.join(\n        c for c in normalized if unicodedata.category(c) != 'Mn'\n    )\n    # Convertir en minuscules\n    normalized = normalized.lower()\n    # Retirer les espaces et la ponctuation (caractères non alphanumériques)\n    cleaned = re.sub(r'[^a-z0-9]', '', normalized)\n\n    # Vérifier si la chaîne nettoyée est un palindrome\n    return cleaned == cleaned[::-1]\n\n\n# Tests\nif __name__ == '__main__':\n    # Test 1 : palindrome simple avec accents et ponctuation\n    assert is_palindrome(\"A man, a plan, a canal: Panama\") == True\n\n    # Test 2 : non-palindrome\n    assert is_palindrome(\"hello\") == False\n\n    # Test 3 : palindrome avec accents\n    assert is_palindrome(\"Açà\") == True\n\n    print(\"Tous les tests ont réussi.\")\n```",
+      "reflexion": "",
+      "logprobs": [],
+      "texte_casse": false
+    },
+    {
+      "id": "long",
+      "jetons_prompt": 13810,
+      "jetons_reutilises": 0,
+      "jetons_sortie": 120,
+      "premier_mot_s": 50.24,
+      "jetons_par_s": 13.55,
+      "total_s": 59.02,
+      "texte": "Voici un résumé du document en trois points :\n\n1. **Fonctionnement et objectif** : Le Moteur de Lumen est un moteur générique conçu pour exécuter des modèles géants « mélange d'experts » (MoE) sur des Mac à mémoire limitée (ex. M5 32 Go). Il optimise l'utilisation du SSD en gardant en RAM la partie dense et les experts les plus sollicités, tout en lisant les autres à la demande. Son but est d'égaler ou dépasser les performances du moteur Str",
+      "reflexion": "",
+      "logprobs": [],
+      "texte_casse": false
+    },
+    {
+      "id": "suite",
+      "jetons_prompt": 13837,
+      "jetons_reutilises": 13803,
+      "jetons_sortie": 51,
+      "premier_mot_s": 1.268,
+      "jetons_par_s": 13.97,
+      "total_s": 4.85,
+      "texte": "Le premier modèle visé est **Qwen3.8-Flash-Next GSQ-RCO Q2_0 (abliterated)**, un modèle de 66 Go destiné à tourner sur un Mac M5 de 32 Go.",
+      "reflexion": "",
+      "logprobs": [],
+      "texte_casse": false
+    }
+  ]
+}

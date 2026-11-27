@@ -1,0 +1,36 @@
+# Copie figée de ggml pour le moteur de Lumen (lot S3, docs/multiplateforme.md § 3.3 et § 11).
+# Fichier à nous (nommé VERSION.txt et non VERSION : sur un disque insensible à la casse, « VERSION » masquerait
+# l'en-tête C++ <version>, car ggml met sa racine dans le chemin des inclusions). Tout le reste de ce dossier, hors build-*/ et travail/, est le code de ggml TEL QUEL.
+# Règle : on ne prend QUE ggml (ni src/, ni tools/, ni common/ de llama.cpp) ; la mention MIT est dans LICENSE.
+# Format : « clé = valeur » ; outils/compiler_ggml.py le lit et vérifie l'empreinte avant de compiler.
+
+depot            = https://github.com/ggml-org/ggml
+etiquette        = v1.1.1
+commit           = bb877c0c51f38c52ee2d5e41d58e3d0c20f3fed4
+date             = 2026-11-26T06:40:09Z
+message          = ggml : bump version to 1.1.1 (#1703)
+synchro_llama    = 07ba74babd586c6b5f558d196e3cf7cc1eea26f4
+archive          = https://codeload.github.com/ggml-org/ggml/tar.gz/bb877c0c51f38c52ee2d5e41d58e3d0c20f3fed4
+archive_nom      = ggml-bb877c0c51f38c52ee2d5e41d58e3d0c20f3fed4.tar.gz
+archive_octets   = 5115272
+archive_sha256   = c8f34b9474cf802c2baa4c0f7eed11996ad38c08ac74b8a6060a07c31d154cf2
+recupere_le      = 2026-11-26
+licence          = MIT (LICENSE : « Copyright (c) 2023-2026 The ggml authors » ; liste des auteurs : AUTHORS)
+contenu          = CMakeLists.txt cmake/ include/ src/ ggml.pc.in LICENSE AUTHORS
+empreinte_arbre  = d8d4f2497b5b4cfe6e72b8bf3c2edcc0c37a163bc85ca5ddaa2316f069be89c9
+empreinte_detail = 1666 fichiers, 27886480 octets ; SHA-256 de la liste triée « sha256  chemin » (compiler_ggml.py --empreinte)
+
+# Pourquoi ce commit (et pas le dossier ggml/ de llama.cpp) :
+#  - c'est une version publiée du dépôt officiel de ggml (étiquette v1.1.1, le 26/11/2026), synchronisée le jour même
+#    avec llama.cpp (commit synchro_llama ci-dessus) : l'archive ne contient aucun code de llama.cpp hors ggml ;
+#  - elle a GGML_OP_GATED_DELTA_NET (ggml_gated_delta_net_ext ; noyaux processeur, CUDA, Vulkan, Metal : tickets
+#    llama.cpp #19957 et #20354), SSM_CONV, FLASH_ATTN_EXT avec puits (add_sinks) et softcap, ROPE_MULTI ;
+#  - elle calcule les 24 formats de lumen_moteur/quants.py, dont Q2_0 (type 42). Q8_1 n'a ni to_float ni produit
+#    dans ggml (c'est un format d'activations) : ses blocs se réécrivent sans perte en Q8_0 (mêmes d et q), voir
+#    tests/test_ggml_ops.py.
+#
+# Laissés de côté (outils et exemples du dépôt, pas la bibliothèque) : examples/ tests/ docs/ scripts/ ci/ .github/
+# .pi/ README.md CONTRIBUTING.md requirements.txt .editorconfig .gitignore .gitmodules.
+#
+# Correctifs : aucun. Un correctif indispensable irait dans correctifs/*.patch (à nous), expliqué, appliqué sur une
+# copie de travail par compiler_ggml.py ; le code ci-contre ne se modifie jamais.

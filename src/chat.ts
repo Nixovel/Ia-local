@@ -1,15 +1,17 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { thinkModeOf, toast, useStore, type Attachment, type Conversation, type Message, type Stats, type ToolCall } from './store'
 import { draftOptions, ollama, type ApiMessage, type ApiToolCall, type ModelInfo } from './lib/ollama'
-import { formatCtx, isChatModel, prettyName, supportsThinking, supportsTools, supportsVision } from './lib/models'
+import { formatCtx, isChatModel, prettyName, sameModel, supportsThinking, supportsTools, supportsVision } from './lib/models'
 import {
   agentInfo, agentSystemPrompt, callTool, CLIENT_TOOLS, LAB_TOOL_NAMES, LAB_TOOLS, labSystemPrompt, needsApproval, parseTextToolCalls, TOOL_NAMES, TOOLS, turnContext, WEB_TOOL_NAMES, WEB_TOOLS, webSystemPrompt,
   type ToolResult,
 } from './lib/agent'
 import { weather, webFetch, webSearch } from './lib/web'
 import { customToolDefs, dynamicKind, isDynamicTool, META_TOOLS, runCustomTool, runMetaTool, toolboxSystemPrompt } from './lib/toolbox'
-import { CATALOG, CATEGORY_HINT, CATEGORY_LABEL, describeMachine, FIT_INFO, fetchHardware, fitOf, fluidLimit, GiB, memoryGB, recommend, VARIANT_LABEL, variantOf, type Variant } from './lib/hardware'
-import { startPull } from './lib/pull'
+import {
+  CATALOG, catalogueInstalle, CATEGORY_HINT, CATEGORY_LABEL, describeMachine, FIT_INFO, fetchHardware, fitMoteur, fitOf, fluidLimit, GiB, memoryGB, recommend, VARIANT_LABEL, variantOf, type Variant,
+} from './lib/hardware'
+import { entreeCatalogue, startPull } from './lib/pull'
 import { langFromFilename } from './lib/codeblocks'
 import { formatTime, uid } from './lib/format'
 import { captureScreen, isTextFile, normalizeImage, readAsDataUrl } from './lib/files'
@@ -87,7 +89,7 @@ function makeTitle(text: string, atts: Attachment[]): string {
 
 /**
  * Jetons estimés d'un texte. Un chiffre ou un retour à la ligne coûte ~1 jeton (Qwen découpe les nombres chiffre par
- * chiffre), un symbole ~2/3, le reste ~1/3,5. Mesuré sur Ollama (2026-11-24) : sortie de `seq` 100 %, texte et code
+ * chiffre), un symbole ~2/3, le reste ~1/3,5. Mesuré le 2026-11-24 sur le tokeniseur de Qwen : sortie de `seq` 100 %, texte et code
  * 111–121 %, sortie de `ls -la` 85 % — alors que « 3 caractères par jeton » ne comptait que 33 % d'une sortie chiffrée.
  */
 function tokensOf(s: string): number {
@@ -134,7 +136,7 @@ function estimateRequest(history: ApiMessage[], tools: unknown[]): number {
 }
 
 /**
- * Mémoire du modèle pleine : Ollama refuse la requête (« exceeds the available context size »), ou la coupe pendant
+ * Mémoire du modèle pleine : le moteur refuse la requête (« exceeds the available context size »), ou la coupe pendant
  * que le modèle écrit un appel d'outil, qui arrive alors en JSON incomplet (« unexpected end of JSON input »).
  */
 const isContextFull = (e: unknown) =>
@@ -190,7 +192,7 @@ async function summarize(
             `Liste à puces, 250 mots maximum.\n\n---\n${transcript}`,
         },
       ],
-      // Mêmes options de décodage spéculatif que la réponse : sinon Ollama recharge le modèle
+      // Mêmes options de décodage spéculatif que la réponse : le modèle reste chargé tel quel
       options: { temperature: 0.2, num_ctx: numCtx, ...(await draftOptions(model)) },
       ...(supportsThinking(info) ? { think: false } : {}),
     },
@@ -375,16 +377,19 @@ const MAX_STEPS = 12
 async function runClientTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
   if (name === 'system_info') {
     const hw = await fetchHardware()
-    const models = useStore.getState().runtime.models.filter(isChatModel)
+    const tous = useStore.getState().runtime.models
+    const models = tous.filter(isChatModel)
     const lim = fluidLimit(hw)
     const pref = useStore.getState().modelVariant
+    const deja = (c: (typeof CATALOG)[number]) => (catalogueInstalle(c, tous) ? ' — déjà installé' : '')
     const lines = [
-      `Machine : ${describeMachine(hw)}${hw.diskFreeGB != null ? ` · ${Math.round(hw.diskFreeGB)} Go libres` : ''}`,
+      `Machine : ${describeMachine(hw)}${hw.diskFreeGB != null ? ` · ${Math.round(hw.diskFreeGB)} Go libres sur le disque des modèles (~/.lumen/modeles)` : ''}`,
       `Limite pour un modèle fluide : ≈ ${lim.sizeGB.toFixed(1)} Go (≈ ${Math.round(lim.paramsB)} milliards de paramètres en Q4)`,
+      'Tous les modèles tournent dans le moteur de Lumen ; ils se téléchargent depuis Hugging Face, vérifiés par SHA-256.',
       '',
       'Modèles installés :',
       ...(models.length
-        ? models.map((m) => `- ${m.name} (${GiB(m.size).toFixed(1)} Go) : ${FIT_INFO[fitOf(memoryGB(m), hw)].label}`)
+        ? models.map((m) => `- ${prettyName(m.name)} [${m.name}] (${GiB(m.size).toFixed(1)} Go) : ${FIT_INFO[fitOf(memoryGB(m), hw)].label}`)
         : ['- aucun']),
       '',
       `Préférence de l'utilisateur : versions ${VARIANT_LABEL[pref].toLowerCase()}s.`,
@@ -393,17 +398,17 @@ async function runClientTool(name: string, args: Record<string, unknown>): Promi
         `Conseillés pour cette machine — versions ${VARIANT_LABEL[v].toLowerCase()}s (le plus capable qui reste fluide, par usage) :`,
         ...recommend(hw, v).map(
           (r) =>
-            `- ${CATEGORY_LABEL[r.category]} (${CATEGORY_HINT[r.category]}) : ${r.model.name} (≈ ${r.model.sizeGB} Go, ${FIT_INFO[r.fit].label}${variantOf(r.model) !== v ? ', pas de version non censurée qui tienne' : ''})${models.some((m) => m.name === r.model.name) ? ' — déjà installé' : ''}`,
+            `- ${CATEGORY_LABEL[r.category]} (${CATEGORY_HINT[r.category]}) : ${r.model.titre} [${r.model.name}] (≈ ${r.model.sizeGB} Go, ${FIT_INFO[r.fit].label}${variantOf(r.model) !== v ? ', pas de version non censurée qui tienne' : ''})${deja(r.model)}`,
         ),
       ]),
       '',
-      'Autres modèles du catalogue :',
+      'Tout le catalogue (nom pour install_model entre crochets) :',
       ...CATALOG.map(
         (c) =>
-          `- ${c.name} (≈ ${c.sizeGB} Go, ${[c.category, ...(c.alsoFor ?? [])].map((k) => CATEGORY_LABEL[k]).join(' / ')}, ${VARIANT_LABEL[variantOf(c)].toLowerCase()}) : ${FIT_INFO[fitOf(c.sizeGB, hw)].label}`,
+          `- ${c.titre} [${c.name}] (≈ ${c.sizeGB} Go, ${[c.category, ...(c.alsoFor ?? [])].map((k) => CATEGORY_LABEL[k]).join(' / ')}, ${VARIANT_LABEL[variantOf(c)].toLowerCase()}) : ${FIT_INFO[fitMoteur(c, hw)].label}${deja(c)}`,
       ),
       '',
-      "Images : Ollama ne génère plus d'images de type photo. Lumen fait dessiner les images en SVG (logos, icônes, illustrations) : les modèles « Images » (Code, Qwen3) dessinent le mieux.",
+      "Images : Lumen ne génère pas d'images de type photo. Il fait dessiner les images en SVG (logos, icônes, illustrations) : les modèles « Images » (Code, Qwen) dessinent le mieux.",
     ]
     return { ok: true, output: lines.join('\n') }
   }
@@ -411,10 +416,15 @@ async function runClientTool(name: string, args: Record<string, unknown>): Promi
   if (name === 'web_fetch') return webFetch(String(args.url ?? ''))
   if (name === 'weather') return weather(String(args.location ?? '').trim() || useStore.getState().userCity, Number(args.days) || 3)
   if (name === 'install_model') {
-    const model = String(args.name ?? '').trim()
-    if (!model) return { ok: false, output: 'Paramètre « name » manquant.' }
-    const r = await startPull(model)
-    return r.ok ? { ok: true, output: `Installé : ${model}` } : { ok: false, output: `Échec de l'installation de ${model} : ${r.error}` }
+    const demande = String(args.name ?? '').trim()
+    if (!demande) return { ok: false, output: 'Paramètre « name » manquant.' }
+    // Seulement le catalogue du moteur : source Hugging Face figée et empreintes vérifiées
+    const entree = entreeCatalogue(demande)
+    if (!entree) return { ok: false, output: `« ${demande} » n'est pas dans le catalogue du moteur de Lumen : appelle system_info et reprends un nom donné entre crochets.` }
+    const la = catalogueInstalle(entree, useStore.getState().runtime.models)
+    if (la) return { ok: true, output: `Déjà installé : ${entree.titre} (${la.name}).` }
+    const r = await startPull(entree.name)
+    return r.ok ? { ok: true, output: `Installé : ${entree.titre} (${entree.name})` } : { ok: false, output: `Échec de l'installation de ${entree.titre} : ${r.error}` }
   }
   return { ok: false, output: `Outil inconnu : ${name}` }
 }
@@ -577,7 +587,7 @@ async function promptSetup(
   const tools = [...(agent ? agentTools : []), ...(lab ? LAB_TOOLS : []), ...(web ? WEB_TOOLS : []), ...metaTools]
   const numCtx = contextFor(settings.num_ctx, tools.length > 0, info, s.lowMemory)
 
-  // Demande d'image : Ollama ne génère pas de photo, le modèle dessine en SVG (affiché comme une image dans le fil)
+  // Demande d'image : Lumen ne génère pas de photo, le modèle dessine en SVG (affiché comme une image dans le fil)
   if (ask && detectTask(ask.content, ask.images) === 'image')
     system = [
       system.trim(),
@@ -595,7 +605,7 @@ let warmedKey = '' // dernier préchauffage terminé
 let warmingKey = '' // préchauffage en cours
 
 /**
- * Préchauffage pendant la saisie : Ollama charge le modèle et lit dès maintenant consignes, outils et historique du mode
+ * Préchauffage pendant la saisie : le moteur charge le modèle et lit dès maintenant consignes, outils et historique du mode
  * qui sera utilisé (celui que l'envoi activera tout seul compris). Le message parti, seule la question reste à lire.
  * Mesuré sur Qwen3.8 27B (Mac M5) : 1er message en mode Agent 34 s → 0,8 s si la saisie a laissé le temps de tout lire ;
  * envoyé plus tôt, le préchauffage est interrompu et ce qu'il a déjà lu reste acquis.
@@ -616,7 +626,7 @@ export async function prewarm(text: string) {
   }
   const images = s.draft.attachments.some((a) => a.kind === 'image')
   const setup = await promptSetup(model, info, want, conv, { content: text, images })
-  // Un nouveau message vide à la fin : Ollama garde un point de reprise juste avant lui, là où arrivera la question
+  // Un nouveau message vide à la fin : le moteur garde un point de reprise juste avant lui, là où arrivera la question
   // Avec les repères de chaque message (setup.context) : le préchauffage lit exactement le début de la vraie requête
   const messages: ApiMessage[] = [...buildMessages(conv?.messages ?? [], setup.system, supportsVision(info), conv?.summary, 0, setup.context), { role: 'user', content: '' }]
   const settings = s.settingsFor(model)
@@ -673,7 +683,8 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
   let summary = conv.summary
   if (!isStep) {
     const prevModel = [...conv.messages].reverse().find((m) => m.role === 'assistant' && m.model)?.model
-    const handoff = !!prevModel && prevModel !== model
+    // Même modèle sous son ancien nom (conversation commencée avant le passage au moteur) : pas un passage de relais
+    const handoff = !!prevModel && !sameModel(prevModel, model, s.runtime.models)
     const lastUserIdx = conv.messages.length - 1 // le message de l'utilisateur qu'on traite
     const start = summary ? conv.messages.findIndex((m) => m.id === summary!.uptoId) + 1 : 0
     const older = conv.messages.slice(Math.max(0, start), lastUserIdx)
@@ -684,7 +695,7 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
     if (wantSummary) {
       patch({ phase: 'summarizing' })
       try {
-        // Même mémoire que la réponse qui suit : sinon Ollama recharge le modèle deux fois
+        // Même mémoire que la réponse qui suit : le moteur garde le même contexte
         const text = await summarize(older, summary?.text, model, info, numCtx, signal)
         if (text) {
           summary = { text, uptoId: older[older.length - 1].id, model, count: (summary?.count ?? 0) + older.length }

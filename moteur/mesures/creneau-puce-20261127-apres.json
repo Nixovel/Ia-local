@@ -1,0 +1,637 @@
+{
+ "titre": "Second créneau puce : moteur de Lumen (F-mlx) contre Ollama, après les corrections de vitesse et de mémoire",
+ "date": "2026-11-27",
+ "machine": "Apple M5, 32 Go, MLX 0.32.5, Ollama 0.40.18",
+ "conditions": "aucune VM ni conteneur (qemu absent, OrbStack arrêté), ≥ 18 Go disponibles, un modèle à la fois ; verrou ~/.lumen/moteur/creneau-puce.verrou ; mesures de vitesse refusées par le script tant qu'une VM tournait (OrbStack puis la VM Windows, de 11 h à 11 h 55)",
+ "methode": "outils/verifier_r0.vitesse (prompt « long » exact de R0, ≈ 2 300 jetons lu d'un coup, puis 64 mots), 2 ou 3 passes dans un processus neuf, la meilleure retenue (la première, à froid, compile les noyaux et remplit le cache de tampons de MLX ; le 26B et Inkling demandent deux passes de mise en route) ; Ollama remesuré JUSTE APRÈS dans les mêmes conditions (réglages gpu de R0 : num_ctx 16 384, num_batch 256 ou 1 024, flash attention et cache q8_0 ; deux passes, préfixe unique par passe pour éviter sa reprise de cache, puis keep_alive 0). Justesse : outils/verifier_r0.py --puce (cache f16), Inkling par la méthode de tests/test_arch_inkling2.TestVraiModele. Rapports = moteur / Ollama, génération et lecture.",
+ "modeles": [
+  {
+   "modele": "huihui_ai/qwen2.5-coder-abliterate:7b",
+   "justesse_puce": "96/96, écart moyen 0,0039",
+   "mesures": [
+    {
+     "tournee": "seconde tournée (2 passes)",
+     "moteur_passes": [
+      {
+       "lecture_par_s": 890.89,
+       "generation_par_s": 25.23,
+       "lecture_jetons": 2296
+      },
+      {
+       "lecture_par_s": 892.59,
+       "generation_par_s": 25.26,
+       "lecture_jetons": 2296
+      }
+     ],
+     "ollama_passes": [
+      {
+       "lecture_par_s": 654.24,
+       "generation_par_s": 27.23,
+       "jetons_lus": 2313,
+       "jetons_reutilises": 0
+      },
+      {
+       "lecture_par_s": 665.57,
+       "generation_par_s": 27.33,
+       "jetons_lus": 2298,
+       "jetons_reutilises": 15
+      }
+     ],
+     "rapports": {
+      "lecture_par_s": 1.341,
+      "generation_par_s": 0.924
+     },
+     "pic_mlx_gio": 5.48,
+     "chargement_s": 1.0,
+     "conditions": {
+      "qemu": "",
+      "orbstack": "Stopped",
+      "disponible_go": 26.8,
+      "echange": "total = 7168.00M  used = 6098.56M  free = 1069.44M  (encrypted)",
+      "heure": "12:40:30"
+     }
+    }
+   ]
+  },
+  {
+   "modele": "WhiteRabbitNeo/WhiteRabbitNeo-2.5-Qwen-2.5-Coder-7B:latest",
+   "justesse_puce": "93/96 (quasi-égalités), 0,0098",
+   "mesures": [
+    {
+     "tournee": "seconde tournée (2 passes)",
+     "moteur_passes": [
+      {
+       "lecture_par_s": 909.0,
+       "generation_par_s": 25.43,
+       "lecture_jetons": 2297
+      },
+      {
+       "lecture_par_s": 917.62,
+       "generation_par_s": 25.88,
+       "lecture_jetons": 2297
+      }
+     ],
+     "ollama_passes": [
+      {
+       "lecture_par_s": 716.72,
+       "generation_par_s": 27.66,
+       "jetons_lus": 2314,
+       "jetons_reutilises": 0
+      },
+      {
+       "lecture_par_s": 729.05,
+       "generation_par_s": 27.68,
+       "jetons_lus": 2299,
+       "jetons_reutilises": 15
+      }
+     ],
+     "rapports": {
+      "lecture_par_s": 1.259,
+      "generation_par_s": 0.935
+     },
+     "pic_mlx_gio": 5.02,
+     "chargement_s": 0.9,
+     "conditions": {
+      "qemu": "",
+      "orbstack": "Stopped",
+      "disponible_go": 25.3,
+      "echange": "total = 7168.00M  used = 6034.56M  free = 1133.44M  (encrypted)",
+      "heure": "12:41:02"
+     }
+    }
+   ]
+  },
+  {
+   "modele": "mon-ia:latest",
+   "justesse_puce": "93/96 (quasi-égalités), 0,0098",
+   "mesures": [
+    {
+     "tournee": "seconde tournée (2 passes)",
+     "moteur_passes": [
+      {
+       "lecture_par_s": 913.44,
+       "generation_par_s": 25.49,
+       "lecture_jetons": 2297
+      },
+      {
+       "lecture_par_s": 885.91,
+       "generation_par_s": 25.77,
+       "lecture_jetons": 2297
+      }
+     ],
+     "ollama_passes": [
+      {
+       "lecture_par_s": 718.75,
+       "generation_par_s": 27.63,
+       "jetons_lus": 2314,
+       "jetons_reutilises": 0
+      },
+      {
+       "lecture_par_s": 728.8,
+       "generation_par_s": 27.58,
+       "jetons_lus": 2299,
+       "jetons_reutilises": 15
+      }
+     ],
+     "rapports": {
+      "lecture_par_s": 1.253,
+      "generation_par_s": 0.933
+     },
+     "pic_mlx_gio": 5.02,
+     "chargement_s": 0.5,
+     "conditions": {
+      "qemu": "",
+      "orbstack": "Stopped",
+      "disponible_go": 23.4,
+      "echange": "total = 7168.00M  used = 5930.56M  free = 1237.44M  (encrypted)",
+      "heure": "12:41:34"
+     }
+    }
+   ]
+  },
+  {
+   "modele": "hf.co/BaronSecurity/Cybersecurity-BaronLLM_Offensive_Security_LLM_Q6_K_GGUF:latest",
+   "justesse_puce": "96/96, 0,0056",
+   "mesures": [
+    {
+     "tournee": "seconde tournée (2 passes)",
+     "moteur_passes": [
+      {
+       "lecture_par_s": 630.18,
+       "generation_par_s": 16.69,
+       "lecture_jetons": 2293
+      },
+      {
+       "lecture_par_s": 637.23,
+       "generation_par_s": 17.98,
+       "lecture_jetons": 2293
+      }
+     ],
+     "ollama_passes": [
+      {
+       "lecture_par_s": 618.64,
+       "generation_par_s": 19.72,
+       "jetons_lus": 2304,
+       "jetons_reutilises": 0
+      },
+      {
+       "lecture_par_s": 611.56,
+       "generation_par_s": 19.64,
+       "jetons_lus": 2293,
+       "jetons_reutilises": 11
+      }
+     ],
+     "rapports": {
+      "lecture_par_s": 1.03,
+      "generation_par_s": 0.912
+     },
+     "pic_mlx_gio": 7.67,
+     "chargement_s": 1.3,
+     "conditions": {
+      "qemu": "",
+      "orbstack": "Stopped",
+      "disponible_go": 22.5,
+      "echange": "total = 7168.00M  used = 5874.56M  free = 1293.44M  (encrypted)",
+      "heure": "12:42:04"
+     }
+    }
+   ]
+  },
+  {
+   "modele": "hf.co/mradermacher/Qwen3.8-9B-Distill-uncensored-heretic-GGUF:Q6_K",
+   "justesse_puce": "96/96, 0,0013",
+   "mesures": [
+    {
+     "tournee": "seconde tournée (2 passes)",
+     "moteur_passes": [
+      {
+       "lecture_par_s": 636.72,
+       "generation_par_s": 18.45,
+       "lecture_jetons": 2299
+      },
+      {
+       "lecture_par_s": 638.38,
+       "generation_par_s": 18.26,
+       "lecture_jetons": 2299
+      }
+     ],
+     "ollama_passes": [
+      {
+       "lecture_par_s": 593.65,
+       "generation_par_s": 18.59,
+       "jetons_lus": 2314,
+       "jetons_reutilises": 0
+      },
+      {
+       "lecture_par_s": 586.8,
+       "generation_par_s": 18.5,
+       "jetons_lus": 2314,
+       "jetons_reutilises": 0
+      }
+     ],
+     "rapports": {
+      "lecture_par_s": 1.075,
+      "generation_par_s": 0.992
+     },
+     "pic_mlx_gio": 8.12,
+     "chargement_s": 1.6,
+     "conditions": {
+      "qemu": "",
+      "orbstack": "Stopped",
+      "disponible_go": 23.4,
+      "echange": "total = 7168.00M  used = 5834.56M  free = 1333.44M  (encrypted)",
+      "heure": "12:42:46"
+     }
+    }
+   ]
+  },
+  {
+   "modele": "hf.co/HauhauCS/Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced:Q4_K_M",
+   "justesse_puce": "96/96, 0,0035",
+   "mesures": [
+    {
+     "tournee": "seconde tournée (2 passes)",
+     "moteur_passes": [
+      {
+       "lecture_par_s": 391.91,
+       "generation_par_s": 15.01,
+       "lecture_jetons": 2296
+      },
+      {
+       "lecture_par_s": 465.48,
+       "generation_par_s": 14.85,
+       "lecture_jetons": 2296
+      }
+     ],
+     "ollama_passes": [
+      {
+       "lecture_par_s": 389.58,
+       "generation_par_s": 15.27,
+       "jetons_lus": 2311,
+       "jetons_reutilises": 0
+      },
+      {
+       "lecture_par_s": 383.28,
+       "generation_par_s": 15.2,
+       "jetons_lus": 2311,
+       "jetons_reutilises": 0
+      }
+     ],
+     "rapports": {
+      "lecture_par_s": 1.195,
+      "generation_par_s": 0.983
+     },
+     "pic_mlx_gio": 8.54,
+     "chargement_s": 1.6,
+     "conditions": {
+      "qemu": "",
+      "orbstack": "Stopped",
+      "disponible_go": 26.2,
+      "echange": "total = 7168.00M  used = 5826.56M  free = 1341.44M  (encrypted)",
+      "heure": "12:43:29"
+     }
+    }
+   ]
+  },
+  {
+   "modele": "inkling-2-mini-uncensored:q4_k",
+   "justesse_puce": "95/96 (une quasi-égalité, 0,008), 0,0036, jetons de contrôle justes (méthode de test_arch_inkling2.TestVraiModele)",
+   "mesures": [
+    {
+     "tournee": "seconde tournée (2 passes)",
+     "moteur_passes": [
+      {
+       "lecture_par_s": 92.48,
+       "generation_par_s": 16.93,
+       "lecture_jetons": 2299
+      },
+      {
+       "lecture_par_s": 193.91,
+       "generation_par_s": 20.53,
+       "lecture_jetons": 2299
+      }
+     ],
+     "ollama_passes": [
+      {
+       "lecture_par_s": 203.08,
+       "generation_par_s": 22.23,
+       "jetons_lus": 2309,
+       "jetons_reutilises": 0
+      },
+      {
+       "lecture_par_s": 203.56,
+       "generation_par_s": 22.22,
+       "jetons_lus": 2309,
+       "jetons_reutilises": 0
+      }
+     ],
+     "rapports": {
+      "lecture_par_s": 0.953,
+      "generation_par_s": 0.924
+     },
+     "pic_mlx_gio": 17.95,
+     "chargement_s": 5.3,
+     "conditions": {
+      "qemu": "",
+      "orbstack": "Stopped",
+      "disponible_go": 25.2,
+      "echange": "total = 8192.00M  used = 6963.38M  free = 1228.62M  (encrypted)",
+      "heure": "12:44:42"
+     }
+    },
+    {
+     "tournee": "reprise (3 passes : mise en route plus longue)",
+     "moteur_passes": [
+      {
+       "lecture_par_s": 122.88,
+       "generation_par_s": 12.38,
+       "lecture_jetons": 2299
+      },
+      {
+       "lecture_par_s": 140.88,
+       "generation_par_s": 19.09,
+       "lecture_jetons": 2299
+      },
+      {
+       "lecture_par_s": 181.99,
+       "generation_par_s": 19.26,
+       "lecture_jetons": 2299
+      }
+     ],
+     "ollama_passes": [
+      {
+       "lecture_par_s": 177.59,
+       "generation_par_s": 21.15,
+       "jetons_lus": 2309,
+       "jetons_reutilises": 0
+      },
+      {
+       "lecture_par_s": 197.37,
+       "generation_par_s": 21.56,
+       "jetons_lus": 2309,
+       "jetons_reutilises": 0
+      }
+     ],
+     "rapports": {
+      "lecture_par_s": 0.922,
+      "generation_par_s": 0.893
+     },
+     "pic_mlx_gio": 17.95,
+     "chargement_s": 5.2,
+     "conditions": {
+      "qemu": "",
+      "orbstack": "Stopped",
+      "disponible_go": 25.5,
+      "echange": "total = 8192.00M  used = 6732.62M  free = 1459.38M  (encrypted)",
+      "heure": "12:52:53"
+     }
+    },
+    {
+     "tournee": "reprise (3 passes : mise en route plus longue)",
+     "moteur_passes": [
+      {
+       "lecture_par_s": 112.29,
+       "generation_par_s": 18.21,
+       "lecture_jetons": 2299
+      },
+      {
+       "lecture_par_s": 189.24,
+       "generation_par_s": 19.85,
+       "lecture_jetons": 2299
+      },
+      {
+       "lecture_par_s": 192.55,
+       "generation_par_s": 19.83,
+       "lecture_jetons": 2299
+      }
+     ],
+     "ollama_passes": [
+      {
+       "lecture_par_s": 197.23,
+       "generation_par_s": 21.38,
+       "jetons_lus": 2309,
+       "jetons_reutilises": 0
+      },
+      {
+       "lecture_par_s": 198.0,
+       "generation_par_s": 20.78,
+       "jetons_lus": 2309,
+       "jetons_reutilises": 0
+      }
+     ],
+     "rapports": {
+      "lecture_par_s": 0.972,
+      "generation_par_s": 0.928
+     },
+     "pic_mlx_gio": 17.95,
+     "chargement_s": 5.3,
+     "conditions": {
+      "qemu": "",
+      "orbstack": "Stopped",
+      "disponible_go": 25.3,
+      "echange": "total = 7168.00M  used = 6414.50M  free = 753.50M  (encrypted)",
+      "heure": "12:57:13"
+     }
+    }
+   ]
+  },
+  {
+   "modele": "hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q4_K_XL",
+   "justesse_puce": "96/96, 0,0010",
+   "mesures": [
+    {
+     "tournee": "seconde tournée (2 passes)",
+     "moteur_passes": [
+      {
+       "lecture_par_s": 120.37,
+       "generation_par_s": 6.05,
+       "lecture_jetons": 2299
+      },
+      {
+       "lecture_par_s": 189.64,
+       "generation_par_s": 6.87,
+       "lecture_jetons": 2299
+      }
+     ],
+     "ollama_passes": [
+      {
+       "lecture_par_s": 167.04,
+       "generation_par_s": 7.3,
+       "jetons_lus": 2352,
+       "jetons_reutilises": 0
+      },
+      {
+       "lecture_par_s": 167.3,
+       "generation_par_s": 7.22,
+       "jetons_lus": 2352,
+       "jetons_reutilises": 0
+      }
+     ],
+     "rapports": {
+      "lecture_par_s": 1.134,
+      "generation_par_s": 0.941
+     },
+     "pic_mlx_gio": 17.72,
+     "chargement_s": 5.7,
+     "conditions": {
+      "qemu": "",
+      "orbstack": "Stopped",
+      "disponible_go": 24.5,
+      "echange": "total = 8192.00M  used = 7109.50M  free = 1082.50M  (encrypted)",
+      "heure": "12:46:27"
+     }
+    }
+   ]
+  },
+  {
+   "modele": "hf.co/HauhauCS/Gemma4-26B-A4B-QAT-Uncensored-HauhauCS-Balanced-MTP:Q4_K_M",
+   "justesse_puce": "96/96, 0,0081",
+   "mesures": [
+    {
+     "tournee": "seconde tournée (2 passes)",
+     "moteur_passes": [
+      {
+       "lecture_par_s": 336.18,
+       "generation_par_s": 7.16,
+       "lecture_jetons": 2296
+      },
+      {
+       "lecture_par_s": 657.35,
+       "generation_par_s": 37.11,
+       "lecture_jetons": 2296
+      }
+     ],
+     "ollama_passes": [
+      {
+       "lecture_par_s": 835.26,
+       "generation_par_s": 39.27,
+       "jetons_lus": 2311,
+       "jetons_reutilises": 0
+      },
+      {
+       "lecture_par_s": 841.28,
+       "generation_par_s": 39.35,
+       "jetons_lus": 2311,
+       "jetons_reutilises": 0
+      }
+     ],
+     "rapports": {
+      "lecture_par_s": 0.781,
+      "generation_par_s": 0.943
+     },
+     "pic_mlx_gio": 17.82,
+     "chargement_s": 5.7,
+     "conditions": {
+      "qemu": "",
+      "orbstack": "Stopped",
+      "disponible_go": 24.8,
+      "echange": "total = 8192.00M  used = 6974.75M  free = 1217.25M  (encrypted)",
+      "heure": "12:48:54"
+     }
+    },
+    {
+     "tournee": "reprise (3 passes : mise en route plus longue)",
+     "moteur_passes": [
+      {
+       "lecture_par_s": 310.73,
+       "generation_par_s": 4.58,
+       "lecture_jetons": 2296
+      },
+      {
+       "lecture_par_s": 834.8,
+       "generation_par_s": 36.8,
+       "lecture_jetons": 2296
+      },
+      {
+       "lecture_par_s": 861.79,
+       "generation_par_s": 37.02,
+       "lecture_jetons": 2296
+      }
+     ],
+     "ollama_passes": [
+      {
+       "lecture_par_s": 837.26,
+       "generation_par_s": 39.3,
+       "jetons_lus": 2311,
+       "jetons_reutilises": 0
+      },
+      {
+       "lecture_par_s": 843.49,
+       "generation_par_s": 39.19,
+       "jetons_lus": 2311,
+       "jetons_reutilises": 0
+      }
+     ],
+     "rapports": {
+      "lecture_par_s": 1.022,
+      "generation_par_s": 0.942
+     },
+     "pic_mlx_gio": 17.82,
+     "chargement_s": 5.8,
+     "conditions": {
+      "qemu": "",
+      "orbstack": "Stopped",
+      "disponible_go": 26.2,
+      "echange": "total = 8192.00M  used = 7028.62M  free = 1163.38M  (encrypted)",
+      "heure": "12:52:00"
+     }
+    }
+   ]
+  }
+ ],
+ "lecture_cote_serveur": {
+  "methode": "vrai serveur (python -m lumen_moteur), messages « long » de R0 avec préfixe unique, lecture = jetons lus / délai du premier mot (gabarit, instantanés et premier jeton compris)",
+  "Qwen2.5-Coder 7B": {
+   "serveur": 839.8,
+   "verifier_r0": 892.6,
+   "avant": {
+    "serveur": 590.9,
+    "verifier_r0": 610.0
+   }
+  },
+  "BaronLLM 8B": {
+   "serveur": 591.1,
+   "verifier_r0": 637.2,
+   "avant": {
+    "serveur": [
+     439.2,
+     486.3
+    ],
+    "verifier_r0": 557.1
+   }
+  },
+  "Gemma 4 12B": {
+   "serveur": 415.0,
+   "verifier_r0": 465.5,
+   "avant": {
+    "serveur": [
+     296.2,
+     301.0
+    ],
+    "verifier_r0": 326.0
+   }
+  },
+  "note": "llama : instantanés pris après coup (un seul appel, 3 passes au lieu de 5) ; gemma4 : seul celui du début de réponse (la coupure après les consignes reste : caches à fenêtre circulaires)"
+ },
+ "flash_next_non_regression": {
+  "commande": "python -m lumen_moteur --modele ~/modeles-geants/flash-next-q2_0/…-00001-of-00002.gguf --port 8081 puis outils/banc.py",
+  "fichier": "mesures/lumen-creneau-apres2-20261127-131335.json",
+  "reference": "mesures/lumen-verif-puce-20261127-001943.json",
+  "jetons_par_s": {
+   "court": 15.16,
+   "histoire": 15.63,
+   "code": 14.74,
+   "long": 13.55,
+   "suite": 13.97
+  },
+  "reference_jetons_par_s": {
+   "court": 15.23,
+   "histoire": 15.23,
+   "code": 14.15,
+   "long": 13.04,
+   "suite": 13.24
+  },
+  "meme_texte": true,
+  "note": "deux bancs précédents sur des serveurs restés chargés (≈ 32 Gio en mode rapide) ont vu le compresseur mémoire de macOS ralentir tantôt les tests courts, tantôt les longs (5 à 7 jetons/s), avec l'ancien générateur comme avec le nouveau : environnement, pas code ; textes toujours identiques."
+ }
+}

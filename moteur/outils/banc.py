@@ -99,21 +99,34 @@ def mesurer_un(url: str, test: dict, logprobs: bool, llama: bool = False) -> dic
     }
 
 
+def texte_casse(texte: str) -> bool:
+    """Une réponse vide, ou faite du seul jeton 0 (« ! ») répété, signale un calcul faux (NaN) : la mesure ne vaut
+    rien (des jetons cassés sollicitent toujours les mêmes experts : taux de cache et vitesse trompeurs)."""
+    t = texte.strip()
+    return not t or set(t) <= {"!"} or t.count("!") > 0.5 * len(t)
+
+
 def mesurer(url: str, nom: str, logprobs: bool, seulement: list[str] | None, llama: bool = False) -> Path:
-    resultats = []
+    resultats, casses = [], []
     for test in TESTS:
         if seulement and test["id"] not in seulement:
             continue
         r = mesurer_un(url.rstrip("/"), test, logprobs, llama)
+        r["texte_casse"] = texte_casse(r["reflexion"] + r["texte"])
         resultats.append(r)
         print(f"{r['id']:9s} prompt {r['jetons_prompt']!s:>5} (réutilisés {r['jetons_reutilises']!s:>5}) | "
-              f"1er mot {r['premier_mot_s']:6.2f} s | {r['jetons_par_s']!s:>6} jetons/s | {r['jetons_sortie']} jetons")
+              f"1er mot {r['premier_mot_s']:6.2f} s | {r['jetons_par_s']!s:>6} jetons/s | {r['jetons_sortie']} jetons"
+              + ("  ← TEXTE CASSÉ (vide ou « !!! ») : mesure invalide" if r["texte_casse"] else ""))
+        if r["texte_casse"]:
+            casses.append(r["id"])
     dossier = ICI / "mesures"
     dossier.mkdir(exist_ok=True)
     chemin = dossier / f"{nom}-{datetime.now():%Y%m%d-%H%M%S}.json"
     chemin.write_text(json.dumps({"nom": nom, "url": url, "date": datetime.now().isoformat(timespec="seconds"),
                                   "tests": resultats}, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"→ {chemin}")
+    if casses:
+        raise SystemExit(f"ÉCHEC : texte cassé pour {', '.join(casses)} (calcul faux) ; mesure à ne pas utiliser")
     return chemin
 
 

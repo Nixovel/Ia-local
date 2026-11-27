@@ -2,19 +2,35 @@
 """
 Cache des experts en mémoire, lus sur le SSD à la demande (docs/mlx-et-ssd.md).
 
-  - Une « arène » : un seul grand tableau MLX uint8 (places × taille d'un expert). Une place contient un expert tel
-    qu'il est dans le GGUF : [gate | up | down], chaque matrice dans son format, à des décalages fixes (multiples de
-    256 octets). Formats et tailles sont lus dans l'en-tête : Flash-Next = 3 × 460 800 o en Q2_0 ; CYBER-FROST =
-    gate/up 537 600 o en Q2_K + down 921 600 o en Q4_0 = 1 996 800 o. dispositions[l] les décrit pour les noyaux.
-  - Les experts manquants sont lus par os.preadv DIRECTEMENT dans la mémoire de l'arène (vue NumPy sans copie de
-    la mémoire MLX), par plusieurs fils en parallèle : ~6,7 Go/s, ~4 800 experts/s mesurés sur ce Mac.
-  - Remplacement : le moins récemment utilisé (LRU), sur l'ensemble des couches.
+  - Une « arène » : un seul grand tableau MLX uint8. Une place contient un expert tel qu'il est dans le GGUF :
+    [gate | up | down], chaque matrice dans son format, à des décalages multiples de 256 octets. Formats et tailles
+    sont lus dans l'en-tête, couche par couche : Flash-Next Q2_0 = 3 × 460 800 o partout ; CYBER-FROST = gate/up
+    537 600 o en Q2_K + down 921 600 o en Q4_0 = 1 996 800 o ; Flash-Next IQ3_XXS = de 1 305 600 à 2 329 600 o selon
+    la couche (gate/up en IQ2_XXS … IQ3_S, down en Q2_0 ou IQ4_NL). dispositions[l] décrit la couche l pour les noyaux.
+  - Places de TAILLE VARIABLE : les couches dont l'expert a la même taille forment une « classe » ; chaque classe a ses
+    places, exactement à sa taille, et son propre LRU. Le budget est partagé pour donner autant de places à chaque
+    couche. Avec une seule taille (Flash-Next Q2_0, CYBER-FROST), il n'y a qu'une classe : même cache qu'avant. Avec
+    une place unique dimensionnée sur le plus gros expert, Flash-Next IQ3_XXS perdait 25 % de la mémoire du cache.
+  - Numéro de place : l'arène est découpée en « unités » de `unite` octets (le PGCD des tailles des classes ; une
+    seule classe : la taille d'un expert, donc numéro de place = rang de la place). Une place commence à
+    numéro × unite ; c'est le pas (Disposition.place) que les noyaux Metal multiplient par le numéro.
+  - Les experts manquants sont lus DIRECTEMENT dans la mémoire de l'arène (vue NumPy sans copie de la mémoire MLX),
+    par plusieurs fils en parallèle, avec le lecteur disque es.Lecteur (un par fichier du modèle) : sur Mac,
+    os.preadv + fcntl(F_NOCACHE), les mêmes appels système qu'avant (~6,7 Go/s, ~4 800 experts/s mesurés sur ce Mac) ;
+    Linux et Windows : voir es/lecteur.py.
+  - Remplacement : le moins récemment utilisé (LRU) de la classe. Si tous les experts d'une classe sont protégés (ceux
+    qu'une même demande utilise, jusqu'aux 512 d'une couche pour un prompt de ≤ 64 jetons), l'expert emprunte une
+    place d'une classe plus grande ; la plus grande classe garde pour cela au moins 512 + 16 places.
   - charger(l, ids) rend le même résultat que Experts.charger : la puce graphique sépare échelles et codes
     (format affine 2 bits de MLX) pour les seules places demandées (noyaux.experts_affines, une passe).
-  - Long prompt : deux zones tampon de 512 places (une par couche, en alternance). lancer_couche(l, zone) lit EN FOND
-    tous les experts de la couche l absents du cache pendant que la puce calcule la couche précédente ;
-    places_couche(l, zone) donne ensuite la place de chacun des 512 experts (cache ou zone tampon). Ces lectures
-    n'évincent rien du cache : les experts « chauds » de la génération restent en place.
+  - Long prompt : deux zones tampon de 512 places de la plus grande taille (une par couche, en alternance).
+    lancer_couche(l, zone) lit EN FOND tous les experts de la couche l absents du cache pendant que la puce calcule la
+    couche précédente ; places_couche(l, zone) donne ensuite la place de chacun des 512 experts (cache ou zone
+    tampon). Ces lectures n'évincent rien du cache : les experts « chauds » de la génération restent en place.
+    Hors long prompt, la mémoire des zones est prêtée au cache, découpée en places de chaque classe.
+
+Variable LUMEN_PLACES_UNIFORMES=1 (diagnostic, mesures) : une seule taille de place, celle du plus gros expert de
+toutes les couches, comme avant le 26/11/2026.
 
 Précaution : MLX calcule de façon paresseuse. Une place ne doit pas être réécrite tant qu'un calcul qui la lit n'a
 pas été évalué ; le modèle évalue chaque couche (mx.eval) avant de charger les experts de la suivante, et une même
@@ -22,9 +38,10 @@ demande n'évince jamais un expert qu'elle utilise.
 """
 from __future__ import annotations
 
-import fcntl
+import math
 import os
 import threading
+import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
@@ -32,31 +49,49 @@ import mlx.core as mx
 import numpy as np
 
 from . import noyaux
+from .es.lecteur import Lecteur
 from .gguf import Gguf
 
-F_NOCACHE = 48            # macOS : ne pas garder ces lectures dans le cache de fichiers (la RAM sert à l'arène)
 PROJECTIONS = ("gate", "up", "down")
-CONTOURNER_CACHE_SYSTEME = True   # F_NOCACHE sur le fichier des experts
-
-
+CONTOURNER_CACHE_SYSTEME = True   # lectures des experts hors du cache de fichiers (macOS : F_NOCACHE) : la RAM sert à l'arène
 ALIGNEMENT = 256          # chaque matrice d'une place commence à un multiple de 256 octets (lectures alignées du GPU)
+MIN_PLACES = 16           # places au moins par classe
+MARGE = 16                # la plus grande classe : au moins `nombre` (512) + MARGE places (voir _place_libre)
 
 
 def _aligner(n: int) -> int:
     return -(-n // ALIGNEMENT) * ALIGNEMENT
 
 
+def places_uniformes() -> bool:
+    return os.environ.get("LUMEN_PLACES_UNIFORMES") == "1"
+
+
+class _Classe:
+    """Les places d'une taille donnée : places libres et LRU des experts qui y sont (clé (couche, expert))."""
+
+    def __init__(self, taille: int, couches: list[int]):
+        self.taille = taille                      # octets par place
+        self.couches = couches                    # couches dont l'expert a cette taille
+        self.quota = 0                            # places du cache (hors zones prêtées)
+        self.libres: list[int] = []               # numéros de place libres (le prochain servi en fin de liste)
+        self.lru: OrderedDict[tuple[int, int], int] = OrderedDict()   # du plus ancien au plus récent
+
+
 class ExpertsEnCache:
     def __init__(self, modele: Gguf, budget_gio: float = 12.0, fils: int = 16, zones: int = 2,
-                 nb_couches: int | None = None):
+                 nb_couches: int | None = None, uniformes: bool | None = None, profil: np.ndarray | None = None):
         """budget_gio : taille totale de l'arène (cache + zones tampon du prompt). nb_couches : couches de la passe
-        avant (les couches en plus, comme la couche MTP « blk.48 » de CYBER-FROST, sont ignorées)."""
+        avant (les couches en plus, comme la couche MTP « blk.48 » de CYBER-FROST, sont ignorées). uniformes : une
+        seule taille de place (par défaut : variable LUMEN_PLACES_UNIFORMES). profil : usage des experts (couches ×
+        experts, outils/profil.py --calibrer) ; il règle la part de chaque classe (_parts), sinon autant par couche."""
         self.modele = modele
-        # Format et taille de chaque matrice d'expert, lus dans l'en-tête : (couche, proj) → (fd, offset, octets/expert)
-        self._fds: dict = {}
-        self._debut: dict[tuple[int, str], tuple[int, int, int]] = {}
+        # Format et taille de chaque matrice d'expert, lus dans l'en-tête :
+        # (couche, proj) → (lecteur du fichier, offset, octets/expert)
+        self._lecteurs: dict = {}                                              # fichier du modèle → Lecteur
+        self._debut: dict[tuple[int, str], tuple[Lecteur, int, int]] = {}
         formats: dict[int, list[str]] = {}
-        tailles = {proj: 0 for proj in PROJECTIONS}
+        octets: dict[int, list[int]] = {}
         dims = None
         for nom, tt in modele.tenseurs.items():
             if not (nom.endswith("_exps.weight") and nom.startswith("blk.")):
@@ -68,67 +103,167 @@ class ExpertsEnCache:
                 raise ValueError(f"{nom} : forme {tt.dims}, attendu [entrée, sortie, experts]")
             if proj == "gate":
                 dims = tt.dims
-            if tt.fichier not in self._fds:
-                fd = os.open(tt.fichier, os.O_RDONLY)
-                if CONTOURNER_CACHE_SYSTEME:
-                    fcntl.fcntl(fd, F_NOCACHE, 1)
-                self._fds[tt.fichier] = fd
+            if tt.fichier not in self._lecteurs:
+                self._lecteurs[tt.fichier] = Lecteur(tt.fichier, sans_cache=CONTOURNER_CACHE_SYSTEME)
             par_expert = tt.nb_octets // tt.dims[2]
-            self._debut[(l, proj)] = (self._fds[tt.fichier], tt.offset, par_expert)
+            self._debut[(l, proj)] = (self._lecteurs[tt.fichier], tt.offset, par_expert)
             formats.setdefault(l, ["", "", ""])[PROJECTIONS.index(proj)] = tt.nom_type
-            tailles[proj] = max(tailles[proj], par_expert)
+            octets.setdefault(l, [0, 0, 0])[PROJECTIONS.index(proj)] = par_expert
         if dims is None:
             raise ValueError("aucune matrice d'experts (ffn_gate_exps) dans ce modèle")
-        self.entree, self.largeur, self.nombre = dims                          # 2560, 640, 512
-        # Une place = [gate | up | down], chaque matrice dans son format GGUF, alignée sur 256 octets. La taille d'une
-        # place est celle du plus gros expert de toutes les couches (les formats peuvent changer d'une couche à l'autre).
-        debuts, pos = [], 0
-        for proj in PROJECTIONS:
-            debuts.append(pos)
-            pos += _aligner(tailles[proj])
-        self.taille = pos                                                      # Flash-Next 1 382 400 ; CYBER-FROST 1 996 800
-        self.dispositions = {
-            l: noyaux.Disposition(tuple(f), tuple(debuts), self.taille, self.entree, self.largeur)
-            for l, f in formats.items()}
         for l, f in formats.items():
             if "" in f:
                 raise ValueError(f"couche {l} : il manque une des matrices d'experts gate/up/down")
+        self.entree, self.largeur, self.nombre = dims                          # 2560, 640, 512
         self.k = int(modele.meta.get(f"{modele.meta.get('general.architecture', '')}.expert_used_count", 10))
 
-        total = int(budget_gio * 2**30) // self.taille
-        self.zones = zones if total >= 2 * zones * self.nombre else 0          # pas de zone tampon si l'arène est petite
-        self.places = max(16, total - self.zones * self.nombre)                # places du cache (LRU)
-        self.debut_zones = self.places
-        self.arene = mx.zeros((self.places + self.zones * self.nombre, self.taille), dtype=mx.uint8)
-        mx.eval(self.arene)
-        self._vue = np.array(self.arene, copy=False)                           # même mémoire, modifiable par le CPU
-        self._places: OrderedDict[tuple[int, int], int] = OrderedDict()        # (couche, expert) → place, du plus ancien au plus récent
-        self._libres = list(range(self.places - 1, -1, -1))
-        self.rendre_zones()                                                    # hors long prompt : places du cache
-        self._fils = ThreadPoolExecutor(fils, thread_name_prefix="experts")
+        # Rangement d'une place, couche par couche : [gate | up | down], chaque matrice alignée sur 256 octets.
+        self.uniformes = places_uniformes() if uniformes is None else uniformes
+        if self.uniformes:                                                     # une taille : le plus gros de chaque matrice
+            plus_gros = [max(o[k] for o in octets.values()) for k in range(3)]
+            octets = {l: list(plus_gros) for l in octets}
+        debuts, tailles = {}, {}
+        for l, o in octets.items():
+            a = [_aligner(x) for x in o]
+            debuts[l], tailles[l] = (0, a[0], a[0] + a[1]), sum(a)
+        self.tailles = tailles                                                 # octets par place, par couche
+        self.taille = max(tailles.values())                                    # plus grande place (Flash-Next Q2_0 : 1 382 400)
+        self.taille_moyenne = sum(tailles.values()) / len(tailles)
+        self.unite = math.gcd(*tailles.values())                               # pas des numéros de place
+        self.dispositions = {
+            l: noyaux.Disposition(tuple(f), debuts[l], self.unite, self.entree, self.largeur)
+            for l, f in formats.items()}
+
+        # Classes : une par taille de place, de la plus petite à la plus grande
+        par_taille: dict[int, list[int]] = {}
+        for l in sorted(tailles):
+            par_taille.setdefault(tailles[l], []).append(l)
+        self.classes = [_Classe(t, c) for t, c in sorted(par_taille.items())]
+        self._classe_de = {l: i for i, c in enumerate(self.classes) for l in c.couches}
+        self._ou: dict[tuple[int, int], int] = {}                              # expert en cache → classe qui le loge
+        self.octets_zone = self.nombre * self.taille                           # une zone tampon : 512 plus grandes places
+        self._nb_zones = zones
 
         self._verrou = threading.Lock()
+        self._fils = ThreadPoolExecutor(fils, thread_name_prefix="experts")
+        self._fils_fond = ThreadPoolExecutor(4, thread_name_prefix="experts-fond")   # préchauffage en fond
+        self._fond: threading.Thread | None = None
+        self._stop_fond = threading.Event()
         self.trouves = self.lus = 0
         self.usage = np.zeros((1 + max(l for l, _ in self._debut), self.nombre), dtype=np.int64)  # demandes par expert
         self._en_fond: dict[int, tuple[int, dict]] = {}                       # zone → (couche, {expert: lectures})
+        self._profil = profil if profil is not None and profil.shape == self.usage.shape else None
+        self.arene = None
+        self._construire(budget_gio)
+
+    def _construire(self, budget_gio: float) -> None:
+        """Arène neuve et vide pour `budget_gio` : zones tampon (2 × 512 places de la plus grande taille) puis places
+        du cache de chaque classe (selon _parts) ; la mémoire des zones est ensuite prêtée au cache."""
+        total = int(budget_gio * 2**30)
+        self.budget_gio = budget_gio
+        self.zones = self._nb_zones if total >= 2 * self._nb_zones * self.octets_zone else 0   # arène petite : pas de zone
+        self._poids = self._parts(total)
+        # Garantie d'emprunt (voir _place_libre) : sans zones, elle doit tenir dans le cache lui-même ; avec des zones,
+        # leur mémoire, prêtée au cache pendant la génération, la complète (rendre_zones).
+        quotas = self._decouper(total - self.zones * self.octets_zone, garantie=0 if self.zones else self._besoin())
+        for c, q in zip(self.classes, quotas):
+            c.quota, c.libres, c.lru = max(MIN_PLACES, q), [], OrderedDict()
+        self._ou.clear()
+        self._en_fond.clear()
+        self.places = sum(c.quota for c in self.classes)                       # places du cache (hors zones)
+        debut, pos = [], 0
+        for c in self.classes:
+            debut.append(pos)
+            pos += c.quota * c.taille
+        self.debut_zones = pos                                                 # octets ; multiple de self.unite
+        octets_arene = pos + self.zones * self.octets_zone
+        self.arene = mx.zeros((octets_arene // self.unite, self.unite), dtype=mx.uint8)
+        mx.eval(self.arene)
+        self._vue = np.array(self.arene, copy=False)                           # même mémoire, modifiable par le CPU
+        self._plat = self._vue.reshape(-1)                                     # vue à plat (aucune copie)
+        for c, d in zip(self.classes, debut):
+            c.libres = [(d + i * c.taille) // self.unite for i in range(c.quota - 1, -1, -1)]
+        self.rendre_zones()                                                    # hors long prompt : places du cache
+
+    def _besoin(self) -> int:
+        """Places qu'il faut à la plus grande classe pour qu'une demande (jusqu'aux 512 experts d'une couche) trouve
+        toujours de quoi se loger (une seule classe : aucune contrainte de plus qu'avant)."""
+        return self.nombre + MARGE if len(self.classes) > 1 else 0
+
+    def _parts(self, octets: int) -> list[float]:
+        """Part de chaque classe : le nombre de places qu'elle mérite pour une arène de `octets`. Sans profil, autant
+        par couche (le nombre de couches de la classe). Avec un profil d'usage : les experts les plus demandés
+        d'abord, toutes couches confondues, jusqu'à remplir l'arène (chacun coûte sa taille) ; une couche aux choix
+        dispersés reçoit plus de places qu'une couche qui revient toujours aux mêmes experts. Le classement ne divise
+        pas par la taille : un défaut de cache coûte la lecture de l'expert sur le SSD, proportionnelle à sa taille,
+        donc garder un gros expert demandé n fois évite autant de lecture par octet qu'un petit demandé n fois."""
+        if self._profil is None or len(self.classes) == 1:
+            return [float(len(c.couches)) for c in self.classes]
+        couches = sorted(self.tailles)
+        u = -np.sort(-self._profil[couches].astype(np.float64), axis=1)        # chaque couche : du plus au moins demandé
+        s = np.array([self.tailles[l] for l in couches], np.float64)
+        rang = np.broadcast_to(np.arange(self.nombre), u.shape)
+        # Plus demandé d'abord ; à égalité (experts jamais vus, notamment), chaque couche à tour de rôle
+        ordre = np.lexsort((rang.reshape(-1), -u.reshape(-1)))
+        cumul = np.cumsum(np.repeat(s, self.nombre)[ordre])
+        n = np.bincount(ordre[: int(np.searchsorted(cumul, octets, "right"))] // self.nombre, minlength=len(couches))
+        par_couche = dict(zip(couches, n.tolist()))
+        return [max(1.0, float(sum(par_couche[l] for l in c.couches))) for c in self.classes]
+
+    def _decouper(self, octets: int, garantie: int) -> list[int]:
+        """Nombre de places de chaque classe dans `octets`, selon les parts (_parts) ; la plus grande classe en
+        reçoit au moins `garantie` si le budget le permet ; le reste d'octets en places de la plus petite taille."""
+        classes, w = self.classes, self._poids
+        somme = sum(c.taille * p for c, p in zip(classes, w))
+        n = [int(max(0, octets) * p // somme) for p in w]
+        grande = classes[-1]
+        if len(classes) > 1 and n[-1] < garantie and octets >= 2 * garantie * grande.taille:
+            n[-1] = garantie
+            reste = octets - garantie * grande.taille
+            somme = sum(c.taille * p for c, p in zip(classes[:-1], w[:-1]))
+            for i in range(len(classes) - 1):
+                n[i] = int(reste * w[i] // somme)
+        reste = octets - sum(q * c.taille for q, c in zip(n, classes))
+        if reste > 0:
+            n[0] += reste // classes[0].taille
+        return n
+
+    # ---------- lecture sur le SSD
+
+    def tranche(self, place: int, debut: int, n: int) -> np.ndarray:
+        """Les n octets de la place `place` à partir de `debut` (vue NumPy sur l'arène, sans copie)."""
+        a = place * self.unite + debut
+        return self._plat[a : a + n]
 
     def _lire(self, travail: tuple[int, int, int, int]) -> None:
+        """Lit la matrice k de l'expert e de la couche l à sa place dans l'arène (sur Mac : un seul os.preadv, comme
+        avant ; une lecture incomplète lève es.lecteur.LectureIncomplete, une OSError)."""
         place, l, e, k = travail
-        fd, debut, taille = self._debut[(l, PROJECTIONS[k])]
-        a = self.dispositions[l].debuts[k]
-        cible = memoryview(self._vue[place, a : a + taille])
-        lu = os.preadv(fd, [cible], debut + e * taille)
-        if lu != taille:
-            raise OSError(f"lecture incomplète de l'expert {e} de la couche {l} ({lu} octets)")
+        lecteur, debut, taille = self._debut[(l, PROJECTIONS[k])]
+        lecteur.lire(debut + e * taille, taille, self.tranche(place, self.dispositions[l].debuts[k], taille))
 
-    def _place_libre(self, proteges) -> int:
-        """Une place à réutiliser : libre, sinon celle du plus ancien expert qui n'est pas protégé."""
-        if self._libres:
-            return self._libres.pop()
-        for ancien in self._places:
-            if ancien not in proteges:
-                return self._places.pop(ancien)
+    def _place_libre(self, l: int, proteges) -> tuple[int, int]:
+        """(classe, place) où ranger un expert de la couche l : une place libre de sa classe, sinon celle de son plus
+        ancien expert non protégé ; si tous le sont, une place d'une classe plus grande (libre, puis la plus ancienne).
+        """
+        i = self._classe_de[l]
+        for j in range(i, len(self.classes)):
+            c = self.classes[j]
+            if c.libres:
+                return j, c.libres.pop()
+            for ancien in c.lru:
+                if ancien not in proteges:
+                    del self._ou[ancien]
+                    return j, c.lru.pop(ancien)
         raise RuntimeError("cache d'experts trop petit : aucune place libérable")
+
+    def _ranger(self, cle: tuple[int, int], j: int, place: int) -> None:
+        self.classes[j].lru[cle] = place
+        self._ou[cle] = j
+
+    def _place_en_cache(self, cle: tuple[int, int]) -> int | None:
+        j = self._ou.get(cle)
+        return None if j is None else self.classes[j].lru[cle]
 
     def places_de(self, l: int, ids: list[int]) -> list[int]:
         """Les places des experts demandés, après avoir lu sur le SSD ceux qui manquent."""
@@ -138,13 +273,15 @@ class ExpertsEnCache:
             self.usage[l, ids] += 1
             for e in ids:
                 cle = (l, e)
-                place = self._places.get(cle)
-                if place is not None:
-                    self._places.move_to_end(cle)
+                j = self._ou.get(cle)
+                if j is not None:
+                    lru = self.classes[j].lru
+                    lru.move_to_end(cle)
+                    place = lru[cle]
                     self.trouves += 1
                 else:
-                    place = self._place_libre(demandes)
-                    self._places[cle] = place
+                    j, place = self._place_libre(l, demandes)
+                    self._ranger(cle, j, place)
                     travaux += [(place, l, e, k) for k in range(3)]
                     self.lus += 1
                 places.append(place)
@@ -158,30 +295,60 @@ class ExpertsEnCache:
         return noyaux.experts_affines(self.arene, mx.array(np.asarray(self.places_de(l, ids), dtype=np.int32)),
                                       self.dispositions[l])
 
+    # ---------- état du cache (tests, mesures)
+
+    def en_cache(self, l: int, e: int) -> bool:
+        return (l, e) in self._ou
+
+    def nb_libres(self) -> int:
+        return sum(len(c.libres) for c in self.classes)
+
+    def ordre(self) -> list[tuple[int, int]]:
+        """Experts en cache, classe par classe, du moins au plus récemment utilisé."""
+        return [cle for c in self.classes for cle in c.lru]
+
     # ---------- long prompt : couche entière, lue en fond dans une zone tampon
+
+    def _zone(self, zone: int) -> int:
+        """Premier octet de la zone tampon `zone`."""
+        return self.debut_zones + zone * self.octets_zone
 
     def liberer_zones(self) -> None:
         """Avant un long prompt : les zones tampon, prêtées au cache pendant la génération, lui sont reprises (les
         experts qui y étaient sont oubliés). Aucun calcul en cours ne doit lire l'arène."""
-        debut = self.debut_zones
-        for cle in [c for c, place in self._places.items() if place >= debut]:
-            del self._places[cle]
-        self._libres = [place for place in self._libres if place < debut]
+        debut = self.debut_zones // self.unite
+        with self._verrou:
+            for c in self.classes:
+                for cle in [k for k, place in c.lru.items() if place >= debut]:
+                    del c.lru[cle]
+                    del self._ou[cle]
+                c.libres = [place for place in c.libres if place < debut]
 
     def rendre_zones(self) -> None:
-        """Après un long prompt (et au départ) : les zones tampon servent de places de cache en plus (+1 024)."""
-        debut = self.debut_zones
-        deja = set(self._libres) | set(self._places.values())
-        self._libres += [p for p in range(debut + self.zones * self.nombre - 1, debut - 1, -1) if p not in deja]
+        """Après un long prompt (et au départ) : la mémoire des zones tampon sert de places de cache en plus, découpée
+        en places de chaque classe (selon _parts, comme le cache, la plus grande classe complétée jusqu'à la
+        garantie d'emprunt ; une seule classe : 2 × 512 places, comme avant)."""
+        if not self.zones:
+            return
+        grande = self.classes[-1]
+        nombres = self._decouper(self.zones * self.octets_zone, garantie=max(0, self._besoin() - grande.quota))
+        with self._verrou:
+            deja = {p for c in self.classes for p in c.libres} | {p for c in self.classes for p in c.lru.values()}
+            pos = self.debut_zones
+            for n, c in zip(nombres, self.classes):
+                nouvelles = [(pos + i * c.taille) // self.unite for i in range(n)]
+                pos += n * c.taille
+                c.libres += [p for p in reversed(nouvelles) if p not in deja]
 
     def lancer_couche(self, l: int, zone: int) -> None:
         """Lance (sans attendre) la lecture des experts de la couche l absents du cache, vers la zone `zone`.
         La zone ne doit plus être lue par un calcul en cours (le modèle évalue chaque couche avant d'y revenir)."""
-        debut = self.debut_zones + zone * self.nombre
+        debut, pas = self._zone(zone), self.tailles[l]
         lectures = {}
         for e in range(self.nombre):
-            if (l, e) not in self._places:
-                lectures[e] = [self._fils.submit(self._lire, (debut + e, l, e, k)) for k in range(3)]
+            if (l, e) not in self._ou:
+                place = (debut + e * pas) // self.unite
+                lectures[e] = [self._fils.submit(self._lire, (place, l, e, k)) for k in range(3)]
         self._en_fond[zone] = (l, lectures)
 
     def places_couche(self, l: int, zone: int) -> np.ndarray:
@@ -190,61 +357,170 @@ class ExpertsEnCache:
         couche, lectures = self._en_fond.pop(zone, (None, {}))
         if couche != l:
             lectures = {}
-        debut = self.debut_zones + zone * self.nombre
+        debut, pas = self._zone(zone), self.tailles[l]
         sortie = np.empty(self.nombre, dtype=np.int32)
         for e in range(self.nombre):
-            place = self._places.get((l, e))
+            place = self._place_en_cache((l, e))
             if place is not None:
                 sortie[e] = place
                 self.trouves += 1
                 continue
-            for f in lectures.get(e) or [self._fils.submit(self._lire, (debut + e, l, e, k)) for k in range(3)]:
+            place = (debut + e * pas) // self.unite
+            for f in lectures.get(e) or [self._fils.submit(self._lire, (place, l, e, k)) for k in range(3)]:
                 f.result()
-            sortie[e] = debut + e
+            sortie[e] = place
             self.lus += 1
         return sortie
 
-    def adopter(self, l: int, zone: int, experts) -> None:
+    def adopter(self, l: int, zone: int, experts, places: np.ndarray | None = None) -> None:
         """Copie dans le cache (par le processeur, ~0,1 ms par expert) les experts de la couche l pris dans la zone
         tampon : ceux des derniers jetons du prompt, qui serviront aux premiers mots de la réponse. À n'appeler
-        qu'une fois les calculs qui lisent la zone et le cache évalués."""
-        debut = self.debut_zones + zone * self.nombre
-        for e in experts:
-            cle = (l, int(e))
-            if cle in self._places:
-                self._places.move_to_end(cle)
-                continue
-            place = self._place_libre(())
-            np.copyto(self._vue[place], self._vue[debut + int(e)])
-            self._places[cle] = place
+        qu'une fois les calculs qui lisent la zone et le cache évalués. places : ce que places_couche(l, zone) a rendu
+        (l'endroit où chaque expert a vraiment été lu) ; à défaut, la place de l'expert dans la zone.
+
+        Les experts adoptés sont protégés pendant l'adoption : sans cela, adopter l'un pouvait évincer un autre de la
+        liste encore EN CACHE, que places_couche n'avait donc pas lu dans la zone ; il était ensuite « adopté » depuis
+        sa place de la zone, qui contenait l'expert d'une autre couche (poids faux, puis NaN au long prompt suivant ;
+        vu sur Flash-Next IQ3_XXS, dont les petites classes ont des LRU de quelques dizaines de places)."""
+        debut, pas = self._zone(zone), self.tailles[l]
+        proteges = {(l, int(e)) for e in experts}
+        with self._verrou:
+            for e in experts:
+                cle = (l, int(e))
+                j = self._ou.get(cle)
+                if j is not None:
+                    self.classes[j].lru.move_to_end(cle)
+                    continue
+                source = int(places[int(e)]) * self.unite if places is not None else debut + int(e) * pas
+                if not debut <= source < debut + self.octets_zone:
+                    continue                                                   # pas lu dans la zone : rien à copier
+                try:
+                    j, place = self._place_libre(l, proteges)
+                except RuntimeError:                                           # cache minuscule : on n'adopte pas
+                    return
+                np.copyto(self.tranche(place, 0, pas), self._plat[source : source + pas])
+                self._ranger(cle, j, place)
 
     # ---------- préchauffage (profil d'utilisation des experts)
 
     def prechauffer(self, usage: np.ndarray) -> int:
         """Remplit les places libres avec les experts les plus demandés d'après `usage` (couches × experts, par exemple
-        relevé par outils/profil.py --calibrer) ; les plus demandés entrent en dernier dans le LRU (évincés en
-        dernier). Lecture parallèle sur le SSD (~6,7 Go/s). Rend le nombre d'experts lus."""
-        libres = len(self._libres)
-        if libres == 0 or usage.shape != self.usage.shape:            # profil d'un autre modèle : ignoré
+        relevé par outils/profil.py --calibrer), classe par classe ; les plus demandés entrent en dernier dans le LRU
+        (évincés en dernier). Lecture parallèle sur le SSD (~6,7 Go/s). Rend le nombre d'experts lus."""
+        if usage.shape != self.usage.shape:                                    # profil d'un autre modèle : ignoré
             return 0
-        rang = np.argsort(-usage.reshape(-1), kind="stable")
-        choisis = [divmod(int(i), self.nombre) for i in rang if usage.reshape(-1)[i] > 0]
-        choisis = [c for c in choisis if c not in self._places][:libres]
-        travaux = []
-        for l, e in reversed(choisis):                                         # du moins au plus demandé
-            place = self._libres.pop()
-            self._places[(l, e)] = place
-            travaux += [(place, l, e, k) for k in range(3)]
+        travaux, n = [], 0
+        for j, c in enumerate(self.classes):
+            if not c.libres:
+                continue
+            sous = usage[c.couches]                                            # (couches de la classe, experts)
+            rang = np.argsort(-sous.reshape(-1), kind="stable")
+            choisis = [(c.couches[i // self.nombre], i % self.nombre) for i in rang if sous.reshape(-1)[i] > 0]
+            choisis = [cle for cle in choisis if cle not in self._ou][: len(c.libres)]
+            for l, e in reversed(choisis):                                     # du moins au plus demandé
+                place = c.libres.pop()
+                self._ranger((l, e), j, place)
+                travaux += [(place, l, e, k) for k in range(3)]
+            n += len(choisis)
         list(self._fils.map(self._lire, travaux))
-        return len(choisis)
+        return n
+
+    # ---------- changement de taille à chaud (réglage de mémoire rapide / econome)
+
+    def redimensionner(self, budget_gio: float, profil: np.ndarray | None = None) -> dict:
+        """Nouvelle taille d'arène sans arrêter le moteur. L'ancienne arène est rendue AVANT d'allouer la nouvelle
+        (jamais les deux en mémoire : 14 + 6,5 Gio ne tiendraient pas à côté du reste sur 32 Go) ; les experts qui y
+        étaient, du plus au moins récemment utilisé, sont relus sur le SSD (~6,7 Go/s) dans la nouvelle autant qu'il
+        en tient. Si elle est plus grande, ses places restantes se remplissent EN FOND (_remplir_en_fond) avec les plus
+        demandés (usage relevé depuis le démarrage, plus `profil`). Aucun calcul ne doit lire l'arène pendant l'appel
+        (le serveur attend la fin de la génération en cours). Rend les durées et les nombres d'experts."""
+        t0 = time.perf_counter()
+        self.arreter_fond()
+        if profil is not None and profil.shape == self.usage.shape:
+            self._profil = profil
+        with self._verrou:
+            # Experts en cache, groupés par classe de leur couche, du moins au plus récemment utilisé
+            chauds: list[list[tuple[int, int]]] = [[] for _ in self.classes]
+            for c in self.classes:
+                for cle in c.lru:
+                    chauds[self._classe_de[cle[0]]].append(cle)
+            avant = len(self._ou)
+            self.arene = self._vue = self._plat = None
+            mx.clear_cache()                                                   # l'ancienne arène rendue au système
+        self._construire(budget_gio)
+        t1 = time.perf_counter()
+        with self._verrou:
+            travaux, gardes = [], 0
+            for j, c in enumerate(self.classes):
+                garder = chauds[j][-len(c.libres):] if c.libres else []        # les plus récents qui tiennent
+                for l, e in garder:                                            # dans l'ordre : le plus récent en dernier
+                    place = c.libres.pop()
+                    self._ranger((l, e), j, place)
+                    travaux += [(place, l, e, k) for k in range(3)]
+                gardes += len(garder)
+            list(self._fils.map(self._lire, travaux))
+        t2 = time.perf_counter()
+        score = self.usage + (profil if profil is not None and profil.shape == self.usage.shape else 0)
+        if self.nb_libres():
+            self._fond = threading.Thread(target=self._remplir_en_fond, args=(score,), daemon=True,
+                                          name="experts-prechauffage")
+            self._fond.start()
+        return {"experts_avant": avant, "experts_gardes": gardes, "places": self.places,
+                "allocation_s": round(t1 - t0, 3), "relecture_s": round(t2 - t1, 3)}
+
+    def _remplir_en_fond(self, score: np.ndarray, lot: int = 64) -> None:
+        """Remplit les places LIBRES du cache (pas celles des zones tampon, reprises par les longs prompts) avec les
+        experts les mieux classés par `score`, par lots : place réservée sous le verrou, lecture hors du verrou,
+        expert inscrit seulement une fois lu (jamais visible à moitié lu), en tête du LRU (évincé avant les experts
+        vraiment utilisés). S'arrête dès que arreter_fond() le demande."""
+        limite = self.debut_zones // self.unite
+        candidats = []
+        for j, c in enumerate(self.classes):
+            sous = score[c.couches]
+            rang = np.argsort(-sous.reshape(-1), kind="stable")
+            candidats.append([(c.couches[i // self.nombre], i % self.nombre) for i in rang if sous.reshape(-1)[i] > 0])
+        for j, c in enumerate(self.classes):
+            liste, i = candidats[j], 0
+            while i < len(liste) and not self._stop_fond.is_set():
+                with self._verrou:
+                    libres = [p for p in c.libres if p < limite]
+                    pris = []
+                    while i < len(liste) and len(pris) < min(lot, len(libres)):
+                        cle = liste[i]
+                        i += 1
+                        if cle not in self._ou:
+                            place = libres[len(pris)]
+                            c.libres.remove(place)
+                            pris.append((cle, place))
+                if not pris:
+                    break
+                list(self._fils_fond.map(self._lire, [(p, l, e, k) for (l, e), p in pris for k in range(3)]))
+                with self._verrou:
+                    for cle, place in pris:
+                        if cle in self._ou:                                    # lu entre-temps par une demande
+                            c.libres.append(place)
+                        else:
+                            self._ranger(cle, j, place)
+                            c.lru.move_to_end(cle, last=False)
+
+    def arreter_fond(self) -> None:
+        """Arrête le remplissage en fond (et attend la fin de son lot en cours)."""
+        if self._fond is not None:
+            self._stop_fond.set()
+            self._fond.join()
+            self._fond = None
+            self._stop_fond.clear()
 
     def stats(self) -> dict:
         total = self.trouves + self.lus
-        return {"places": self.places, "occupees": len(self._places), "trouves": self.trouves, "lus": self.lus,
-                "taux": self.trouves / total if total else 0.0}
+        return {"places": self.places, "occupees": len(self._ou), "trouves": self.trouves, "lus": self.lus,
+                "taux": self.trouves / total if total else 0.0, "classes": len(self.classes),
+                "places_par_classe": [len(c.lru) + len(c.libres) for c in self.classes]}
 
     def fermer(self) -> None:
+        self.arreter_fond()
+        self._fils_fond.shutdown()
         self._fils.shutdown()
-        for fd in self._fds.values():
-            os.close(fd)
-        self._fds.clear()
+        for lecteur in self._lecteurs.values():
+            lecteur.fermer()
+        self._lecteurs.clear()

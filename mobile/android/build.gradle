@@ -1,0 +1,40 @@
+// Top-level build file where you can add configuration options common to all sub-projects/modules.
+
+buildscript {
+    
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:8.13.0'
+
+        // NOTE: Do not place your application dependencies here; they belong
+        // in the individual module build.gradle files
+    }
+}
+
+apply from: "variables.gradle"
+
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+task clean(type: Delete) {
+    delete rootProject.buildDir
+}
+
+// Plateforme Android installée sur ce Mac : « android-37.0 » (numérotée avec une version mineure). Le plugin Android
+// ne la retrouve pas depuis le nombre 37 : on la désigne par son nom, pour l'appli comme pour la bibliothèque Capacitor.
+// Même chose pour les outils de construction : ceux qui sont installés (36.0.0) plutôt que ceux par défaut (35.0.0).
+subprojects {
+    afterEvaluate { p ->
+        if (p.extensions.findByName('android') != null) {
+            p.android.compileSdkVersion(rootProject.ext.plateformeAndroid)
+            p.android.buildToolsVersion = rootProject.ext.outilsAndroid
+        }
+    }
+}

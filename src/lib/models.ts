@@ -3,23 +3,131 @@ import type { ModelInfo } from './ollama'
 
 export type Tone = 'neutral' | 'accent' | 'success' | 'info' | 'violet' | 'danger'
 
-/** « hf.co/user/Qwen3-27B-GGUF:Q4_K_M » → « Qwen3-27B » */
+// ---------- Noms des modèles
+
+/** Étiquette qui ne dit que le format des poids (« Q4_K_M », « UD-Q4_K_XL », « bf16 ») : inutile à l'écran. */
+const QUANT = /^(?:ud-)?(?:i?q\d|f16|f32|bf16)/i
+
+/**
+ * Nom lisible d'un nom d'origine (identifiant de la fiche lumen.json, ou nom d'une ancienne conversation) :
+ *  - dépôt Hugging Face (« hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q4_K_XL ») : sans l'hôte, l'auteur,
+ *    « GGUF » ni le format des poids, mots séparés par des espaces → « Qwen3.8 27B abliterated » ;
+ *  - autre nom (« qwen2.5-coder:7b », « mon-ia:latest », un nom de fichier) : tel quel, sans « :latest » ni format.
+ */
+function lisible(id: string): string {
+  const hf = /^hf\.co\//i.test(id)
+  const parts = id.replace(/^hf\.co\//i, '').split('/')
+  const auteur = parts.length > 1 ? parts[0].toLowerCase() : ''
+  const [brut, tag] = parts[parts.length - 1].split(':')
+  let base = brut.replace(/[-_.]i1[-_.]GGUF$/i, '').replace(/[-_.]GGUF$/i, '')
+  const etiquette = !tag || tag === 'latest' || QUANT.test(tag) ? '' : tag
+  if (!hf) return etiquette ? `${base}:${etiquette}` : base
+  base = base.replace(/[-_.](?:ud[-_])?i?q\d(?:_[a-z0-9]+)*$/i, '') // « …_LLM_Q6_K » : le format en fin de nom
+  // L'auteur en tête (« huihui-ai/Huihui-Qwen… ») ou au milieu (« …-Uncensored-HauhauCS-Balanced ») ne dit rien du modèle
+  const court = auteur.replace(/[-_]?ai$/, '')
+  let mots = base.split(/[-_]/).filter(Boolean)
+  if (mots.length > 1 && mots[0].toLowerCase() === court && /^[a-z]/i.test(mots[1])) mots = mots.slice(1)
+  mots = mots.filter((m, i) => i === 0 || m.toLowerCase() !== auteur)
+  const texte = mots.join(' ').replace(/\b(\d+(?:\.\d+)?B) (A\d+(?:\.\d+)?B)\b/gi, '$1-$2')
+  return etiquette ? `${texte} ${etiquette}` : texte
+}
+
+/** Repli sans fiche connue : « lumen/lumen-qwen3.8-flash-next-…-q2_0 » → « Qwen3.8 flash next … Q2_0 ». */
+function depuisNomMoteur(name: string): string {
+  const n = name
+    .replace(/^(?:lumen|strata)\//, '')
+    .replace(/^lumen-/, '')
+    .replace(/^hf\.co-/, '')
+    .replace(/-latest$/, '')
+    .replace(/-gguf(?:-(?:ud-)?(?:i?q\d[a-z0-9_]*|f16|bf16|f32))?$/, '')
+  const mots = n.split('-').map((m) => (/^\d+(?:\.\d+)?b$/.test(m) ? m.toUpperCase() : /^(?:i?q\d|bf16|f16)/.test(m) ? m.toUpperCase() : m))
+  const texte = mots.join(' ')
+  return texte.charAt(0).toUpperCase() + texte.slice(1)
+}
+
+/** Titres du catalogue du moteur (src/lib/hardware.ts) et noms d'origine des modèles installés (/lumen/api/tags). */
+const titres = new Map<string, string>()
+const ORIGINES = 'lumen.origines'
+const origines = new Map<string, string>(
+  (() => {
+    // Gardés d'une visite à l'autre : les noms s'affichent bien dès l'ouverture, avant la première liste des modèles
+    try {
+      return Object.entries(JSON.parse(localStorage.getItem(ORIGINES) ?? '{}') as Record<string, string>)
+    } catch {
+      return []
+    }
+  })(),
+)
+
+export function retenirTitres(liste: { name: string; titre: string }[]) {
+  for (const m of liste) titres.set(m.name, m.titre)
+}
+
+/** Retient le nom d'origine de chaque modèle installé (appelé à chaque liste des modèles). */
+export function retenirModeles(models: ModelInfo[]) {
+  let change = false
+  for (const m of models) {
+    if (m.identifiant && origines.get(m.name) !== m.identifiant) {
+      origines.set(m.name, m.identifiant)
+      change = true
+    }
+  }
+  if (!change) return
+  try {
+    localStorage.setItem(ORIGINES, JSON.stringify(Object.fromEntries(origines)))
+  } catch {
+    /* stockage indisponible : les noms se relisent à chaque liste */
+  }
+}
+
+/**
+ * Nom à afficher : le titre du catalogue (« Qwen3.5 4B »), sinon le nom d'origine rendu lisible
+ * (« lumen/lumen-hf.co-huihui-ai-huihui-qwen3.8-27b-… » → « Qwen3.8 27B abliterated »), sinon le nom lui-même.
+ */
 export function prettyName(name: string): string {
-  const withoutHost = name.replace(/^hf\.co\//, '')
-  const parts = withoutHost.split('/')
-  const last = parts[parts.length - 1]
-  const [base, tag] = last.split(':')
-  const cleanBase = base.replace(/[-_.]i1[-_.]GGUF$/i, '').replace(/[-_.]GGUF$/i, '')
-  if (!tag || tag === 'latest' || /^(i?q\d|f16|f32|bf16)/i.test(tag)) return cleanBase
-  return `${cleanBase}:${tag}`
+  const titre = titres.get(name)
+  if (titre) return titre
+  const origine = origines.get(name)
+  if (origine) return lisible(origine)
+  return /^(?:lumen|strata)\//.test(name) ? depuisNomMoteur(name) : lisible(name)
+}
+
+/** Nom d'origine sans « :latest » ni casse : « mon-ia » et « mon-ia:latest » désignent le même modèle. */
+const cleOrigine = (n: string) => n.trim().toLowerCase().replace(/:latest$/, '')
+
+/**
+ * Le modèle installé que désigne `name` : lui-même, ou celui dont le nom d'origine (identifiant de sa fiche) est `name`.
+ * Une conversation commencée avec un ancien nom (« hf.co/huihui-ai/…:UD-Q4_K_XL », « mon-ia:latest ») retrouve ainsi
+ * son modèle, sans que l'historique soit réécrit : la correspondance se fait à la lecture.
+ */
+export function resolveModel(name: string | undefined, models: ModelInfo[]): ModelInfo | undefined {
+  if (!name) return undefined
+  const exact = models.find((m) => m.name === name)
+  if (exact) return exact
+  const cle = cleOrigine(name)
+  return models.find((m) => !!m.identifiant && cleOrigine(m.identifiant) === cle)
+}
+
+/** Les deux noms désignent-ils le même modèle (directement ou par son nom d'origine) ? */
+export function sameModel(a: string | undefined, b: string | undefined, models: ModelInfo[]): boolean {
+  if (!a || !b) return false
+  if (a === b) return true
+  const ra = resolveModel(a, models)
+  return !!ra && ra === resolveModel(b, models)
 }
 
 export const hasCap = (m: ModelInfo | undefined, cap: string) => !!m?.capabilities?.includes(cap)
 
-/** Si Ollama ne renvoie pas les capacités (anciennes versions), on suppose le cas le plus permissif. */
+/** Sans liste de capacités (moteur qui ne les donne pas), on suppose le cas le plus permissif. */
 export const supportsVision = (m: ModelInfo | undefined) => !m?.capabilities || m.capabilities.includes('vision')
 export const supportsThinking = (m: ModelInfo | undefined) => hasCap(m, 'thinking')
 export const supportsTools = (m: ModelInfo | undefined) => !m?.capabilities || m.capabilities.includes('tools')
+
+/**
+ * Modèle géant (architecture qwen4exp, Qwen3.8-Flash-Next et ses dérivés : experts lus sur le SSD). Le réglage de mémoire
+ * du moteur (« rapide » ou « econome ») ne vaut que pour eux.
+ */
+export const isGiantModel = (m: ModelInfo | undefined) => m?.details?.family === 'qwen4exp'
 
 export const isChatModel = (m: ModelInfo) => {
   if (m.capabilities?.length) return m.capabilities.includes('completion')
@@ -56,15 +164,3 @@ export function modelSubtitle(m: ModelInfo): string {
     .filter(Boolean)
     .join(' · ')
 }
-
-/** Sélection de modèles populaires de la bibliothèque Ollama (tailles approximatives). */
-export const DISCOVER: { name: string; desc: string; size: string; tags: { label: string; tone: Tone }[] }[] = [
-  { name: 'qwen2.5-coder:7b', desc: 'Spécialiste du code, rapide', size: '≈ 4,7 Go', tags: [{ label: 'Code', tone: 'accent' }, { label: 'Outils', tone: 'neutral' }] },
-  { name: 'qwen2.5vl:7b', desc: 'Lit les captures, schémas et documents', size: '≈ 6 Go', tags: [{ label: 'Vision', tone: 'violet' }] },
-  { name: 'gemma3:12b', desc: 'Généraliste multimodal de Google', size: '≈ 8,1 Go', tags: [{ label: 'Vision', tone: 'violet' }] },
-  { name: 'deepseek-r1:14b', desc: 'Raisonne pas à pas avant de répondre', size: '≈ 9 Go', tags: [{ label: 'Réflexion', tone: 'info' }] },
-  { name: 'qwen3:8b', desc: 'Polyvalent, réflexion activable', size: '≈ 5,2 Go', tags: [{ label: 'Réflexion', tone: 'info' }, { label: 'Outils', tone: 'neutral' }] },
-  { name: 'llama3.2-vision:11b', desc: 'Vision par Meta', size: '≈ 7,8 Go', tags: [{ label: 'Vision', tone: 'violet' }] },
-  { name: 'mistral-small3.1:24b', desc: 'Contexte 128k, vision et outils', size: '≈ 15 Go', tags: [{ label: 'Vision', tone: 'violet' }, { label: 'Outils', tone: 'neutral' }] },
-  { name: 'gpt-oss:20b', desc: 'Modèle ouvert d’OpenAI, raisonnement', size: '≈ 14 Go', tags: [{ label: 'Réflexion', tone: 'info' }, { label: 'Outils', tone: 'neutral' }] },
-]

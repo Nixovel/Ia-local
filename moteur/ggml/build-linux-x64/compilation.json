@@ -1,0 +1,379 @@
+{
+  "ggml": {
+    "depot": "https://github.com/ggml-org/ggml",
+    "etiquette": "v1.1.1",
+    "commit": "bb877c0c51f38c52ee2d5e41d58e3d0c20f3fed4",
+    "date": "2026-11-26T06:40:09Z",
+    "archive_sha256": "c8f34b9474cf802c2baa4c0f7eed11996ad38c08ac74b8a6060a07c31d154cf2",
+    "empreinte_arbre": "d8d4f2497b5b4cfe6e72b8bf3c2edcc0c37a163bc85ca5ddaa2316f069be89c9"
+  },
+  "systeme": "linux-x64",
+  "cmake": "3.22.1",
+  "compilateur": "zig (x86_64-linux-gnu.2.28) : zig 0.17.1",
+  "chaine": {
+    "nom": "zig",
+    "cible": "x86_64-linux-gnu.2.28",
+    "hote": "darwin-arm64"
+  },
+  "variantes": {
+    "cpu": {
+      "options": [
+        "-G",
+        "Ninja",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DBUILD_SHARED_LIBS=ON",
+        "-DGGML_BACKEND_DL=ON",
+        "-DGGML_NATIVE=OFF",
+        "-DGGML_BUILD_TESTS=OFF",
+        "-DGGML_BUILD_EXAMPLES=OFF",
+        "-DGGML_CCACHE=OFF",
+        "-DGGML_OPENMP=OFF",
+        "-DGGML_OPENMP_FETCH=OFF",
+        "-DGGML_CPU_KLEIDIAI=OFF",
+        "-DGGML_BLAS=OFF",
+        "-DGGML_RPC=OFF",
+        "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
+        "-DGGML_METAL=OFF",
+        "-DGGML_VULKAN=OFF",
+        "-DGGML_CUDA=OFF",
+        "-DGGML_HIP=OFF",
+        "-DGGML_SYCL=OFF",
+        "-DGGML_MUSA=OFF",
+        "-DGGML_CANN=OFF",
+        "-DGGML_OPENCL=OFF",
+        "-DGGML_WEBGPU=OFF",
+        "-DGGML_ZDNN=OFF",
+        "-DGGML_ZENDNN=OFF",
+        "-DGGML_HEXAGON=OFF",
+        "-DGGML_VIRTGPU=OFF",
+        "-DGGML_OPENVINO=OFF",
+        "-DGGML_CPU=ON",
+        "-DGGML_CPU_ALL_VARIANTS=ON",
+        "-DCMAKE_TOOLCHAIN_FILE=/Users/arthur/Documents/projet/Ia-local/moteur/ggml/travail/linux-x64/chaine-zig/chaine.cmake",
+        "-DCMAKE_SHARED_LINKER_FLAGS=-s",
+        "-DCMAKE_MODULE_LINKER_FLAGS=-s",
+        "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON",
+        "-DCMAKE_INSTALL_RPATH=$ORIGIN",
+        "-DCMAKE_MAKE_PROGRAM=/Users/arthur/Library/Android/sdk/cmake/3.22.1/bin/ninja"
+      ],
+      "fichiers": [
+        "libggml-cpu-alderlake.so",
+        "libggml-cpu-cannonlake.so",
+        "libggml-cpu-cascadelake.so",
+        "libggml-cpu-cooperlake.so",
+        "libggml-cpu-haswell.so",
+        "libggml-cpu-icelake.so",
+        "libggml-cpu-ivybridge.so",
+        "libggml-cpu-piledriver.so",
+        "libggml-cpu-sandybridge.so",
+        "libggml-cpu-sapphirerapids.so",
+        "libggml-cpu-skylakex.so",
+        "libggml-cpu-sse42.so",
+        "libggml-cpu-x64.so",
+        "libggml-cpu-zen4.so",
+        "libggml-base.so",
+        "libggml-base.so.1",
+        "libggml-base.so.1.1.1",
+        "libggml.so",
+        "libggml.so.1",
+        "libggml.so.1.1.1"
+      ],
+      "duree_s": 57.7,
+      "date": "2026-11-27T10:10:50+00:00"
+    }
+  },
+  "fichiers": {
+    "libggml-base.so.1.1.1": {
+      "octets": 949840,
+      "sha256": "a3171004e92a000e8b4e8e9f4d94ea5d2b646954d2d91ac8ce665cf549b33417",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libm.so.6",
+          "libc.so.6",
+          "ld-linux-x86-64.so.2",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.27"
+        }
+      }
+    },
+    "libggml-cpu-alderlake.so": {
+      "octets": 1427960,
+      "sha256": "2ca04984d3722519e7ad9e1e3d9bda11e3a078d05678557fe75ed1d75906993f",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libggml-base.so.1",
+          "libm.so.6",
+          "libc.so.6",
+          "ld-linux-x86-64.so.2",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.27"
+        }
+      }
+    },
+    "libggml-cpu-cannonlake.so": {
+      "octets": 1477496,
+      "sha256": "2513d6e9245ba0f975911914501e171d04d0d149eca4191af588eb6601ab6ec9",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libggml-base.so.1",
+          "libm.so.6",
+          "libc.so.6",
+          "ld-linux-x86-64.so.2",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.27"
+        }
+      }
+    },
+    "libggml-cpu-cascadelake.so": {
+      "octets": 1489240,
+      "sha256": "28e4ce4645862c70278abea534ec06713252bbf2b02c2e5dd44bc5343df9a62d",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libggml-base.so.1",
+          "libm.so.6",
+          "libc.so.6",
+          "ld-linux-x86-64.so.2",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.27"
+        }
+      }
+    },
+    "libggml-cpu-cooperlake.so": {
+      "octets": 1489192,
+      "sha256": "38e6fbd2cb3db053cb49542d7e8834c8266c0dbb04eee9969eac3a91df9eea7c",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libggml-base.so.1",
+          "libm.so.6",
+          "libc.so.6",
+          "ld-linux-x86-64.so.2",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.27"
+        }
+      }
+    },
+    "libggml-cpu-haswell.so": {
+      "octets": 1432232,
+      "sha256": "98bf9e29acbd39a35a584222db4d58d7cc83b55163ed02bf5e1a7f28dd49adb9",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libggml-base.so.1",
+          "libm.so.6",
+          "libc.so.6",
+          "ld-linux-x86-64.so.2",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.27"
+        }
+      }
+    },
+    "libggml-cpu-icelake.so": {
+      "octets": 1490408,
+      "sha256": "fcb9ac5f12dc57da7686ccb62ca28048471f013625d030aabe08e0ea242ce4bf",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libggml-base.so.1",
+          "libm.so.6",
+          "libc.so.6",
+          "ld-linux-x86-64.so.2",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.27"
+        }
+      }
+    },
+    "libggml-cpu-ivybridge.so": {
+      "octets": 1366872,
+      "sha256": "390c094940d8ece0cead3e32227fbfd97b674778e67e4a641a87ad322381b662",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libggml-base.so.1",
+          "libm.so.6",
+          "libc.so.6",
+          "ld-linux-x86-64.so.2",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.27"
+        }
+      }
+    },
+    "libggml-cpu-piledriver.so": {
+      "octets": 1366552,
+      "sha256": "c23c793fc53024600d63bd744daac6e75b282cddaf1080c6ed329ff6218263fc",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libggml-base.so.1",
+          "libm.so.6",
+          "libc.so.6",
+          "ld-linux-x86-64.so.2",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.27"
+        }
+      }
+    },
+    "libggml-cpu-sandybridge.so": {
+      "octets": 1391592,
+      "sha256": "121fb8b3b496da987fe086a41d8aab15c73726e402cb6e06ea8e93d4278bc253",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libggml-base.so.1",
+          "libm.so.6",
+          "libc.so.6",
+          "ld-linux-x86-64.so.2",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.27"
+        }
+      }
+    },
+    "libggml-cpu-sapphirerapids.so": {
+      "octets": 1657416,
+      "sha256": "a52ab85bdd70c5fe6a7234cc809318ab507632ade7b6de7e8d6c7b2ee9349c88",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libggml-base.so.1",
+          "libm.so.6",
+          "libc.so.6",
+          "ld-linux-x86-64.so.2",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.27"
+        }
+      }
+    },
+    "libggml-cpu-skylakex.so": {
+      "octets": 1476392,
+      "sha256": "981b03cb1b3f910dd1347d8c7bde6b293cf18521c965cb90c7713bfbc92bae93",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libggml-base.so.1",
+          "libm.so.6",
+          "libc.so.6",
+          "ld-linux-x86-64.so.2",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.27"
+        }
+      }
+    },
+    "libggml-cpu-sse42.so": {
+      "octets": 1146848,
+      "sha256": "74949cdb2c61e4b4bcd62209344e6c9c41de78cd1427ea77b2affc72a3581b5c",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libggml-base.so.1",
+          "libm.so.6",
+          "libc.so.6",
+          "ld-linux-x86-64.so.2",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.27"
+        }
+      }
+    },
+    "libggml-cpu-x64.so": {
+      "octets": 1152032,
+      "sha256": "ce7cec188f25548e008948c2b21f771869cd3780ab1c77624f60f622197f7653",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libggml-base.so.1",
+          "libm.so.6",
+          "libc.so.6",
+          "ld-linux-x86-64.so.2",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.27"
+        }
+      }
+    },
+    "libggml-cpu-zen4.so": {
+      "octets": 1490344,
+      "sha256": "dc4bcce9add38445cd211ec8c20d1b6f5da0e134bed0e52133626c3ef507f51f",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libggml-base.so.1",
+          "libm.so.6",
+          "libc.so.6",
+          "ld-linux-x86-64.so.2",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.27"
+        }
+      }
+    },
+    "libggml.so.1.1.1": {
+      "octets": 264720,
+      "sha256": "e18e842a22ac8e3cdbcd3bce810099b3deb6c3c563cdf80022798e3797b2f300",
+      "dependances": {
+        "format": "ELF",
+        "necessaires": [
+          "libggml-base.so.1",
+          "libc.so.6",
+          "ld-linux-x86-64.so.2",
+          "libpthread.so.0",
+          "libdl.so.2"
+        ],
+        "versions": {
+          "GLIBC": "2.16"
+        }
+      }
+    }
+  },
+  "liens": {
+    "libggml-base.so": "libggml-base.so.1",
+    "libggml-base.so.1": "libggml-base.so.1.1.1",
+    "libggml.so": "libggml.so.1",
+    "libggml.so.1": "libggml.so.1.1.1"
+  }
+}

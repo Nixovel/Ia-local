@@ -1,0 +1,261 @@
+{
+ "reference": "ollama-inkling-2-mini-uncensored_q4_k-20261126-211609.json",
+ "modele": "inkling-2-mini-uncensored:q4_k",
+ "gguf": "/Users/arthur/.ollama/models/blobs/sha256-36e99f1f56ca33cb356f19d7e3822938f65af1cde978ad13170238928d4c955f",
+ "architecture": "inkling2_loop (lumen_moteur/architectures/inkling2.py, lot A5)",
+ "backend": "ggml-cpu",
+ "type_kv": "q8_0",
+ "date": "2026-11-27T01:01:49",
+ "commande": "LUMEN_A5_VRAI=1 LUMEN_CALCUL=ggml-cpu LUMEN_A5_TESTS='court histoire code long' nice -n 19 .venv/bin/python -m unittest tests.test_arch_inkling2.TestVraiModele",
+ "note": "prompt rendu + « <|message_model|><|content_thinking|> », deux jetons de contrôle que le llama-server génère mais que ses log-probabilités raw ne montrent pas (62 relevées pour 64) ; notre modèle les choisit lui-même (vérifié). Verdict sur court, histoire, code ; « long » (2 299 jetons) rapporté hors critère.",
+ "verdict": {
+  "mots": 96,
+  "identiques": 91,
+  "ecarts_quasi_egalites": true,
+  "ecart_moyen": 0.00514282804957527,
+  "juste": true
+ },
+ "tests": [
+  {
+   "jetons_prompt": 31,
+   "mots": 32,
+   "identiques": 32,
+   "ecart_moyen": 0.005444544374884433,
+   "ecarts": [],
+   "texte": "The user asks in French: \"Explique en 5 phrases simples comment fonctionne un moteur à combustion.\" Need answer in French, exactly 5 simple sentences",
+   "prompt_s": 1.48,
+   "jetons_par_s": 6.44,
+   "id": "court"
+  },
+  {
+   "jetons_prompt": 38,
+   "mots": 32,
+   "identiques": 30,
+   "ecart_moyen": 0.005400662052475067,
+   "ecarts": [
+    {
+     "i": 2,
+     "nous": " asks",
+     "nous_logprob": -0.69445,
+     "ref": " wants",
+     "ref_logprob": -0.6957549452781677,
+     "identique": false,
+     "ecart_ref": 0.01561,
+     "quasi_egalite": true,
+     "ecart_nous": 0.01724,
+     "notre_top": [
+      [
+       " asks",
+       -0.694
+      ],
+      [
+       " wants",
+       -0.712
+      ],
+      [
+       " asked",
+       -5.219
+      ]
+     ],
+     "top_ref": [
+      [
+       " wants",
+       -0.696
+      ],
+      [
+       " asks",
+       -0.711
+      ],
+      [
+       " asked",
+       -5.279
+      ]
+     ]
+    },
+    {
+     "i": 27,
+     "nous": " narrative",
+     "nous_logprob": -1.75697,
+     "ref": " story",
+     "ref_logprob": -1.684530258178711,
+     "identique": false,
+     "ecart_ref": 0.02322,
+     "quasi_egalite": true,
+     "ecart_nous": 0.17163,
+     "notre_top": [
+      [
+       " narrative",
+       -1.757
+      ],
+      [
+       " story",
+       -1.929
+      ],
+      [
+       " original",
+       -1.966
+      ]
+     ],
+     "top_ref": [
+      [
+       " story",
+       -1.685
+      ],
+      [
+       " narrative",
+       -1.708
+      ],
+      [
+       " con",
+       -2.076
+      ]
+     ]
+    }
+   ],
+   "texte": "The user asks a short story (~300 words) in French about a robot learning to garden. Need answer in French. Need craft narrative around 300 words",
+   "prompt_s": 1.206,
+   "jetons_par_s": 8.19,
+   "id": "histoire"
+  },
+  {
+   "jetons_prompt": 56,
+   "mots": 32,
+   "identiques": 29,
+   "ecart_moyen": 0.004543174860027437,
+   "ecarts": [
+    {
+     "i": 2,
+     "nous": " wants",
+     "nous_logprob": -0.70202,
+     "ref": " asks",
+     "ref_logprob": -0.6299207210540771,
+     "identique": false,
+     "ecart_ref": 0.15381,
+     "quasi_egalite": true,
+     "ecart_nous": 0.00992,
+     "notre_top": [
+      [
+       " wants",
+       -0.702
+      ],
+      [
+       " asks",
+       -0.712
+      ],
+      [
+       " asked",
+       -5.27
+      ]
+     ],
+     "top_ref": [
+      [
+       " asks",
+       -0.63
+      ],
+      [
+       " wants",
+       -0.784
+      ],
+      [
+       " is",
+       -5.682
+      ]
+     ]
+    },
+    {
+     "i": 5,
+     "nous": ":",
+     "nous_logprob": -0.78293,
+     "ref": " to",
+     "ref_logprob": -0.7669298052787781,
+     "identique": false,
+     "ecart_ref": 0.08063,
+     "quasi_egalite": true,
+     "ecart_nous": 0.00476,
+     "notre_top": [
+      [
+       ":",
+       -0.783
+      ],
+      [
+       " to",
+       -0.788
+      ],
+      [
+       " for",
+       -2.48
+      ]
+     ],
+     "top_ref": [
+      [
+       " to",
+       -0.767
+      ],
+      [
+       ":",
+       -0.848
+      ],
+      [
+       " for",
+       -2.29
+      ]
+     ]
+    },
+    {
+     "i": 10,
+     "nous": " that",
+     "nous_logprob": -0.69041,
+     "ref": " checking",
+     "ref_logprob": -0.6981219053268433,
+     "identique": false,
+     "ecart_ref": 0.00832,
+     "quasi_egalite": true,
+     "ecart_nous": 0.02595,
+     "notre_top": [
+      [
+       " that",
+       -0.69
+      ],
+      [
+       " checking",
+       -0.716
+      ],
+      [
+       " to",
+       -4.876
+      ]
+     ],
+     "top_ref": [
+      [
+       " checking",
+       -0.698
+      ],
+      [
+       " that",
+       -0.706
+      ],
+      [
+       " to",
+       -4.943
+      ]
+     ]
+    }
+   ],
+   "texte": "The user wants in French: write a Python function that if a string is a palindrome, ignoring spaces, punctuation, and accents. Add",
+   "prompt_s": 1.863,
+   "jetons_par_s": 5.96,
+   "id": "code"
+  },
+  {
+   "jetons_prompt": 2301,
+   "mots": 32,
+   "identiques": 32,
+   "ecart_moyen": 0.05347489452493763,
+   "ecarts": [],
+   "texte": "The user asks in French to summarize the document in three points. Need answer in French. Need summarize content accurately. Document is about Lumen engine. Need three",
+   "prompt_s": 227.543,
+   "jetons_par_s": 1.88,
+   "id": "long"
+  }
+ ]
+}

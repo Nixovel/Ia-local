@@ -3,8 +3,9 @@
 Accès aux poids du modèle pour les blocs de calcul.
 
   Lineaire           y = lin(x), avec x de forme (…, entrée) ; cache le format de stockage :
-                     Q2_0 → format affine 2 bits de MLX (sans perte) ; avec compact=True, IQ4_XS et Q3_K restent
-                     dans leur format GGUF (noyaux Metal de noyaux.py), Q8_0/Q4_K/Q5_K passent en affine exact ;
+                     Q2_0 → format affine 2 bits de MLX (sans perte) ; avec compact=True, les formats de
+                     noyaux.TYPES_NATIFS (IQ4_XS, Q3_K, Q5_K, Q6_K, Q2_K, IQ4_NL, i-quants IQ1/IQ2/IQ3) restent dans leur
+                     format GGUF (noyaux Metal de noyaux.py), Q8_0/Q4_K et les blocs de 32 passent en affine exact ;
                      les autres formats → float16 (BF16 des routeurs → float32 : le choix des experts y est sensible).
   Poids(modele)      .couche(l) → {"attn_qkv": Lineaire, "ssm_a": mx.array float32, …}
                      .globaux() → {"output": Lineaire, "output_hc_norm": …}
@@ -46,7 +47,8 @@ class Lineaire:
         """
         Q2_0 → affine 2 bits de MLX (toujours). Avec compact=True, Q8_0, Q3_K, Q4_K et Q5_K passent aussi au format
         affine de MLX, sans perte (quants.vers_affine) : 2 à 3 fois moins de mémoire lue par jeton qu'en float16.
-        Les autres formats (BF16, IQ4_XS, Q6_K…) sont décodés en `dtype`.
+        Les formats de noyaux.TYPES_NATIFS (IQ4_XS, Q6_K, i-quants…) restent en blocs GGUF ; les autres (BF16…) sont
+        décodés en `dtype`.
         """
         t = modele.tenseurs[nom]
         if len(t.dims) != 2:
@@ -54,7 +56,8 @@ class Lineaire:
         entrees, sorties = t.dims
         if t.nom_type == "Q2_0":
             return cls(affine=q2_0_affine(modele.octets(nom), sorties, entrees), forme=(sorties, entrees))
-        if compact and (t.nom_type in noyaux.TYPES_NATIFS or (natif and t.nom_type == "BF16")):
+        petite_q6 = t.nom_type == "Q6_K" and entrees * sorties < noyaux.Q6_K_NATIF_MIN     # plus rapide en float16
+        if compact and not petite_q6 and (t.nom_type in noyaux.TYPES_NATIFS or (natif and t.nom_type == "BF16")):
             brut = mx.array(np.frombuffer(modele.octets(nom), dtype=np.uint8).reshape(sorties, -1))
             return cls(brut=brut, nom_type=t.nom_type, forme=(sorties, entrees))
         if compact:

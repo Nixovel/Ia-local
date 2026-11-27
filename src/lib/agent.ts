@@ -1,6 +1,6 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 // Côté interface de l'agent : définition des outils, appels au pont local, politique d'autorisation.
-import type { OllamaTool } from './ollama'
+import type { OutilApi } from './ollama'
 
 export type ToolName =
   | 'set_working_dir' | 'run_command' | 'read_file' | 'write_file' | 'list_dir' | 'open' | 'screenshot' | 'applescript'
@@ -11,12 +11,12 @@ export type ToolResult = { ok: boolean; output: string; image?: string; cwd?: st
 export type AgentInfo = { token: string; home: string; platform: string; arch?: string; shell: string }
 
 type Param = { type: string; description: string; enum?: string[] }
-const fn = (name: ToolName, description: string, properties: Record<string, Param>, required: string[]): OllamaTool => ({
+const fn = (name: ToolName, description: string, properties: Record<string, Param>, required: string[]): OutilApi => ({
   type: 'function',
   function: { name, description, parameters: { type: 'object', properties, required } },
 })
 
-export const TOOLS: OllamaTool[] = [
+export const TOOLS: OutilApi[] = [
   fn('set_working_dir', "Change le dossier de travail (comme « cd »). À utiliser en premier quand l'utilisateur demande de travailler dans un dossier.", {
     path: { type: 'string', description: 'Dossier, ex. « ~/Documents/projet »' },
   }, ['path']),
@@ -42,8 +42,8 @@ export const TOOLS: OllamaTool[] = [
     script: { type: 'string', description: 'Le code AppleScript' },
   }, ['script']),
   fn('system_info', "Analyse l'ordinateur (RAM, processeur, GPU, disque) et indique quels modèles d'IA y tournent bien : modèles installés et modèles conseillés.", {}, []),
-  fn('install_model', 'Télécharge et installe un modèle Ollama (ex. « qwen2.5-coder:14b »). Vérifie d’abord avec system_info qu’il est adapté à la machine.', {
-    name: { type: 'string', description: 'Nom du modèle dans la bibliothèque Ollama' },
+  fn('install_model', 'Télécharge et installe un modèle du catalogue du moteur de Lumen (depuis Hugging Face, vérifié par SHA-256). Vérifie d’abord avec system_info qu’il est adapté à la machine.', {
+    name: { type: 'string', description: 'Nom du modèle tel que system_info le donne (ex. « lumen/lumen-qwen3.5-4b-q4_k_m »), ou son titre (« Qwen3.5 4B »)' },
   }, ['name']),
   fn('vpn', "Lumen VPN : change la localisation apparente de l'ordinateur (les sites et les navigateurs voient le pays choisi), ou la remet. Actions : « connect » (lancer, ou changer de pays s'il tourne déjà), « disconnect » (arrêter), « new_ip » (nouvelle adresse dans le même pays), « status » (état et pays vu par les sites), « countries » (pays possibles).", {
     action: { type: 'string', description: 'Ce qu’il faut faire', enum: ['connect', 'disconnect', 'new_ip', 'status', 'countries'] },
@@ -52,7 +52,7 @@ export const TOOLS: OllamaTool[] = [
 ]
 
 /** Accès Internet (option « Recherche Internet ») : disponibles aussi hors mode agent, sans validation (lecture seule). */
-export const WEB_TOOLS: OllamaTool[] = [
+export const WEB_TOOLS: OutilApi[] = [
   fn('web_search', "Cherche sur Internet : actualité, informations récentes, prix, horaires, résultats sportifs, tout ce que tu ne sais pas avec certitude. Renvoie des titres, liens et extraits.", {
     query: { type: 'string', description: 'La recherche, formulée comme dans un moteur de recherche' },
     max_results: { type: 'number', description: 'Nombre de résultats (1 à 10, 5 par défaut)' },
@@ -73,7 +73,7 @@ const LAB: Param = {
   description: 'Le labo : « linux », « windows-vm » (vrai Windows 11, PowerShell) ou « android »',
   enum: ['linux', 'windows-vm', 'android'],
 }
-export const LAB_TOOLS: OllamaTool[] = [
+export const LAB_TOOLS: OutilApi[] = [
   fn('lab_run', "Exécute une commande dans un labo isolé pour installer, compiler, lancer et tester des programmes sans risque pour l'ordinateur : bash (linux, android) ou PowerShell (windows-vm, vrai Windows 11). Renvoie la sortie et le code de sortie.", {
     lab: LAB,
     command: { type: 'string', description: 'La commande : bash, ex. « python3 app.py », « gcc main.c -o main && ./main », « ./gradlew assembleDebug » ; PowerShell pour windows-vm, ex. « clang hello.c -o hello.exe; .\\hello.exe »' },
@@ -192,7 +192,7 @@ function nowRounded(d: Date = new Date()): string {
 
 /**
  * Repères qui changent (date, dossier de travail), envoyés au début des messages de l'utilisateur plutôt que dans les
- * consignes : consignes et outils restent ainsi identiques d'une heure et d'un dossier à l'autre, et Ollama réutilise
+ * consignes : consignes et outils restent ainsi identiques d'une heure et d'un dossier à l'autre, et le moteur réutilise
  * leur lecture. Dans les consignes, un changement d'heure ou un set_working_dir faisait tout relire (≈ 35 s en mode
  * Agent sur Qwen3.8 27B, Mac M5).
  * `quand` : l'heure d'envoi du message. Chaque message garde ainsi SES repères d'un tour à l'autre : l'historique se
@@ -217,7 +217,7 @@ export function agentSystemPrompt(info: AgentInfo): string {
     "- Agis avec les outils au lieu de dire à l'utilisateur quoi faire (lister, lire, écrire, lancer des commandes, ouvrir des apps).",
     "- Si l'utilisateur te demande de travailler dans un dossier, appelle d'abord set_working_dir. Les chemins relatifs partent du dossier de travail.",
     '- write_file crée automatiquement les dossiers manquants : écris chaque fichier complet (pas de « … »).',
-    "- Pour conseiller ou installer un modèle d'IA, appelle d'abord system_info, propose un modèle « Fluide », puis install_model si l'utilisateur est d'accord. (Commande manuelle équivalente : « ollama pull <nom> ».)",
+    "- Pour conseiller ou installer un modèle d'IA, appelle d'abord system_info, propose un modèle « Fluide », puis install_model si l'utilisateur est d'accord (page Modèles → Découvrir, pour le faire à la main).",
     '- Une étape à la fois : lis le résultat de chaque outil avant la suivante. Si un outil échoue, corrige et réessaie.',
     "- VPN : si l'utilisateur veut changer de pays ou de localisation, masquer son adresse, ou lancer / arrêter le VPN, appelle vpn (connect avec le pays, disconnect, new_ip, status). Ne le lance jamais sans qu'on te le demande.",
     "- L'utilisateur valide les actions sensibles : s'il refuse, ne recommence pas, propose autre chose.",

@@ -1,0 +1,20 @@
+{
+  "nom": "lumen-iq3xxs-apres-econome",
+  "url": "http://127.0.0.1:8081",
+  "date": "2026-11-26T20:14:04",
+  "tests": [
+    {
+      "id": "suite",
+      "jetons_prompt": 9766,
+      "jetons_reutilises": 9759,
+      "jetons_sortie": 57,
+      "premier_mot_s": 0.448,
+      "jetons_par_s": 8.96,
+      "total_s": 6.7,
+      "texte": "Le premier modèle visé est **Qwen3.8-Flash-Next GSQ-RCO Q2_0 (abliterated)**, d'une taille de 66 Go, destiné à tourner sur un Mac M5 disposant de 32 Go de mémoire.",
+      "reflexion": "",
+      "logprobs": [],
+      "texte_casse": false
+    }
+  ]
+}

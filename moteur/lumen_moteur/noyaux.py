@@ -16,7 +16,8 @@ Calcul : un groupe SIMD (32 fils) par ligne de sortie ; chaque fil traite des qu
 codes) et accumule d·(Σ c_j·x_j − Σ x_j) en float32 ; réduction par simd_sum. Activations et sommes en float32.
 
   gemv(type, x, w, lignes, colonnes) -> y           projection dense lue dans son format GGUF (IQ4_XS, Q3_K, Q5_K,
-                                                    BF16 ; Q8_0 et Q4_K existent mais l'affine de MLX est plus rapide)
+                                                    BF16, i-quants IQ1/IQ2/IQ3 ; Q8_0 et Q4_K existent mais l'affine
+                                                    de MLX est plus rapide)
   dequantifier(type, w, lignes, colonnes, dtype)    matrice entière (lecture du prompt), valeurs exactes de ggml
   experts_affines(arene, places)                    experts de l'arène → affine 2 bits de MLX (lecture du prompt)
 
@@ -25,7 +26,9 @@ codes) et accumule d·(Σ c_j·x_j − Σ x_j) en float32 ; réduction par simd_
   experts_dequantifies(arene, places, disp)         experts de l'arène → float16 (lecture d'un long prompt)
 
 Chaque format est décrit par un « chargeur » Metal (_CHARGES_SRC) : 16 poids consécutifs d'une ligne → 16 codes et
-(a, b) tels que poids = a·code + b. Le même chargeur sert aux GEMV, aux déquantifications et aux noyaux MoE.
+(a, b) tels que poids = a·code + b. Le même chargeur sert aux GEMV, aux déquantifications et aux noyaux MoE. 23
+formats, dont les i-quants IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS et IQ3_S (grilles de ggml en mémoire constante,
+seulement dans les noyaux qui en ont besoin : _entete).
 """
 from __future__ import annotations
 
@@ -230,8 +233,8 @@ _SOURCE_Q3K = """
 # codes q du morceau c d'une ligne (poids 16·c … 16·c + 15) et (a, b) tels que poids_i = a·q_i + b ; le corps commun
 # accumule a·Σ q_i·x_i + b·Σ x_i. « @ » est remplacé par un suffixe (_W pour une matrice, _G/_U/_D pour les trois
 # projections d'un expert), ce qui permet de mettre plusieurs formats dans le même noyau. Les constantes OCTETS@ et
-# POIDS@ donnent la taille d'un bloc en octets et en poids. Tous les formats courants de ggml y sont, sauf les IQ1/IQ2/
-# IQ3 (grilles) : pour eux, repli sur le décodage NumPy (quants.py).
+# POIDS@ donnent la taille d'un bloc en octets et en poids. Tous les formats courants de ggml y sont, i-quants compris
+# (IQ1/IQ2/IQ3 : grilles de grilles_iq.py en mémoire constante, voir _CHARGES_IQ).
 # Alignement : les blocs de 18, 22, 110 et 210 octets ne sont alignés que sur 2 octets → lectures par ushort ou octet.
 
 _ENTETE_FORMATS = """
@@ -249,6 +252,8 @@ inline void echelle_k4(device const uchar* q, uint s, thread float& sc, thread f
         mn = float((q[s + 4] >> 4) | ((q[s] >> 6) << 4));
     }
 }
+// ksigns_iq2xs de ggml (IQ2_XXS, IQ2_XS, IQ3_XXS) : 7 bits de signes → 8, le 8e rendant la parité paire.
+inline uint signes8(uint s7) { return s7 | ((popcount(s7) & 1u) << 7); }
 """
 
 _CHARGES_SRC = {
@@ -485,7 +490,197 @@ inline void charge@(device const uchar* W, uint c, thread float* q, thread float
 }
 """,
 }
+# i-quants (docs/formats.md, annexe C) : super-blocs de 256 poids ; un morceau r = c % 16 de 16 poids lit 2 entrées de
+# grille de 8 valeurs (IQ1, IQ2) ou 4 entrées de 4 valeurs (IQ3), 16 bits de signes et une échelle. Les grilles sont des
+# tables constantes (_table_metal) : IQ2 → uint2 (les 8 octets de l'entrée), IQ3 → uint (4 octets), IQ1 → ushort
+# (2 bits par coordonnée, valeur = code − 1). q reçoit ± la valeur de la grille, a l'échelle, b = 0 : a·q est le
+# float32 de ggml au bit près (IQ1 : q = grille + décalage ±1/8, exact). Lectures par ushort (blocs de taille paire).
+_CHARGES_IQ = {
+    # IQ2_XXS : bloc de 66 = d (half) | 8 × [4 indices (octets) | u32 : 4 × 7 bits de signes, échelle 4 bits en haut].
+    # Morceau r : groupe ib = r / 2, entrées 2·(r % 2) et +1 ; w = d·(0,5 + s)·0,25·(± grille).
+    "IQ2_XXS": """
+constant constexpr uint OCTETS@ = 66, POIDS@ = 256;
+inline void charge@(device const uchar* W, uint c, thread float* q, thread float& a, thread float& b) {
+    device const uchar* bl = W + (c >> 4) * 66;
+    const uint r = c & 15u, h = r & 1u;
+    device const uchar* gr = bl + 2 + 8 * (r >> 1);
+    const uint aux = u16x2(gr + 4);
+    a = float(*(device const half*)bl) * (0.5f + float(aux >> 28)) * 0.25f; b = 0.0f;
+    const uint idx = uint(*(device const ushort*)(gr + 2 * h));
+    for (int e = 0; e < 2; e++) {
+        const uint2 g = GRILLE_IQ2XXS[(idx >> (8 * e)) & 0xFFu];
+        const uint sg = signes8((aux >> (14 * h + 7 * e)) & 0x7Fu);
+        for (int i = 0; i < 8; i++) {
+            const float v = float(((i < 4 ? g.x : g.y) >> (8 * (i & 3))) & 0xFFu);
+            q[8 * e + i] = ((sg >> i) & 1u) ? -v : v;
+        }
+    }
+}
+""",
+    # IQ2_XS : bloc de 74 = d | 32 × u16 (9 bits d'indice, 7 bits de signes) | échelles[8] (deux de 4 bits par octet).
+    # Morceau r : entrées 2r et 2r + 1, échelle = quartet r % 2 de échelles[r / 2].
+    "IQ2_XS": """
+constant constexpr uint OCTETS@ = 74, POIDS@ = 256;
+inline void charge@(device const uchar* W, uint c, thread float* q, thread float& a, thread float& b) {
+    device const uchar* bl = W + (c >> 4) * 74;
+    const uint r = c & 15u;
+    const uint s = (uint(bl[66 + (r >> 1)]) >> (4 * (r & 1u))) & 0xFu;
+    a = float(*(device const half*)bl) * (0.5f + float(s)) * 0.25f; b = 0.0f;
+    const uint qq = u16x2(bl + 2 + 4 * r);
+    for (int e = 0; e < 2; e++) {
+        const uint m = (qq >> (16 * e)) & 0xFFFFu;
+        const uint2 g = GRILLE_IQ2XS[m & 511u];
+        const uint sg = signes8(m >> 9);
+        for (int i = 0; i < 8; i++) {
+            const float v = float(((i < 4 ? g.x : g.y) >> (8 * (i & 3))) & 0xFFu);
+            q[8 * e + i] = ((sg >> i) & 1u) ? -v : v;
+        }
+    }
+}
+""",
+    # IQ2_S : bloc de 82 = d | qs[32] (8 bits bas des indices) | signes[32] | qh[8] (2 bits hauts × 4) | échelles[8].
+    # Morceau r : entrées 2r et 2r + 1, bits hauts (qh[r / 2] >> 4·(r % 2)) par paires, octets de signes 2r et 2r + 1.
+    "IQ2_S": """
+constant constexpr uint OCTETS@ = 82, POIDS@ = 256;
+inline void charge@(device const uchar* W, uint c, thread float* q, thread float& a, thread float& b) {
+    device const uchar* bl = W + (c >> 4) * 82;
+    const uint r = c & 15u;
+    const uint s = (uint(bl[74 + (r >> 1)]) >> (4 * (r & 1u))) & 0xFu;
+    a = float(*(device const half*)bl) * (0.5f + float(s)) * 0.25f; b = 0.0f;
+    const uint idx = uint(*(device const ushort*)(bl + 2 + 2 * r));
+    const uint sgs = uint(*(device const ushort*)(bl + 34 + 2 * r));
+    const uint hauts = uint(bl[66 + (r >> 1)]) >> (4 * (r & 1u));
+    for (int e = 0; e < 2; e++) {
+        const uint2 g = GRILLE_IQ2S[((idx >> (8 * e)) & 0xFFu) | (((hauts >> (2 * e)) & 3u) << 8)];
+        const uint sg = sgs >> (8 * e);
+        for (int i = 0; i < 8; i++) {
+            const float v = float(((i < 4 ? g.x : g.y) >> (8 * (i & 3))) & 0xFFu);
+            q[8 * e + i] = ((sg >> i) & 1u) ? -v : v;
+        }
+    }
+}
+""",
+    # IQ3_XXS : bloc de 98 = d | 64 indices (octets) | 8 × u32 (4 × 7 bits de signes, échelle 4 bits en haut).
+    # Morceau r : indices 4r … 4r + 3, mot r / 2, signes des paquets de 8 numéros 2·(r % 2) et +1 ;
+    # w = d·(0,5 + s)·0,5·(± grille).
+    "IQ3_XXS": """
+constant constexpr uint OCTETS@ = 98, POIDS@ = 256;
+inline void charge@(device const uchar* W, uint c, thread float* q, thread float& a, thread float& b) {
+    device const uchar* bl = W + (c >> 4) * 98;
+    const uint r = c & 15u;
+    const uint aux = u16x2(bl + 66 + 4 * (r >> 1));
+    a = float(*(device const half*)bl) * (0.5f + float(aux >> 28)) * 0.5f; b = 0.0f;
+    const uint idx = u16x2(bl + 2 + 4 * r);
+    const uint s14 = aux >> (14 * (r & 1u));
+    const uint sg = signes8(s14 & 0x7Fu) | (signes8((s14 >> 7) & 0x7Fu) << 8);
+    for (int k = 0; k < 4; k++) {
+        const uint g = GRILLE_IQ3XXS[(idx >> (8 * k)) & 0xFFu];
+        for (int i = 0; i < 4; i++) {
+            const float v = float((g >> (8 * i)) & 0xFFu);
+            q[4 * k + i] = ((sg >> (4 * k + i)) & 1u) ? -v : v;
+        }
+    }
+}
+""",
+    # IQ3_S : bloc de 110 = d | qs[64] | qh[8] (9e bit des indices) | signes[32] | échelles[4] (deux de 4 bits par octet).
+    # Morceau r : indices qs[4r …] avec les bits 4·(r % 2) … de qh[r / 2], signes[2r], signes[2r + 1], échelle = quartet
+    # (r / 2) % 2 de échelles[r / 4] ; w = d·(1 + 2s)·(± grille).
+    "IQ3_S": """
+constant constexpr uint OCTETS@ = 110, POIDS@ = 256;
+inline void charge@(device const uchar* W, uint c, thread float* q, thread float& a, thread float& b) {
+    device const uchar* bl = W + (c >> 4) * 110;
+    const uint r = c & 15u;
+    const uint s = (uint(bl[106 + (r >> 2)]) >> (4 * ((r >> 1) & 1u))) & 0xFu;
+    a = float(*(device const half*)bl) * float(1 + 2 * s); b = 0.0f;
+    const uint idx = u16x2(bl + 2 + 4 * r);
+    const uint hauts = uint(bl[66 + (r >> 1)]) >> (4 * (r & 1u));
+    const uint sg = uint(*(device const ushort*)(bl + 74 + 2 * r));
+    for (int k = 0; k < 4; k++) {
+        const uint g = GRILLE_IQ3S[((idx >> (8 * k)) & 0xFFu) | (((hauts >> k) & 1u) << 8)];
+        for (int i = 0; i < 4; i++) {
+            const float v = float((g >> (8 * i)) & 0xFFu);
+            q[4 * k + i] = ((sg >> (4 * k + i)) & 1u) ? -v : v;
+        }
+    }
+}
+""",
+    # IQ1_S : bloc de 50 = d | qs[32] (8 bits bas) | 8 × u16 (4 × 3 bits hauts, échelle 3 bits, bit 15 = signe du
+    # décalage). Morceau r : groupe ib = r / 2, entrées 2·(r % 2) et +1 ; w = d·(2s + 1)·(grille ± 1/8).
+    "IQ1_S": """
+constant constexpr uint OCTETS@ = 50, POIDS@ = 256;
+inline void charge@(device const uchar* W, uint c, thread float* q, thread float& a, thread float& b) {
+    device const uchar* bl = W + (c >> 4) * 50;
+    const uint r = c & 15u, ib = r >> 1, h = r & 1u;
+    const uint qh = uint(*(device const ushort*)(bl + 34 + 2 * ib));
+    a = float(*(device const half*)bl) * float(2 * ((qh >> 12) & 7u) + 1); b = 0.0f;
+    const float delta = (qh & 0x8000u) ? -0.125f : 0.125f;
+    const uint idx = uint(*(device const ushort*)(bl + 2 + 4 * ib + 2 * h));
+    for (int e = 0; e < 2; e++) {
+        const uint l = 2 * h + e;
+        const uint g = GRILLE_IQ1S[((idx >> (8 * e)) & 0xFFu) | (((qh >> (3 * l)) & 7u) << 8)];
+        for (int i = 0; i < 8; i++) q[8 * e + i] = float(int((g >> (2 * i)) & 3u) - 1) + delta;
+    }
+}
+""",
+    # IQ1_M : bloc de 56 = qs[32] | qh[16] (par entrée : 3 bits hauts + signe du décalage) | 4 × u16 d'échelles de
+    # 3 bits, dont les 4 bits hauts forment d (half). Morceau r : entrées 2r et 2r + 1, échelle (sc[r / 4] >> 3·(r % 4)) & 7.
+    "IQ1_M": """
+constant constexpr uint OCTETS@ = 56, POIDS@ = 256;
+inline void charge@(device const uchar* W, uint c, thread float* q, thread float& a, thread float& b) {
+    device const uchar* bl = W + (c >> 4) * 56;
+    const uint r = c & 15u;
+    device const ushort* sc = (device const ushort*)(bl + 48);
+    const ushort bits_d = ushort((sc[0] >> 12) | ((sc[1] >> 8) & 0xF0u) | ((sc[2] >> 4) & 0xF00u) | (sc[3] & 0xF000u));
+    a = float(as_type<half>(bits_d)) * float(2 * ((uint(sc[r >> 2]) >> (3 * (r & 3u))) & 7u) + 1); b = 0.0f;
+    const uint idx = uint(*(device const ushort*)(bl + 2 * r));
+    const uint qh = uint(bl[32 + r]);
+    for (int e = 0; e < 2; e++) {
+        const uint n = (qh >> (4 * e)) & 0xFu;
+        const uint g = GRILLE_IQ1S[((idx >> (8 * e)) & 0xFFu) | ((n & 7u) << 8)];
+        const float delta = (n & 8u) ? -0.125f : 0.125f;
+        for (int i = 0; i < 8; i++) q[8 * e + i] = float(int((g >> (2 * i)) & 3u) - 1) + delta;
+    }
+}
+""",
+}
+_CHARGES_SRC.update(_CHARGES_IQ)
+_GRILLE_DU_FORMAT = {"IQ2_XXS": "iq2xxs", "IQ2_XS": "iq2xs", "IQ2_S": "iq2s", "IQ3_XXS": "iq3xxs", "IQ3_S": "iq3s",
+                     "IQ1_S": "iq1s", "IQ1_M": "iq1s"}
 FORMATS_GPU = tuple(_CHARGES_SRC)              # formats lus directement par nos noyaux (GEMV, MoE, déquantification)
+
+
+def _table_metal(nom: str) -> str:
+    """Grille `nom` de grilles_iq en tableau constant Metal (GRILLE_IQ2S…) : IQ2 → uint2, IQ3 → uint, IQ1 → ushort."""
+    import numpy as np
+
+    from . import grilles_iq
+
+    nom_c = "GRILLE_" + nom.upper()
+    if nom == "iq1s":
+        vals = [f"0x{int(v):04x}" for v in grilles_iq.codes(nom)]
+        typ = "ushort"
+    else:
+        octets = grilles_iq.grille(nom).astype(np.uint8)                       # (entrées, 8 ou 4)
+        mots = np.ascontiguousarray(octets).view("<u4")                          # (entrées, 2 ou 1)
+        if mots.shape[1] == 2:
+            vals, typ = [f"{{0x{int(a):08x}, 0x{int(b):08x}}}" for a, b in mots], "uint2"
+        else:
+            vals, typ = [f"0x{int(a):08x}" for a in mots[:, 0]], "uint"
+    lignes = [", ".join(vals[i : i + 8]) for i in range(0, len(vals), 8)]
+    return f"constant {typ} {nom_c}[{len(vals)}] = {{\n" + ",\n".join(lignes) + "\n};\n"
+
+
+_TABLES_METAL: dict[str, str] = {}
+
+
+def _entete(*chargeurs: tuple[str, str]) -> str:
+    """En-tête d'un noyau : fonctions communes, grilles des i-quants utilisés (une fois chacune), puis un chargeur par
+    (format, suffixe)."""
+    grilles = sorted({_GRILLE_DU_FORMAT[f] for f, _ in chargeurs if f in _GRILLE_DU_FORMAT})
+    for g in grilles:
+        if g not in _TABLES_METAL:
+            _TABLES_METAL[g] = _table_metal(g)
+    return _ENTETE_FORMATS + "".join(_TABLES_METAL[g] for g in grilles) + "".join(_charge(f, s) for f, s in chargeurs)
 
 
 def _charge(nom_type: str, suffixe: str) -> str:
@@ -547,14 +742,20 @@ _GEMV = {
 for _nom in FORMATS_GPU:
     if _nom not in _GEMV:
         _GEMV[_nom] = mx.fast.metal_kernel(name=f"lumen_gemv_{_nom.lower()}", input_names=["x", "w"],
-                                           output_names=["y"], header=_ENTETE_FORMATS + _charge(_nom, "_W"),
+                                           output_names=["y"], header=_entete((_nom, "_W")),
                                            source=_SOURCE_CONSECUTIFS)
 # Formats gardés tels quels dans le GGUF (mesuré sur le M5, une couche, T = 1) : IQ4_XS 125 µs contre 420 en float16,
 # Q3_K 164 contre 246 en affine 8 bits, Q5_K (tête) 3,6 ms contre 4,8 en affine 5 bits, BF16 (routeurs) 34 µs contre
 # 72 en float32. Q8_0, Q4_K et les formats à blocs de 32 (Q4_0, Q4_1, Q5_0, Q5_1) passent en affine exact : le noyau
 # quantized_matmul de MLX y est plus rapide que les nôtres. Q2_K et IQ4_NL n'ont pas d'équivalent affine exact (sous-
-# blocs de 16 avec minimum, table non linéaire) : lus tels quels aussi.
-TYPES_NATIFS = ("IQ4_XS", "Q3_K", "Q5_K", "Q2_K", "IQ4_NL")
+# blocs de 16 avec minimum, table non linéaire) : lus tels quels aussi, comme les i-quants à grilles (2 à 3,4 bits par
+# poids au lieu de 16 en float16 ; GEMV 6144 × 2560 : 66 à 112 µs selon le format).
+# Q6_K aussi, pour les grandes matrices (Flash-Next IQ3_XXS : 23 matrices de 2560 × 6144 à 2560 × 12288, 0,44 Gio) :
+# en float16 elles pesaient 1,07 Gio et se lisaient 2,4 fois plus lentement (12 d'entre elles : 1,9 ms en natif contre
+# 4,6 ms en float16, 117 Go/s dans les deux cas). Les petites (2560 × 512 ou 640) restent en float16 : là, notre GEMV
+# est plus lent (31 µs contre 22) et le gain de mémoire négligeable (Q6_K_NATIF_MIN poids au moins pour le natif).
+TYPES_NATIFS = ("IQ4_XS", "Q3_K", "Q5_K", "Q6_K", "Q2_K", "IQ4_NL") + tuple(_CHARGES_IQ)
+Q6_K_NATIF_MIN = 1 << 22
 NT_MAX = 8                       # au-delà, on déquantifie la matrice (lecture du prompt)
 
 
@@ -624,7 +825,7 @@ _DEQ = {
 for _nom in FORMATS_GPU:
     if _nom not in _DEQ:
         _DEQ[_nom] = mx.fast.metal_kernel(name=f"lumen_deq_{_nom.lower()}", input_names=["w"], output_names=["sortie"],
-                                          header=_ENTETE_FORMATS + _charge(_nom, "_W"), source=_SOURCE_DEQ_CONSECUTIFS)
+                                          header=_entete((_nom, "_W")), source=_SOURCE_DEQ_CONSECUTIFS)
 
 
 def dequantifier(nom_type: str, w: mx.array, lignes: int, colonnes: int, dtype=mx.float16) -> mx.array:
@@ -685,7 +886,7 @@ def experts_affines(arene: mx.array, places: mx.array, disp: "Disposition | None
 class Disposition:
     formats: tuple[str, str, str]            # gate, up, down (noms de types GGUF)
     debuts: tuple[int, int, int]             # décalage de chaque matrice dans une place (octets)
-    place: int                               # octets par place
+    place: int                               # pas des numéros de place (octets) : une place commence à numéro × place
     D: int                                   # entrée de gate/up, sortie de down (2560)
     F: int                                   # largeur d'un expert (640)
 
@@ -806,7 +1007,7 @@ def _noyaux_moe(formats: tuple[str, str, str]):
     """Les deux noyaux (gate+up, down) pour ce trio de formats, compilés une fois."""
     if formats not in _NOYAUX_MOE:
         g, u, d = formats
-        entete = _ENTETE_FORMATS + _charge(g, "_G") + _charge(u, "_U") + _charge(d, "_D") + _PRODUIT16
+        entete = _entete((g, "_G"), (u, "_U"), (d, "_D")) + _PRODUIT16
         nom = "_".join(f.lower() for f in formats)
         gu = mx.fast.metal_kernel(name=f"lumen_moe_gu_{nom}", input_names=["x", "arene", "places"],
                                   output_names=["h"], header=entete, source=_SOURCE_GU_GEN)
@@ -851,7 +1052,7 @@ def experts_dequantifies(arene: mx.array, places: mx.array, disp: Disposition, d
         if fmt not in _NOYAUX_DEQ_EXPERTS:
             _NOYAUX_DEQ_EXPERTS[fmt] = mx.fast.metal_kernel(
                 name=f"lumen_deq_experts_{fmt.lower()}", input_names=["arene", "places"], output_names=["sortie"],
-                header=_ENTETE_FORMATS + _charge(fmt, "_W"), source=_SOURCE_DEQ_EXPERTS)
+                header=_entete((fmt, "_W")), source=_SOURCE_DEQ_EXPERTS)
         morceaux = colonnes // 16
         sortie[proj] = _NOYAUX_DEQ_EXPERTS[fmt](
             inputs=[arene, places], template=[("K", colonnes), ("LIGNES", lignes), ("PLACE", disp.place),

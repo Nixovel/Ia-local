@@ -1,0 +1,54 @@
+{
+ "reference": "ollama-hf.co_mradermacher_Qwen3.8-9B-Distill-uncensored-heretic-GGUF_Q6_K-20261126-205721.json",
+ "modele": "hf.co/mradermacher/Qwen3.8-9B-Distill-uncensored-heretic-GGUF:Q6_K",
+ "gguf": "/Users/arthur/.ollama/models/blobs/sha256-49d470957cebe56aee450cda02f5d0c46b9c48a8212481a9338ec668a1938bbc",
+ "backend": "ggml-cpu",
+ "type_kv": "q8_0",
+ "date": "2026-11-27T00:51:38",
+ "verdict": {
+  "mots": 0,
+  "identiques": 0,
+  "ecarts_quasi_egalites": true,
+  "ecart_moyen": null,
+  "juste": false
+ },
+ "tests": [],
+ "bruts": [],
+ "vitesse": null,
+ "image": {
+  "projecteur": "/Users/arthur/.ollama/models/blobs/sha256-2b662e79ae4ec2714c43fc8a9fb59b83114ea60891a599573b5d057c5f9fa47f",
+  "jetons_image": 135,
+  "taille": [
+   288,
+   480
+  ],
+  "encodage_s": 2.687,
+  "details": {
+   "pieces": 540,
+   "pretraitement_s": 0.008,
+   "encodeur_s": 2.678,
+   "backend": "ggml-cpu"
+  },
+  "cas": {
+   "lecture": {
+    "jetons_prompt": 168,
+    "jetons_prompt_ollama": 168,
+    "texte": "LUMEN 2026",
+    "ollama": "LUMEN 2026",
+    "identique": true,
+    "prompt_s": 13.39,
+    "jetons_par_s": 7.58
+   },
+   "description": {
+    "jetons_prompt": 164,
+    "jetons_prompt_ollama": 164,
+    "texte": "L'image présente le texte « LUMEN 2026 » en police pixelisée noire sur fond blanc, accompagné d’un cercle rouge à gauche et d’un carré bleu à droite, évoquant une composition graphique minimaliste et stylisée.",
+    "ollama": "L'image présente le texte « LUMEN 2026 » en police pixelisée noire sur fond blanc, accompagné d’un cercle rouge à gauche et d’un carré bleu à droite, tous deux de taille similaire et alignés horizontalement sous le texte.",
+    "identique": false,
+    "prompt_s": 12.05,
+    "jetons_par_s": 7.31
+   }
+  },
+  "texte_exact": true
+ }
+}

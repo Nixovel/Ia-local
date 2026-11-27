@@ -1,25 +1,104 @@
 # Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 """
-Lance le moteur de Lumen : charge le modèle et sert l'API compatible OpenAI (la même que Strata).
+Lance le moteur de Lumen : ouvre le modèle par le registre des architectures (lumen_moteur/architectures/) et sert
+l'API compatible OpenAI (la même que Strata).
 
   .venv/bin/python -m lumen_moteur --modele ~/modeles-geants/flash-next-q2_0/…-00001-of-00002.gguf --port 8081
   .venv/bin/python -m lumen_moteur --lister ~/modeles-geants ~/modeles-ia
       → JSON {"modeles": [{nom, chemin, fichiers, taille, modifie, architecture, titre, contexte, pris_en_charge,
-        raison}]} : tous les GGUF de ces dossiers et ce que le moteur en pense (en-têtes seulement, ≈ 0,1 s par
-        fichier, sans MLX). Lumen s'en sert pour proposer chaque modèle lisible sous « lumen/<nom> ».
+        raison, identifiant, vision, fiche}]} : tous les GGUF de ces dossiers et de ~/.lumen/modeles, et ce que le
+        moteur en pense (en-têtes seulement, ≈ 0,1 s par fichier, sans MLX ; voir catalogue.py). Lumen s'en sert
+        pour proposer chaque modèle lisible sous « lumen/<nom> » ; embeddings: true marque un modèle d'embeddings
+        (nomic-embed-text), que Lumen ne propose pas en discussion.
+
+Vision (lot V1) : le projecteur du modèle (--mmproj, sinon le fichier de vision que le catalogue rattache au modèle :
+mmproj.gguf de son dossier ou de sa fiche lumen.json) se charge sur le même backend par vision.ouvrir, au plus
+1 024 jetons par image (--vision-max-jetons, ou la variable LUMEN_VISION_MAX_JETONS : une plus grande image est réduite
+avant l'encodeur, proportions gardées) ; --mmproj aucun s'en passe. Un projecteur illisible,
+ou d'une famille sans encodeur, ne bloque pas le modèle : il est servi en texte seul, avec la raison dans le journal.
+
+Un modèle d'embeddings (drapeau Architecture.embeddings) se charge par embeddings.charger, sur le processeur
+(LUMEN_CALCUL_EMBEDDINGS, sinon mlx-cpu, ggml-cpu ou numpy), et se sert par serveur.ServeurEmbeddings : /v1/embeddings,
+/api/embed, /lumen/api/embed, /v1/models, /props ; pas de discussion.
+
+Rien n'importe MLX avant le chargement d'un modèle qui en a besoin : --lister et la partie commune marchent sous
+Linux et Windows sans MLX. Arrêt : Ctrl-C ou SIGTERM sous Mac et Linux ; Ctrl-C ou Ctrl+Pause sous Windows, qui n'a
+pas de SIGTERM (Lumen y ferme l'arbre de processus).
 """
 import argparse
 import json
 import os
 import signal
 import sys
+import threading
 import time
+
+
+def preparer_arret(posix: bool | None = None):
+    """À appeler juste avant de lancer les fils du serveur ; rend la fonction qui attend l'ordre d'arrêt.
+      Mac, Linux : SIGINT (Ctrl-C) et SIGTERM (arrêt par Lumen) sont bloqués dans ce fil et dans les fils lancés
+        ensuite (ils héritent du masque), puis attendus par sigwait : un fil du serveur n'est jamais interrompu au
+        milieu d'une réponse.
+      Windows : ni SIGTERM ni pthread_sigmask. Ctrl-C (SIGINT) et Ctrl+Pause (SIGBREAK) lèvent un drapeau, attendu
+        par pas de 0,5 s (les gestionnaires de signaux ne tournent que dans le fil principal, entre deux attentes).
+    posix : forcer l'une ou l'autre voie (tests) ; par défaut, selon que ce Python a signal.pthread_sigmask."""
+    if posix is None:
+        posix = hasattr(signal, "pthread_sigmask")
+    if posix:
+        signaux = {signal.SIGINT, signal.SIGTERM}
+        signal.pthread_sigmask(signal.SIG_BLOCK, signaux)
+        return lambda: signal.sigwait(signaux)
+    arret = threading.Event()
+    for nom in ("SIGINT", "SIGBREAK"):
+        if hasattr(signal, nom):
+            signal.signal(getattr(signal, nom), lambda *_: arret.set())
+
+    def attendre() -> None:
+        while not arret.wait(0.5):
+            pass
+
+    return attendre
+
+
+def _sorties_utf8() -> None:
+    """Sorties en UTF-8 et ligne par ligne, même redirigées vers un fichier (Lumen lit le JSON de --lister et le
+    journal de ~/.lumen/moteur/ en UTF-8 ; sous Windows, une sortie redirigée suivrait sinon la page de code ANSI)."""
+    for flux in (sys.stdout, sys.stderr):
+        if hasattr(flux, "reconfigure"):
+            flux.reconfigure(encoding="utf-8", line_buffering=True)
+
+
+def _projecteur(option: str | None, chemin: str, architecture: str, F, modele, max_jetons: int | None = None):
+    """Le projecteur de vision branché sur `modele`, ou None (pas de fichier de vision, « --mmproj aucun », ou
+    projecteur refusé : la raison va au journal et le modèle reste servi en texte seul). max_jetons : None → la
+    variable LUMEN_VISION_MAX_JETONS, sinon 1 024 (vision/qwen35.py)."""
+    if option and option.strip().lower() == "aucun":
+        return None
+    if option:
+        fichier = os.path.expanduser(option)
+    else:
+        from .catalogue import decrire
+        fichier = decrire(chemin).get("vision")
+    if not fichier:
+        return None
+    from . import vision
+    from .catalogue import ModeleNonPrisEnCharge
+    try:
+        if F is None:
+            raise ModeleNonPrisEnCharge("ce modèle calcule sans l'interface F : pas d'encodeur d'images")
+        projecteur = vision.ouvrir(architecture, fichier, F, max_jetons=max_jetons)
+        projecteur.brancher(modele)
+        return projecteur
+    except (ModeleNonPrisEnCharge, OSError, ValueError) as e:
+        print(f"Vision désactivée ({os.path.basename(str(fichier))}) : {e}", file=sys.stderr, flush=True)
+        return None
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--modele", help="fichier GGUF (le morceau 1 s'il y en a plusieurs)")
-    p.add_argument("--lister", nargs="*", metavar="DOSSIER", help="lister les modèles de ces dossiers (JSON)")
+    p.add_argument("--lister", nargs="*", metavar="DOSSIER",
+                   help="lister les modèles de ces dossiers et de ~/.lumen/modeles (JSON)")
     p.add_argument("--hote", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8081)
     p.add_argument("--contexte", type=int, default=32768)
@@ -27,7 +106,15 @@ def main() -> None:
     p.add_argument("--memoire", choices=("rapide", "econome"), default=None,
                    help="rapide (défaut : grand cache d'experts, ≈ 20 Go) ou econome (≈ 11 à 14 Go, un peu plus lent) ;"
                         " sans l'option : variable LUMEN_MEMOIRE")
+    p.add_argument("--mmproj", help="projecteur de vision (par défaut : celui du dossier du modèle ; « aucun » : sans)")
+    p.add_argument("--vision-max-jetons", type=int, default=None,
+                   help="jetons par image au plus (défaut : variable LUMEN_VISION_MAX_JETONS, sinon 1024) ; une plus "
+                        "grande image est réduite avant l'encodeur")
+    p.add_argument("--mtp", choices=("auto", "non"), default=None,
+                   help="prédiction multi-jetons (décodage spéculatif) : auto (défaut : active si le modèle a une tête "
+                        "MTP) ou non (tête ni chargée ni utilisée) ; sans l'option : variable LUMEN_MTP")
     a = p.parse_args()
+    _sorties_utf8()
     if a.lister is not None:
         from .catalogue import lister
         dossiers = a.lister or [os.path.expanduser("~/modeles-geants"), os.path.expanduser("~/modeles-ia")]
@@ -39,36 +126,69 @@ def main() -> None:
     memoire = a.memoire or os.environ.get("LUMEN_MEMOIRE", "").strip().lower() or "rapide"
     if memoire not in ("rapide", "econome"):
         p.error(f"LUMEN_MEMOIRE = « {memoire} » : valeurs possibles rapide ou econome")
+    mtp = a.mtp or os.environ.get("LUMEN_MTP", "").strip().lower() or "auto"
+    if mtp not in ("auto", "non"):
+        p.error(f"LUMEN_MTP = « {mtp} » : valeurs possibles auto ou non")
 
+    from . import architectures, calcul, embeddings, outils_appel
     from .catalogue import ModeleNonPrisEnCharge, nom_modele
     from .gabarit import Gabarit
     from .generateur import GenerateurLumen
-    from .modele import Modele
-    from .serveur import Serveur, servir
-    from .tokeniseur import Tokeniseur
-
-    # Journal écrit ligne par ligne même quand la sortie va dans un fichier (Lumen la redirige vers ~/.lumen/moteur/)
-    sys.stdout.reconfigure(line_buffering=True)
-    sys.stderr.reconfigure(line_buffering=True)
+    from .gguf import ouvrir
+    from .serveur import Serveur, ServeurEmbeddings, servir
+    from .tokeniseur import Tokeniseur, pris_en_charge
 
     chemin = os.path.expanduser(a.modele)
     t0 = time.perf_counter()
     try:
-        modele = Modele(chemin, memoire=memoire)
-    except (ModeleNonPrisEnCharge, FileNotFoundError) as e:
+        g = ouvrir(chemin)
+        nom_arch = g.meta.get("general.architecture")
+        if not nom_arch:
+            raise architectures.ArchitectureInconnue("en-tête sans general.architecture : fichier GGUF incomplet")
+        cls = architectures.classe(str(nom_arch))
+        raison = pris_en_charge(g.meta)
+        if raison:
+            raise ModeleNonPrisEnCharge(raison)
+        if cls.embeddings:
+            # Modèle d'embeddings : sur le processeur (LUMEN_CALCUL_EMBEDDINGS), sans générateur ni gabarit
+            encodeur = embeddings.charger(chemin, plan=architectures.Plan(contexte=a.contexte))
+        else:
+            # Le backend de calcul (LUMEN_CALCUL) ; qwen4exp calcule lui-même avec MLX (architectures/qwen4exp.py)
+            F = None if cls.calcul_interne else calcul.charger()
+            tok, gabarit = Tokeniseur(g.meta), Gabarit(g.meta)
+            modele = architectures.ouvrir(g, F, architectures.Plan(contexte=a.contexte, memoire=memoire,
+                                                                   mtp=mtp == "auto"))
+    except (ModeleNonPrisEnCharge, calcul.CalculIndisponible, FileNotFoundError) as e:
         # Message clair (Lumen le montre tel quel, depuis la fin du journal) au lieu d'une trace Python
         print(f"Le moteur de Lumen ne peut pas lire {os.path.basename(chemin)} : {e}", file=sys.stderr, flush=True)
         sys.exit(2)
-    tok, gabarit = Tokeniseur(modele.meta), Gabarit(modele.meta)
-    modele.charger()
     nom = a.nom or nom_modele(chemin)
-    gen = GenerateurLumen(modele, nom, a.contexte, debut_reponse=tok.ids.get("<|im_start|>"))
-    # Ctrl-C et arrêt : bloqués avant de lancer les fils du serveur, puis attendus ici (sigwait)
-    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
-    http = servir(Serveur(gen, tok, gabarit, modele.meta), a.hote, a.port)
-    print(f"Prêt en {time.perf_counter() - t0:.0f} s : http://{a.hote}:{a.port}/v1 (modèle « {nom} », mémoire "
-          f"{memoire} : {modele.budget_experts_gio:g} Gio d'experts)", flush=True)
-    signal.sigwait({signal.SIGINT, signal.SIGTERM})
+    if cls.embeddings:
+        attendre_arret = preparer_arret()
+        http = servir(ServeurEmbeddings(encodeur, nom, g.meta), a.hote, a.port)
+        print(f"Prêt en {time.perf_counter() - t0:.1f} s : http://{a.hote}:{a.port}/v1 (modèle d'embeddings « {nom} », "
+              f"{encodeur.dimension} dimensions, calcul {encodeur.F.nom})", flush=True)
+        attendre_arret()
+        http.shutdown()
+        return
+    projecteur = _projecteur(a.mmproj, chemin, str(nom_arch), F, modele, a.vision_max_jetons)
+    # Famille du modèle (outils_appel) : découpage de la sortie, arrêts, frontière de message des instantanés
+    analyseur = outils_appel.analyseur(g.meta, tok)
+    gen = GenerateurLumen(modele, nom, a.contexte, debut_reponse=analyseur.debut_reponse, mtp=mtp)
+    # Ctrl-C et arrêt : bloqués avant de lancer les fils du serveur, puis attendus ici
+    attendre_arret = preparer_arret()
+    http = servir(Serveur(gen, tok, gabarit, g.meta, analyseur, projecteur=projecteur), a.hote, a.port)
+    budget = getattr(modele, "budget_experts_gio", None)
+    detail = f"mémoire {memoire} : {budget:g} Gio d'experts" if budget is not None else f"mémoire {memoire}"
+    if projecteur is not None:
+        detail += f", vision : {os.path.basename(projecteur.chemin)} ({projecteur.max_jetons} jetons par image au plus)"
+    if getattr(modele, "mtp", None) is not None:
+        detail += ", MTP actif (brouillon de 2 à 4 jetons)" if mtp == "auto" else ""
+    elif mtp == "auto" and getattr(modele, "mtp_raison", ""):
+        detail += f", sans MTP ({modele.mtp_raison})"
+    print(f"Prêt en {time.perf_counter() - t0:.0f} s : http://{a.hote}:{a.port}/v1 (modèle « {nom} », {detail})",
+          flush=True)
+    attendre_arret()
     http.shutdown()
 
 

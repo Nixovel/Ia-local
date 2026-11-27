@@ -1,103 +1,58 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, Copy, Cpu, Download, Play, RefreshCw, TriangleExclamationPoint } from 'lucide-react'
+import { Check, Copy, Cpu, Download, RefreshCw, TriangleExclamationPoint } from 'lucide-react'
 import { useStore } from '../store'
 import {
-  CATEGORY_HINT, CATEGORY_LABEL, describeMachine, FIT_INFO, fitHint, fluidLimit, recommend, useHardware, VARIANT_LABEL, variantOf, type Variant,
+  catalogueInstalle, CATEGORY_HINT, CATEGORY_LABEL, describeMachine, FIT_INFO, fitMoteurHint, fluidLimit, recommend, useHardware, VARIANT_LABEL, variantOf, type Variant,
 } from '../lib/hardware'
 import { startPull } from '../lib/pull'
 import { fr } from '../lib/format'
 import { Button, LetterTile, Logo, Meter, Tag, useCopy } from './ui'
-import { installOllama, ollamaStatus, startOllama, type OllamaStatus } from '../lib/setup'
+import { moteurStatus, type MoteurStatus } from '../lib/setup'
 
 /**
- * Ollama absent ou arrêté : Lumen l'installe (téléchargement officiel, adapté au système) ou le démarre lui-même.
- * Sous Linux sans « zstd », il donne la commande officielle à coller dans un terminal.
+ * Le moteur de Lumen ne répond pas (/lumen) ou n'est pas installé : l'accueil le dit et donne la commande d'installation
+ * (install.sh ou install.ps1, depuis le dossier de Lumen). Lumen fait tourner tous les modèles avec son propre moteur :
+ * il n'installe ni ne démarre aucun autre programme pour cela.
  */
-function OllamaSetup({ onReady }: { onReady: () => void }) {
-  const [st, setSt] = useState<OllamaStatus | null>(null)
-  const [busy, setBusy] = useState<{ label: string; pct: number | null } | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [command, setCommand] = useState<string | null>(null)
+function MoteurSetup({ onReady }: { onReady: () => void }) {
+  const [st, setSt] = useState<MoteurStatus | null>(null)
   const [copied, copy] = useCopy()
+  const relire = () => moteurStatus().then(setSt, () => setSt(null))
   useEffect(() => {
-    ollamaStatus().then(setSt, () => setSt(null))
+    void relire()
   }, [])
-
-  const install = async () => {
-    setError(null)
-    setBusy({ label: 'Téléchargement d’Ollama', pct: 0 })
-    try {
-      const last = await installOllama((e) => {
-        if (e.status === 'download') setBusy({ label: 'Téléchargement d’Ollama', pct: e.total ? e.loaded! / e.total : null })
-        else if (e.status === 'install') setBusy({ label: 'Installation…', pct: null })
-        else if (e.status === 'start') setBusy({ label: 'Démarrage…', pct: null })
-      })
-      if (last.error) {
-        setError(last.error)
-        if (last.command) setCommand(last.command)
-      } else onReady()
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setBusy(null)
-      ollamaStatus().then(setSt, () => {})
-    }
-  }
-
-  const start = async () => {
-    setError(null)
-    setBusy({ label: 'Démarrage d’Ollama…', pct: null })
-    const ok = await startOllama().catch(() => false)
-    setBusy(null)
-    if (ok) onReady()
-    else setError('Ollama ne démarre pas : ouvrez-le depuis vos applications.')
-  }
-
-  const installed = st?.installed
-  const manual = command ?? (st && !st.installed && !st.canInstall ? st.command : null)
+  const manque = !!st && !st.installe
   return (
     <div className="ob-warn">
       <TriangleExclamationPoint size={16} />
       <div className="tcell-name">
-        <span className="label">{installed ? 'Ollama est installé mais arrêté' : 'Ollama n’est pas encore installé'}</span>
+        <span className="label">{manque ? 'Le moteur de Lumen n’est pas encore installé' : 'Le moteur de Lumen ne répond pas'}</span>
         <span className="caption">
-          {installed
-            ? 'Lumen a besoin d’Ollama pour faire tourner les modèles d’IA.'
-            : 'Lumen utilise Ollama (gratuit, officiel) pour faire tourner les modèles d’IA. Il peut l’installer pour vous, selon votre système.'}
+          {manque
+            ? `Lumen fait tourner les modèles avec son propre moteur (environnement Python ${st.python}, introuvable). Lancez l’installation depuis le dossier de Lumen :`
+            : 'Lumen fait tourner les modèles avec son propre moteur, servi par le serveur de Lumen. Relancez Lumen (« lumen » ou « npm run dev »), puis réessayez.'}
         </span>
-        {busy && (
-          <span className="ob-progress">
-            <Meter value={busy.pct ?? 0} />
-            <span className="mono-sm muted">{busy.pct != null ? `${busy.label} · ${Math.floor(busy.pct * 100)} %` : busy.label}</span>
-          </span>
-        )}
-        {error && <span className="caption danger">{error}</span>}
-        {manual && (
+        {manque && st && (
           <span className="ob-cmd">
-            <code className="inline-code">{manual}</code>
-            <Button small variant="ghost" icon={copied ? Check : Copy} onClick={() => void copy(manual)}>
+            <code className="inline-code">{st.commande}</code>
+            <Button small variant="ghost" icon={copied ? Check : Copy} onClick={() => void copy(st.commande)}>
               {copied ? 'Copié' : 'Copier'}
             </Button>
           </span>
         )}
       </div>
       <span className="spacer" />
-      {!busy &&
-        (installed ? (
-          <Button small variant="primary" icon={Play} onClick={() => void start()}>
-            Démarrer Ollama
-          </Button>
-        ) : st?.canInstall !== false ? (
-          <Button small variant="primary" icon={Download} onClick={() => void install()}>
-            Installer Ollama
-          </Button>
-        ) : null)}
-      {!busy && (
-        <Button small icon={RefreshCw} onClick={onReady}>
-          Réessayer
-        </Button>
-      )}
+      <Button
+        small
+        icon={RefreshCw}
+        onClick={() => {
+          void relire()
+          onReady()
+        }}
+      >
+        Réessayer
+      </Button>
     </div>
   )
 }
@@ -110,7 +65,8 @@ export function Onboarding() {
   const { setOnboarding, setModel, refreshRuntime, setModelVariant } = useStore.getState()
   const hw = useHardware()
   const recos = useMemo(() => (hw ? recommend(hw, variant) : []), [hw, variant])
-  const installed = new Set(runtime.models.map((m) => m.name))
+  // Déjà là sous son nom, ou sous un autre (même fichier, repris d'une ancienne installation)
+  const isInstalled = (r: (typeof recos)[number]) => !!catalogueInstalle(r.model, runtime.models)
 
   // Par défaut : 3 modèles différents qui tournent (généraliste, bureautique, code — sinon les suivants).
   // Recalculé quand on passe de Standard à Non censuré.
@@ -129,7 +85,7 @@ export function Onboarding() {
 
   const [installing, setInstalling] = useState(false)
   const picked = recos.filter((r) => selected.has(r.model.name))
-  const toDownload = picked.filter((r) => !installed.has(r.model.name))
+  const toDownload = picked.filter((r) => !isInstalled(r))
   const totalGB = toDownload.reduce((n, r) => n + r.model.sizeGB, 0)
   const diskOk = hw?.diskFreeGB == null || totalGB <= hw.diskFreeGB - 5
   const done = picked.length > 0 && toDownload.length === 0
@@ -149,9 +105,10 @@ export function Onboarding() {
   }
 
   const finish = () => {
-    const ready = (name: string) => useStore.getState().runtime.models.some((m) => m.name === name)
-    const main = picked.find((r) => r.category === 'general' && ready(r.model.name)) ?? picked.find((r) => ready(r.model.name))
-    if (main) setModel(main.model.name)
+    const ready = (r: (typeof recos)[number]) => catalogueInstalle(r.model, useStore.getState().runtime.models)
+    const main = picked.find((r) => r.category === 'general' && ready(r)) ?? picked.find((r) => ready(r))
+    const pret = main && ready(main)
+    if (pret) setModel(pret.name)
     setOnboarding(false)
   }
 
@@ -168,7 +125,7 @@ export function Onboarding() {
           <p className="lead ob-lead">Je regarde votre machine pour vous proposer des modèles qui y tournent bien.</p>
         </div>
 
-        {runtime.connected === false && <OllamaSetup onReady={() => void refreshRuntime(true)} />}
+        {(runtime.connected === false || runtime.moteur?.installe === false) && <MoteurSetup onReady={() => void refreshRuntime(true)} />}
 
         <div className="machine">
           <span className="machine-icon">
@@ -213,7 +170,7 @@ export function Onboarding() {
               </span>
             )}
             {recos.map(({ category, model, fit, primary }) => {
-              const isIn = installed.has(model.name)
+              const isIn = isInstalled({ category, model, fit, primary })
               const pull = pulls[model.name]
               const on = selected.has(model.name)
               const pct = pull?.total ? (pull.completed ?? 0) / pull.total : 0
@@ -227,10 +184,10 @@ export function Onboarding() {
                   disabled={isIn}
                 >
                   <span className={`ob-check${on || isIn ? ' is-on' : ''}`}>{(on || isIn) && <Check size={12} strokeWidth={2.4} />}</span>
-                  <LetterTile name={model.name} size={32} />
+                  <LetterTile name={model.titre} size={32} />
                   <span className="tcell-name">
                     <span className="label">
-                      {CATEGORY_LABEL[category]} · {model.name}
+                      {CATEGORY_LABEL[category]} · {model.titre}
                       {variant === 'uncensored' && variantOf(model) === 'standard' && <span className="muted"> (standard)</span>}
                     </span>
                     {pull ? (
@@ -246,7 +203,7 @@ export function Onboarding() {
                   {isIn ? (
                     <Tag tone="success">Installé</Tag>
                   ) : (
-                    <span title={fitHint(fit, hw)}>
+                    <span title={fitMoteurHint(fit, model, hw)}>
                       <Tag tone={FIT_INFO[fit].tone}>{FIT_INFO[fit].label}</Tag>
                     </span>
                   )}
