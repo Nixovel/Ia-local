@@ -5,12 +5,16 @@
 // Ne modifie rien et ne démarre rien : le moteur n'est pas lancé (sa liste de modèles ne lit que les en-têtes des
 // fichiers, sans MLX ni puce graphique). Sous Windows et Linux, les bibliothèques de calcul ggml sont vérifiées (SHA-256)
 // et chargées un instant sur le processeur par moteur/outils/controle_installation.py, pour connaître la variante retenue.
+// Modèles : au moins un prêt pour le moteur (~/.lumen/modeles, où Lumen les télécharge, et ~/modeles-geants,
+// ~/modeles-ia) ; sinon, le modèle conseillé pour cette machine (scripts/conseil-modele.mjs, le même conseil que les
+// installateurs, d'après le catalogue src/lib/catalogue-moteur.json) et la commande qui le télécharge : « lumen modele ».
 // Code de sortie 1 si un élément indispensable manque.
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statfsSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { conseiller } from './conseil-modele.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const MOTEUR = path.join(ROOT, 'moteur')
@@ -102,6 +106,24 @@ const surPc = plateforme === 'windows' || plateforme === 'linux'
 const dossiersPc = [...new Set([path.join(home, '.lumen', 'modeles'), ...dossiers])]
 // Python écrit en UTF-8 (accents des noms de modèles et des messages), même sous Windows
 const envPy = { ...process.env, PYTHONUTF8: '1' }
+// Le modèle que proposerait « lumen modele » ici (calculé une fois, à la demande ; jamais d'exception)
+let conseilIci
+const conseil = () => {
+  if (conseilIci === undefined) {
+    try {
+      conseilIci = conseiller({ systeme: plateforme === 'mac' ? 'mac' : plateforme === 'windows' ? 'windows' : 'linux', memoireGo: os.totalmem() / 2 ** 30 })
+    } catch (e) {
+      conseilIci = { erreur: String(e.message ?? e), conseil: null, messages: [], disque: [] }
+    }
+  }
+  return conseilIci
+}
+const machineIci = () => (plateforme === 'mac' ? 'ce Mac' : 'ce PC')
+const conseilCourt = () => {
+  const r = conseil()
+  if (r.erreur) return `conseil de modèle indisponible (${r.erreur})`
+  return r.conseil ? `modèle conseillé : ${r.conseil.titre} (${r.conseil.taille})` : r.conseilMemoire ? `modèle conseillé : ${r.conseilMemoire}` : 'aucun modèle du catalogue ne tient ici'
+}
 
 if (plateforme === 'mac-intel') {
   dim('Moteur de Lumen : demande un Mac à puce Apple (M1 ou plus récent)', 'pas pris en charge sur ce Mac pour l’instant')
@@ -170,8 +192,9 @@ if (plateforme === 'mac-intel') {
       else if (g) fail(g.phrase || 'Bibliothèques de calcul (ggml) abîmées ou pas chargeables', 'Relancez l’installateur : il revérifie tout.')
     }
 
-    // Modèles que le moteur sait lire : sa propre liste (en-têtes seulement, ≈ 0,3 s)
-    const ouChercher = surPc ? dossiersPc : dossiers
+    // Modèles que le moteur sait lire : sa propre liste (en-têtes seulement, ≈ 0,3 s). Elle comprend toujours
+    // ~/.lumen/modeles, où Lumen et les installateurs les téléchargent ; c'est donc là qu'on les cherche d'abord.
+    const ouChercher = dossiersPc
     const presents = ouChercher.filter((d) => existsSync(d))
     if (ecarts !== null) {
       let liste = null
@@ -189,21 +212,28 @@ if (plateforme === 'mac-intel') {
         modelesPrets = prets.length
         const ou = ouChercher.map(enClair).join(' ou ')
         if (prets.length) ok(`${prets.length} modèle(s) prêt(s) pour le moteur`, prets.slice(0, 3).map((m) => `lumen/${m.nom}`).join(', ') + (prets.length > 3 ? '…' : ''))
-        else if (surPc) warn(`Aucun modèle pour le moteur (rangés dans ${ou})`, 'Dans Lumen, page Modèles : choisissez-en un et téléchargez-le ; le moteur le reconnaîtra tout seul.')
-        else if (ramGB < 24) warn(`Aucun modèle pour le moteur (rangés dans ${ou})`, `Le modèle que lit le moteur aujourd’hui (Qwen3.8-Flash-Next) demande au moins 24 Go de mémoire ; ce Mac en a ${ramGB}.`)
-        else warn(`Aucun modèle pour le moteur (rangés dans ${ou})`, '« lumen modele » propose un modèle adapté à ce Mac et le télécharge après votre accord.')
+        else {
+          // Aucun : le modèle conseillé pour cette machine, et la commande qui le télécharge (après un « oui »)
+          const r = conseil()
+          const conseilTexte = r.erreur
+            ? `« lumen modele » propose un modèle adapté à ${machineIci()} et le télécharge après votre « oui » (conseil indisponible ici : ${r.erreur}).`
+            : r.conseil
+              ? `« lumen modele » propose ${r.conseil.titre} (${r.conseil.taille}), conseillé pour ${machineIci()} de ${ramGB} Go, et le télécharge après votre « oui » ; ou dans Lumen, page Modèles.`
+              : `${r.messages.map(([, t]) => t).join(' ')} Ensuite : « lumen modele ».`
+          warn(`Aucun modèle prêt pour le moteur (dans ${ou})`, conseilTexte)
+        }
         if (!quiet) for (const m of refuses.slice(0, 3)) dim(`${path.basename(m.chemin)} : pas lisible par le moteur`, m.raison ?? 'raison inconnue')
       }
     }
   }
-  // Mode de mémoire conseillé (les mêmes seuils que Lumen pour juger un modèle « Fluide »). Sur PC, le moteur ne fait pas
-  // encore tourner les modèles géants (lot P4) : la mémoire décide seulement de la taille des modèles proposés.
+  // La mémoire décide du modèle conseillé (les mêmes seuils que Lumen pour juger un modèle « Fluide ») ; sur Mac, aussi
+  // du mode de mémoire du moteur pour les modèles géants. Sur PC, le moteur ne fait pas encore tourner les géants (P4).
   if (!quiet && surPc) {
-    dim(`${ramGB} Go de mémoire`, 'Lumen propose, page Modèles, ceux qui tiennent dans cette mémoire')
+    dim(`${ramGB} Go de mémoire`, `${conseilCourt()} ; les autres tenant dans cette mémoire : « lumen modele », ou Lumen, page Modèles`)
   } else if (!quiet) {
-    if (ramGB >= 32) ok(`${ramGB} Go de mémoire`, 'mode Rapide du moteur conseillé (≈ 20 Go pour le modèle)')
-    else if (ramGB >= 24) ok(`${ramGB} Go de mémoire`, 'mode Économe du moteur conseillé (≈ 11 à 14 Go) : Réglages → Mémoire du moteur de Lumen')
-    else dim(`${ramGB} Go de mémoire`, 'un peu juste pour les modèles géants que lit le moteur aujourd’hui (24 Go au moins)')
+    if (ramGB >= 32) ok(`${ramGB} Go de mémoire`, `${conseilCourt()} ; modèles géants : mode Rapide du moteur (≈ 20 Go)`)
+    else if (ramGB >= 24) ok(`${ramGB} Go de mémoire`, `${conseilCourt()} ; modèles géants : mode Économe du moteur (≈ 11 à 14 Go), Réglages → Mémoire du moteur de Lumen`)
+    else dim(`${ramGB} Go de mémoire`, `${conseilCourt()} ; les modèles géants demandent 24 Go au moins`)
   }
   // Le moteur tourne-t-il déjà ? (simple question à son adresse : rien n'est démarré)
   try {
@@ -215,12 +245,12 @@ if (plateforme === 'mac-intel') {
   }
 }
 
-// 5. Espace disque (un modèle géant pèse de 67 à 83 Go)
+// 5. Espace disque (le modèle conseillé tient-il ? un modèle géant pèse de 67 à 83 Go)
 try {
   const st = statfsSync(home)
   const free = Number(st.bavail) * Number(st.bsize)
   if (free < 5 * 2 ** 30) warn(`Seulement ${gb(free)} Go libres`, 'Libérez de l’espace disque : Lumen et ses modèles ont besoin de place.')
-  else if (puceApple && !modelesPrets && free < 77 * 1e9) warn(`${gb(free)} Go libres sur le disque`, 'Le modèle conseillé pèse 66,8 Go : il faut environ 77 Go libres pour le télécharger.')
+  else if ((plateforme === 'mac' || surPc) && !modelesPrets && conseil().disque?.length) warn(`${gb(free)} Go libres sur le disque`, conseil().disque.join(' '))
   else if (!quiet) ok(`${gb(free)} Go libres sur le disque`)
 } catch {
   /* statfs indisponible */

@@ -102,34 +102,44 @@ Les commandes à retenir :
 ## Choisir un modèle
 
 Un **modèle**, c'est le « cerveau » de l'IA : un gros fichier que le moteur fait tourner. Le bon choix dépend surtout
-de la **mémoire** (la RAM) de votre ordinateur. L'installateur choisit pour vous ; voici ce qu'il propose :
+de la **mémoire** (la RAM) de votre ordinateur. L'installateur choisit pour vous le plus capable des modèles qui
+restent fluides sur votre machine, et le télécharge si vous tapez « oui » :
 
-| Votre ordinateur | Modèle proposé | À télécharger | Vitesse de réponse |
-|---|---|---|---|
-| Mac à puce Apple, **32 Go** de mémoire ou plus | Qwen3.8-Flash-Next, mode **Rapide** | 66,8 Go | ≈ 15 mots par seconde |
-| Mac à puce Apple, **24 Go** | Qwen3.8-Flash-Next, mode **Économe** (réglé tout seul) | 66,8 Go | ≈ 12 mots par seconde |
-| Mac à puce Apple, moins de 24 Go | aucun pour l'instant : le modèle que lit le moteur aujourd'hui ralentirait tout le Mac | — | — |
-| Windows, Linux | le moteur arrive (portage en cours) | — | — |
+| Votre ordinateur | Modèle proposé | À télécharger |
+|---|---|---|
+| Mac à puce Apple, **8 Go** | Qwen3.5 4B | 3,4 Go |
+| Mac à puce Apple, **16 ou 24 Go** | Qwen3.5 9B | 6,6 Go |
+| Mac à puce Apple, **32 Go** ou plus | Qwen3.8 27B | 17,5 Go |
+| PC Windows ou Linux, **4 Go** | Qwen3.5 0.8B | 0,7 Go |
+| PC Windows ou Linux, **8 Go** | Qwen3.5 2B | 1,9 Go |
+| PC Windows ou Linux, **16 Go** ou plus | Qwen3.5 4B | 3,4 Go |
 
-Vitesses mesurées sur un Mac M5 de 32 Go. 15 mots par seconde, c'est plus vite que vous ne lisez.
+Tous lisent les images, réfléchissent avant de répondre et savent utiliser des outils. Sur PC, le moteur calcule sur
+le processeur pour l'instant : le modèle proposé reste léger pour répondre vite (les cartes graphiques arrivent).
+Le catalogue complet est le même que dans Lumen (`src/lib/catalogue-moteur.json`).
+
+**Un autre modèle ?** À la question, tapez « liste » : l'installateur montre une courte liste numérotée (le meilleur
+modèle pour le code, la rédaction, le raisonnement, une version non censurée…), et sur un Mac d'au moins 24 Go les
+modèles géants. Tapez un numéro, puis « oui ». Plus tard : `lumen modele`, ou dans Lumen, page **Modèles**.
 
 **Combien de mémoire a mon ordinateur ?**
 - Mac : menu  → **À propos de ce Mac** → ligne « Mémoire ».
 - Windows : **Paramètres → Système → Informations** → « Mémoire RAM installée ».
 - Linux : tapez `free -h` dans un terminal (colonne « total »).
 
-**Et la place sur le disque ?** Le modèle pèse 66,8 Go : gardez environ **77 Go libres** pour le télécharger.
-L'installateur vérifie la place avant de vous proposer quoi que ce soit.
+**Et la place sur le disque ?** Il faut la taille du modèle plus 5 Go de marge. L'installateur vérifie la place
+avant de proposer quoi que ce soit : s'il en manque, il propose un modèle plus petit qui tient.
 
-**Qwen3.8-Flash-Next**, c'est quoi ? Un très grand modèle récent de la famille Qwen (Alibaba), plus de 100 milliards de paramètres :
-il raisonne, écrit du code, utilise des outils et répond très bien en français. La version proposée est publiée par
-SC117 sur Hugging Face. Elle est « abliterated », c'est-à-dire modifiée pour refuser moins de demandes. C'est elle
-qui a servi à construire et à mesurer le moteur. L'installateur vérifie l'empreinte de chaque fichier téléchargé :
-un fichier abîmé ou modifié est refusé.
+**Vérifié, prêt tout seul.** Le téléchargement passe par le moteur de Lumen : l'empreinte SHA-256 de chaque fichier
+est vérifiée (un fichier abîmé ou modifié est refusé), un téléchargement coupé reprend là où il s'était arrêté, et le
+modèle est rangé dans `~/.lumen/modeles` puis préparé : il est prêt dans Lumen sans rien régler.
 
-**D'autres modèles ?** Le moteur sait aussi lire les autres versions de Qwen3.8-Flash-Next, par exemple IQ3_XXS,
-plus précise mais plus lente, ainsi que **CYBER-FROST 3.8** (83 Go). Pour en ajouter un, rangez son fichier dans le
-dossier des modèles (voir plus bas) : il apparaît tout seul dans Lumen.
+**Les modèles géants** (Mac à puce Apple d'au moins 24 Go, jamais proposés d'office) : **Qwen3.8-Flash-Next**
+(66,8 Go), un très grand modèle de la famille Qwen (Alibaba), plus de 100 milliards de paramètres, version
+« abliterated » (modifiée pour refuser moins de demandes) publiée par SC117 sur Hugging Face ; c'est lui qui a servi à
+construire et à mesurer le moteur (≈ 15 mots par seconde sur un Mac M5 de 32 Go, ≈ 12 en mode Économe de 24 à 31 Go,
+réglé tout seul). Aussi : sa version IQ3_XXS, plus précise mais plus lente, et **CYBER-FROST 3.8** (83 Go). Un fichier
+GGUF rangé à la main dans le dossier des modèles (voir plus bas) apparaît aussi tout seul dans Lumen.
 
 ---
 

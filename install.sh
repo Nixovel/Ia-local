@@ -8,9 +8,14 @@
 #  ou, depuis le dossier du dépôt :  ./install.sh
 #
 #  Étapes : machine → Lumen → Node.js (portable) → moteur de Lumen (Mac à puce Apple : Python et MLX dans
-#           moteur/.venv ; Linux : Python et ggml, sur le processeur) → choix du modèle → dépendances et construction
-#           → téléchargement du modèle (seulement si vous avez tapé « oui ») → vérification → commande « lumen » et
-#           raccourcis → lancement.
+#           moteur/.venv ; Linux : Python et ggml, sur le processeur) → modèle conseillé pour cette machine (la seule
+#           question : tapez « oui ») → dépendances et construction → téléchargement du modèle → vérification →
+#           commande « lumen » et raccourcis → lancement.
+#  Le modèle conseillé dépend de la mémoire et de la place sur le disque : le plus capable qui reste fluide ici, dans une
+#  famille que le moteur lit sur ce système (catalogue de Lumen : src/lib/catalogue-moteur.json, conseil :
+#  scripts/conseil-modele.mjs). « liste » ou un numéro en choisit un autre. Il est téléchargé par le moteur
+#  (python -m lumen_moteur.telechargement : empreinte SHA-256 vérifiée, reprise après coupure, rangé dans
+#  ~/.lumen/modeles, préparé tout seul) : il est prêt dans Lumen sans rien régler.
 #  Relançable à volonté : ce qui est déjà en place est gardé, un téléchargement coupé reprend là où il s'était arrêté.
 #  Aucun mot de passe administrateur : tout s'installe dans votre dossier personnel.
 #
@@ -24,8 +29,10 @@
 #    LUMEN_HOME=~/.lumen       dossier d'installation        LUMEN_NO_MODEL=1      ne pas proposer de modèle
 #    LUMEN_NO_LAUNCH=1         ne pas lancer Lumen à la fin   LUMEN_NO_SHORTCUTS=1  ni raccourci ni commande « lumen »
 #    LUMEN_PYTHON=/chemin/python3   Python 3.12 à 3.15 à utiliser pour le moteur (sinon trouvé ou installé tout seul)
-#    LUMEN_MODELES_DIRS        dossiers des modèles, « : » entre deux (~/modeles-geants:~/modeles-ia) ;
-#                              le premier reçoit les téléchargements
+#    LUMEN_MODELES_DIRS        autres dossiers de modèles, « : » entre deux (~/modeles-geants:~/modeles-ia) ; les
+#                              téléchargements vont dans ~/.lumen/modeles
+#  À blanc seulement (essais) : LUMEN_SIMULER_SYSTEME=mac|linux, LUMEN_SIMULER_MEMOIRE_GO=16,
+#    LUMEN_SIMULER_LIBRE_GO=200 : le conseil comme sur cette machine-là
 # ──────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
@@ -42,19 +49,8 @@ NODE_LINE="v24" # Node.js LTS installé si besoin
 PY_PUBLICATION="20261110"
 PY_VERSION="3.13.18"
 
-# Modèle conseillé : Qwen3.8-Flash-Next Q2_0, celui sur lequel le moteur est construit et mesuré. Dépôt et révision
-# figés ; chaque morceau est vérifié (taille et SHA-256) avant d'être rangé. « chemin dans le dépôt, octets, SHA-256 ».
-HF_DEPOT="SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF"
-HF_REVISION="90a3350cd800ec1fe0d1660a38414ad9e985782f"
-MODELE_NOM="Qwen3.8-Flash-Next"
-MODELE_DOSSIER="flash-next-q2_0"
-MODELE_FICHIERS=(
-  "Q2_0/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-Q2_0-00001-of-00002.gguf 38021379872 1620faf21c845524cbe38dcbbaf850b8d155c2299df05d8b7bfb43b642c4647e"
-  "Q2_0/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-Q2_0-00002-of-00002.gguf 28800138432 316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113"
-)
-MODELE_OCTETS=66821518304
-MEMOIRE_MIN_GO=24 # en dessous, même le mode Économe du moteur ne laisse pas assez de mémoire au Mac
-MEMOIRE_RAPIDE_GO=32
+# Les modèles proposés (dépôt et révision figés, fichiers, octets, SHA-256) sont ceux du catalogue de Lumen,
+# src/lib/catalogue-moteur.json, le même que l'interface ; scripts/conseil-modele.mjs y choisit celui de cette machine.
 
 bold=$'\033[1m'; amber=$'\033[38;5;215m'; green=$'\033[32m'; red=$'\033[31m'; dim=$'\033[2m'; reset=$'\033[0m'
 [ -t 1 ] || { bold=; amber=; green=; red=; dim=; reset=; }
@@ -96,8 +92,6 @@ ask_oui() {
   case "$(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]')" in o | oui | y | yes) return 0 ;; *) return 1 ;; esac
 }
 
-taille() { stat -c %s "$1" 2>/dev/null || stat -f %z "$1" 2>/dev/null || echo 0; }
-en_go() { awk -v o="$1" 'BEGIN { printf "%.1f", o / 1e9 }' | tr . ,; }
 sha256_de() { if has sha256sum; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
 en_clair() { case "$1" in "$HOME"/*) printf '~/%s' "${1#"$HOME"/}" ;; *) printf '%s' "$1" ;; esac; } # chemin affiché avec « ~ »
 
@@ -123,9 +117,31 @@ if [ "$OS" = darwin ]; then
   RAM_GB=$(($(sysctl -n hw.memsize) / 1073741824))
   PUCE="$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo "processeur $ARCH")"
 else
-  RAM_GB=$(($(awk '/MemTotal/ {print $2}' /proc/meminfo 2>/dev/null || echo 0) / 1048576))
+  # Arrondie au Go le plus proche, comme « lumen doctor » (le noyau garde une part : 16 Go s'affichent ≈ 15,6 Go)
+  RAM_GB="$(awk '/MemTotal/ { printf "%d", $2 / 1048576 + 0.5; exit }' /proc/meminfo 2>/dev/null || true)"
+  RAM_GB="${RAM_GB:-0}"
   PUCE="$(awk -F': *' '/^model name/ { print $2; exit }' /proc/cpuinfo 2>/dev/null || true)"
   PUCE="${PUCE:-processeur $ARCH}"
+fi
+# À blanc seulement : se comporter comme sur une autre machine, pour essayer le conseil de modèle sans elle
+# (LUMEN_SIMULER_SYSTEME, LUMEN_SIMULER_MEMOIRE_GO, LUMEN_SIMULER_LIBRE_GO). Rien n'est installé à blanc.
+SIM_SYSTEME="" SIM_TEXTE="" LIBRE_SIMULE=""
+if [ "$DRY" = 1 ]; then
+  case "${LUMEN_SIMULER_SYSTEME:-}" in
+    "") ;;
+    linux) SIM_SYSTEME=linux OS=linux MACOS_VERSION=0 OS_NAME="Linux (simulé)" ;;
+    mac) SIM_SYSTEME=mac OS=darwin ARCH=arm64 MACOS_VERSION=15 OS_NAME="macOS (simulé)" ;;
+    *) die "LUMEN_SIMULER_SYSTEME : « mac » ou « linux »." ;;
+  esac
+  [ -z "$SIM_SYSTEME" ] || SIM_TEXTE="système $SIM_SYSTEME"
+  if [ -n "${LUMEN_SIMULER_MEMOIRE_GO:-}" ]; then
+    case "$LUMEN_SIMULER_MEMOIRE_GO" in *[!0-9]*) die "LUMEN_SIMULER_MEMOIRE_GO : un nombre entier de Go." ;; esac
+    RAM_GB="$LUMEN_SIMULER_MEMOIRE_GO" SIM_TEXTE="${SIM_TEXTE:+$SIM_TEXTE, }$RAM_GB Go de mémoire"
+  fi
+  if [ -n "${LUMEN_SIMULER_LIBRE_GO:-}" ]; then
+    case "$LUMEN_SIMULER_LIBRE_GO" in *[!0-9]*) die "LUMEN_SIMULER_LIBRE_GO : un nombre entier de Go." ;; esac
+    LIBRE_SIMULE="$LUMEN_SIMULER_LIBRE_GO" SIM_TEXTE="${SIM_TEXTE:+$SIM_TEXTE, }$LIBRE_SIMULE Go libres"
+  fi
 fi
 # Python portable de cette machine (nom de la cible chez python-build-standalone, empreinte, platform.machine())
 case "$OS-$ARCH" in
@@ -141,7 +157,9 @@ PY_FICHIER="cpython-$PY_VERSION+$PY_PUBLICATION-$PY_CIBLE-install_only.tar.gz"
 PY_URL="https://github.com/astral-sh/python-build-standalone/releases/download/$PY_PUBLICATION/cpython-$PY_VERSION%2B$PY_PUBLICATION-$PY_CIBLE-install_only.tar.gz"
 LIBRE_GO=$(df -Pk "$HOME" 2>/dev/null | awk 'NR == 2 { printf "%d", $4 * 1024 / 1e9 }')
 LIBRE_GO=${LIBRE_GO:-0}
+[ -z "$LIBRE_SIMULE" ] || LIBRE_GO="$LIBRE_SIMULE"
 ok "$OS_NAME · $PUCE · ${RAM_GB} Go de mémoire · ${LIBRE_GO} Go libres sur le disque"
+[ -z "$SIM_TEXTE" ] || warn "Simulation à blanc : $SIM_TEXTE (rien n'est installé)."
 has curl || die "« curl » est nécessaire. Installez-le avec le gestionnaire de paquets de votre système, puis relancez."
 
 # Où le moteur de Lumen sait tourner aujourd'hui
@@ -158,6 +176,7 @@ else
   # Linux : glibc 2.28 ou plus (Ubuntu 20.04, Debian 10, Fedora 29 et plus récents), le minimum des roues de NumPy
   # (manylinux_2_28) et des bibliothèques ggml livrées avec Lumen
   GLIBC="$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}' || true)"
+  [ "$SIM_SYSTEME" != linux ] || GLIBC="2.39" # simulé à blanc : une distribution récente
   if [ -z "$GLIBC" ]; then
     PLATEFORME=linux-sans-glibc
     warn "Le moteur de Lumen demande une distribution Linux à glibc (Ubuntu, Debian, Fedora…) : ici (Alpine ou musl ?), Lumen s'installe sans moteur."
@@ -170,6 +189,8 @@ else
   fi
 fi
 BIBLIOTHEQUE="$HOME/.lumen/modeles" # où Lumen télécharge les modèles du moteur (agent/bibliotheque.ts), sur tous les systèmes
+# Système pour le conseil de modèle (scripts/conseil-modele.mjs) : règle du Mac ou du PC
+case "$PLATEFORME" in mac) SYSTEME_MOTEUR=mac ;; *) SYSTEME_MOTEUR=linux ;; esac
 
 # Dossiers des modèles du moteur (les mêmes que ceux où Lumen les cherche : agent/moteurs.ts)
 IFS=: read -r -a MODELES_DIRS <<<"${LUMEN_MODELES_DIRS:-$HOME/modeles-geants:$HOME/modeles-ia}"
@@ -487,73 +508,194 @@ preparer_moteur() {
 }
 
 # ── 5. Choix du modèle ────────────────────────────────────────────────────────
-# Modèles déjà prêts pour le moteur (noms), d'après sa liste : en-têtes des fichiers seulement, sans MLX
+# Modèles déjà prêts pour le moteur (noms « lumen-… »), d'après sa liste : en-têtes des fichiers seulement, sans MLX.
+# Il lit toujours ~/.lumen/modeles, en plus des dossiers de LUMEN_MODELES_DIRS qui existent. Avec « empreintes » : en
+# plus, une ligne « sha256:<empreinte> » par fichier noté dans leur fiche lumen.json (un modèle repris d'Ollama porte
+# un autre nom que celui du catalogue, mais c'est le même fichier : comme catalogueInstalle dans Lumen).
 modeles_prets() {
   local dirs=() d
   for d in "${MODELES_DIRS[@]}"; do [ -d "$d" ] && dirs+=("$d"); done
-  [ ${#dirs[@]} -gt 0 ] && [ -x "$VENV/bin/python" ] || return 0
-  (cd "$MOTEUR_DIR" && "$VENV/bin/python" -m lumen_moteur --lister "${dirs[@]}" 2>/dev/null) |
+  [ -x "$VENV/bin/python" ] || return 0
+  [ ${#dirs[@]} -gt 0 ] || [ -d "$BIBLIOTHEQUE" ] || return 0
+  (cd "$MOTEUR_DIR" && "$VENV/bin/python" -m lumen_moteur --lister ${dirs[@]+"${dirs[@]}"} 2>/dev/null) |
     "$VENV/bin/python" -c 'import json, sys
 for m in json.load(sys.stdin)["modeles"]:
-    if m.get("pris_en_charge"): print(m["nom"])' 2>/dev/null || true
+    if not m.get("pris_en_charge") or m.get("embeddings"):
+        continue
+    print(m["nom"])
+    if sys.argv[1:] == ["empreintes"] and m.get("fiche"):
+        try:
+            empreintes = (json.load(open(m["fiche"], encoding="utf-8")).get("sha256") or {}).values()
+        except (OSError, ValueError, AttributeError):
+            empreintes = ()
+        for e in empreintes:
+            print("sha256:" + str(e).lower())' "$@" 2>/dev/null || true
 }
 
-deja_telecharge() { # octets du modèle conseillé déjà sur le disque (morceaux finis ou commencés)
-  local n=0 ligne chemin f
-  for ligne in "${MODELE_FICHIERS[@]}"; do
-    chemin="${ligne%% *}"
-    f="${MODELES_DIRS[0]}/$MODELE_DOSSIER/${chemin##*/}"
-    if [ -f "$f" ]; then n=$((n + $(taille "$f"))); elif [ -f "$f.part" ]; then n=$((n + $(taille "$f.part"))); fi
-  done
-  echo "$n"
+# Node.js de Lumen (déjà installé, ou portable dans ~/.lumen/node) : il lit le catalogue pour le conseil
+trouver_node() {
+  if has node && node_ok node; then return 0; fi
+  if [ -x "$NODE_DIR/bin/node" ] && node_ok "$NODE_DIR/bin/node"; then export PATH="$NODE_DIR/bin:$PATH"; return 0; fi
+  return 1
 }
 
+# Réponse tapée sur le terminal (même avec « curl | bash »), en minuscules, dans REPONSE ; code 2 : pas de terminal
+demander() {
+  REPONSE=""
+  { printf '  %s %s[%s]%s ' "$1" "$dim" "$2" "$reset" >/dev/tty; } 2>/dev/null || return 2
+  read -r REPONSE </dev/tty 2>/dev/null || REPONSE=""
+  REPONSE="$(printf '%s' "$REPONSE" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+}
+
+# Ce que propose scripts/conseil-modele.mjs (format tsv) : une case par modèle, dans l'ordre de la liste (n° 1 en
+# premier : le conseil, s'il y en a un)
 A_TELECHARGER=0
 MODE_MEMOIRE=""
-choisir_modele() {
-  [ "$PLATEFORME" = mac ] || return 0
-  step "Modèle d'IA"
-  if [ "${LUMEN_NO_MODEL:-}" = 1 ]; then info "Aucun modèle proposé (LUMEN_NO_MODEL=1)."; return 0; fi
-  local prets
-  prets="$(modeles_prets)"
-  if [ -n "$prets" ]; then
-    ok "Le moteur a déjà $(printf '%s\n' "$prets" | wc -l | tr -d ' ') modèle(s) prêt(s) : $(printf '%s\n' "$prets" | sed 's/^/lumen\//' | paste -sd ',' - | sed 's/,/, /g')"
+MODELE_TITRE="" MODELE_TAILLE="" MODELE_DOSSIER="" MODELE_ARGS=""
+L_ROLE=() L_TITRE=() L_TAILLE=() L_RESTE=() L_RESTE_TXT=() L_NOM=() L_USAGE=() L_DESC=() L_GEANT=() L_PLACE=()
+L_BESOIN=() L_DOSSIER=() L_MEMOIRE=() L_ARGS=() L_SHA=() L_MESSAGES=()
+PRETS="" PRETS_SHA=""
+
+lire_conseil() {
+  local ligne num role titre taille reste reste_txt nom usage desc geant place besoin dossier memoire args sha
+  while IFS= read -r ligne; do
+    case "$ligne" in
+      '') ;;
+      '#'*) L_MESSAGES+=("${ligne#\#}") ;;
+      *)
+        IFS=$'\t' read -r num role titre taille reste reste_txt nom usage desc geant place besoin dossier memoire args sha <<<"$ligne"
+        L_ROLE+=("$role") L_TITRE+=("$titre") L_TAILLE+=("$taille") L_RESTE+=("$reste") L_RESTE_TXT+=("$reste_txt")
+        L_NOM+=("$nom") L_USAGE+=("$usage") L_DESC+=("$desc") L_GEANT+=("$geant") L_PLACE+=("$place")
+        L_BESOIN+=("$besoin") L_DOSSIER+=("$dossier") L_MEMOIRE+=("$memoire") L_ARGS+=("$args") L_SHA+=("$sha")
+        ;;
+    esac
+  done <<<"$1"
+}
+
+# Le modèle n° $1 + 1 de la liste est-il déjà prêt ? Même nom, ou même fichier (empreinte de son premier fichier)
+est_pret() {
+  [ -n "$PRETS_SHA" ] || return 1
+  printf '%s\n' "$PRETS_SHA" | grep -qxF -e "${L_NOM[$1]}" -e "sha256:${L_SHA[$1]}"
+}
+
+afficher_liste() {
+  local i marque
+  printf '\n'
+  for i in "${!L_TITRE[@]}"; do
+    marque=""
+    if est_pret "$i"; then marque=" · déjà prêt"; fi
+    [ "${L_PLACE[$i]}" = 1 ] || marque="$marque · il faut ${L_BESOIN[$i]} libres"
+    printf '  %2d. %s%s%s (%s) · %s%s %s— %s%s\n' "$((i + 1))" "$bold" "${L_TITRE[$i]}" "$reset" "${L_TAILLE[$i]}" \
+      "${L_USAGE[$i]}" "$marque" "$dim" "${L_DESC[$i]}" "$reset"
+  done
+  info "Tous les modèles du catalogue : dans Lumen, page Modèles."
+}
+
+# Retient le modèle n° $1 de la liste pour le téléchargement (fait après la préparation de Lumen)
+retenir() {
+  local i=$(($1 - 1))
+  if est_pret "$i"; then ok "${L_TITRE[$i]} est déjà prêt : rien à télécharger."; return 0; fi
+  if [ "${L_PLACE[$i]}" != 1 ]; then
+    warn "Pas assez de place pour ${L_TITRE[$i]} : il faut ${L_BESOIN[$i]} libres sur le disque (le modèle et une marge)."
+    info "Libérez de l'espace, puis tapez « lumen modele »."
     return 0
   fi
-  if [ "$RAM_GB" -lt "$MEMOIRE_MIN_GO" ]; then
-    warn "Votre Mac a ${RAM_GB} Go de mémoire. Le modèle que lit le moteur aujourd'hui ($MODELE_NOM) en demande au moins $MEMOIRE_MIN_GO :"
-    info "il n'est pas proposé, pour ne pas ralentir tout le Mac. Lumen s'installe quand même."
-    return 0
+  A_TELECHARGER=1
+  MODELE_TITRE="${L_TITRE[$i]}" MODELE_TAILLE="${L_RESTE_TXT[$i]}" MODELE_DOSSIER="${L_DOSSIER[$i]}" MODELE_ARGS="${L_ARGS[$i]}"
+  if [ "${L_GEANT[$i]}" = 1 ] && [ "${L_MEMOIRE[$i]}" != - ]; then MODE_MEMOIRE="${L_MEMOIRE[$i]}"; fi
+  if [ "$MODE" = modele ]; then ok "D'accord : le téléchargement commence."; else ok "D'accord : le téléchargement se fera après la préparation de Lumen."; fi
+}
+
+# Un autre modèle : la liste, un numéro, puis « oui ». $1 : numéro déjà tapé (ou vide).
+choisir_dans_liste() {
+  local n=${#L_TITRE[@]} choix="$1" reponse=0 i
+  afficher_liste
+  if [ -z "$choix" ]; then
+    demander "Numéro du modèle (Entrée : aucun) :" "1-$n" || { info "Rien n'est téléchargé. Plus tard : « lumen modele »."; return 0; }
+    choix="$REPONSE"
   fi
-  if [ "$RAM_GB" -ge "$MEMOIRE_RAPIDE_GO" ]; then MODE_MEMOIRE=rapide; else MODE_MEMOIRE=econome; fi
-  local deja reste besoin
-  deja="$(deja_telecharge)"
-  reste=$((MODELE_OCTETS - deja))
-  besoin=$(((reste + 999999999) / 1000000000 + 10))
-  printf '\n  Conseillé pour votre Mac (%s Go de mémoire) : %s%s%s\n' "$RAM_GB" "$bold" "$MODELE_NOM" "$reset"
-  info "Un modèle « mélange d'experts » de plus de 100 milliards de paramètres. Le moteur n'en garde qu'une partie en mémoire"
-  if [ "$MODE_MEMOIRE" = rapide ]; then
-    info "et lit le reste sur le disque : ≈ 20 Go de mémoire en mode Rapide, ≈ 15 mots par seconde (mesuré sur un Mac M5)."
-  else
-    info "et lit le reste sur le disque : mode Économe (≈ 11 à 14 Go de mémoire), ≈ 12 mots par seconde (mesuré sur un Mac M5)."
-  fi
-  info "Version « abliterated » (modifiée pour refuser moins de demandes) publiée par $HF_DEPOT sur Hugging Face."
-  info "Taille : $(en_go "$MODELE_OCTETS") Go$( [ "$deja" -gt 0 ] && printf ' (déjà %s Go téléchargés : la suite reprend là)' "$(en_go "$deja")" ) ; de 20 minutes à quelques heures selon la connexion."
-  if [ "$LIBRE_GO" -lt "$besoin" ]; then
-    warn "Pas assez de place : il faut ${besoin} Go libres (le modèle et une marge), le disque en a ${LIBRE_GO}."
-    info "Libérez de l'espace, puis tapez « lumen modele » pour le télécharger."
-    return 0
-  fi
-  local reponse=0
-  ask_oui "Télécharger $MODELE_NOM ($(en_go "$reste") Go) dans $(en_clair "${MODELES_DIRS[0]}/$MODELE_DOSSIER") ? Tapez « oui » pour confirmer :" || reponse=$?
+  case "$choix" in '' | *[!0-9]*) info "Rien n'est téléchargé. Plus tard : « lumen modele »."; return 0 ;; esac
+  if [ "$choix" -lt 1 ] || [ "$choix" -gt "$n" ]; then warn "Pas de modèle n° $choix : rien n'est téléchargé. Plus tard : « lumen modele »."; return 0; fi
+  i=$((choix - 1))
+  if est_pret "$i" || [ "${L_PLACE[$i]}" != 1 ]; then retenir "$choix"; return 0; fi
+  [ "${L_GEANT[$i]}" != 1 ] || info "Modèle géant : le moteur en garde une partie en mémoire et lit le reste sur le disque ; long à télécharger (de 30 minutes à quelques heures)."
+  ask_oui "Télécharger ${L_TITRE[$i]} (${L_RESTE_TXT[$i]}) ? Tapez « oui » pour confirmer :" || reponse=$?
   case "$reponse" in
-    0) A_TELECHARGER=1; ok "D'accord : le téléchargement se fera après la préparation de Lumen." ;;
-    2) info "Pas de terminal pour vous le demander : rien n'est téléchargé. Plus tard : « lumen modele »." ;;
-    *) info "Rien n'est téléchargé. Pour le faire plus tard : « lumen modele »." ;;
+    0) retenir "$choix" ;;
+    *) info "Rien n'est téléchargé. Plus tard : « lumen modele »." ;;
   esac
 }
 
-# Mode Économe enregistré pour le moteur sur les Mac de 24 à 31 Go (si vous n'avez pas déjà choisi) ; Réglages le change
+# Le modèle conseillé pour cette machine (mémoire, place sur le disque, familles que le moteur lit sur ce système),
+# téléchargé seulement après un « oui » tapé ; « liste » ou un numéro en choisit un autre.
+choisir_modele() {
+  case "$PLATEFORME" in mac | linux) ;; *) return 0 ;; esac
+  step "Modèle d'IA"
+  if [ "${LUMEN_NO_MODEL:-}" = 1 ]; then info "Aucun modèle proposé (LUMEN_NO_MODEL=1)."; return 0; fi
+  PRETS_SHA="$(modeles_prets empreintes)"
+  PRETS="$(printf '%s\n' "$PRETS_SHA" | grep -v '^sha256:' || true)"
+  if [ -n "$PRETS" ]; then
+    ok "Le moteur a déjà $(printf '%s\n' "$PRETS" | wc -l | tr -d ' ') modèle(s) prêt(s) : $(printf '%s\n' "$PRETS" | sed 's/^/lumen\//' | paste -sd ',' - | sed 's/,/, /g')"
+    if [ "$MODE" != modele ]; then info "Pour en ajouter un : « lumen modele »."; return 0; fi
+  fi
+  local outil="$APP_DIR/scripts/conseil-modele.mjs" sortie code=0
+  if [ ! -f "$outil" ] || ! trouver_node; then
+    if [ "$DRY" = 1 ]; then
+      would "proposerait le modèle conseillé pour ${RAM_GB} Go de mémoire (catalogue de Lumen, lu une fois Lumen et Node.js en place)"
+    else
+      warn "Conseil de modèle impossible (${outil##*/} ou Node.js introuvable) : Lumen s'installe sans modèle."
+      info "Plus tard : « lumen modele », ou dans Lumen, page Modèles."
+    fi
+    return 0
+  fi
+  sortie="$(node "$outil" --systeme "$SYSTEME_MOTEUR" --memoire "$RAM_GB" ${LIBRE_SIMULE:+--libre "$LIBRE_SIMULE"} --format tsv 2>&1)" || code=$?
+  if [ "$code" != 0 ]; then
+    warn "Conseil de modèle impossible : $(printf '%s\n' "$sortie" | tail -1)"
+    info "Plus tard : « lumen modele », ou dans Lumen, page Modèles."
+    return 0
+  fi
+  lire_conseil "$sortie"
+  local m texte
+  for m in ${L_MESSAGES[@]+"${L_MESSAGES[@]}"}; do
+    texte="${m#*$'\t'}"
+    case "$m" in avertissement*) warn "$texte" ;; *) info "$texte" ;; esac
+  done
+  if [ ${#L_TITRE[@]} -eq 0 ]; then info "Lumen s'installe quand même. Plus tard : « lumen modele »."; return 0; fi
+  if [ "${L_ROLE[0]}" != conseil ]; then
+    # Aucun modèle ne tient sur le disque : la liste, pour savoir combien de place libérer
+    afficher_liste
+    return 0
+  fi
+  local machine="votre PC"
+  [ "$SYSTEME_MOTEUR" != mac ] || machine="votre Mac"
+  printf '\n  Conseillé pour %s (%s Go de mémoire) : %s%s%s (%s)\n' "$machine" "$RAM_GB" "$bold" "${L_TITRE[0]}" "$reset" "${L_TAILLE[0]}"
+  info "${L_DESC[0]}"
+  if est_pret 0; then
+    ok "Il est déjà prêt dans Lumen."
+  else
+    info "Fluide sur cette machine ; téléchargé depuis Hugging Face, vérifié (SHA-256), rangé dans $(en_clair "${L_DOSSIER[0]}")"
+    info "et préparé tout seul : prêt dans Lumen sans rien régler."
+    [ "${L_RESTE_TXT[0]}" = "${L_TAILLE[0]}" ] || info "Déjà en partie téléchargé : il reste ${L_RESTE_TXT[0]}, la suite reprend là où elle s'était arrêtée."
+  fi
+  if [ "$DRY" = 1 ]; then would "proposerait aussi, avec « liste » :"; afficher_liste; fi
+  local reponse=0
+  if est_pret 0; then
+    [ "$MODE" = modele ] || return 0
+    demander "Tapez « liste » pour télécharger un autre modèle, ou Entrée pour terminer :" "liste/Entrée" || reponse=$?
+  else
+    demander "Télécharger ${L_TITRE[0]} (${L_RESTE_TXT[0]}) ? Tapez « oui » pour confirmer, ou « liste » pour en choisir un autre :" "oui/Non/liste" || reponse=$?
+  fi
+  if [ "$reponse" = 2 ]; then info "Pas de terminal pour vous le demander : rien n'est téléchargé. Plus tard : « lumen modele »."; return 0; fi
+  case "$REPONSE" in
+    o | oui | y | yes) if est_pret 0; then info "Rien à télécharger."; else retenir 1; fi ;;
+    l | liste | a | autre | autres) choisir_dans_liste "" ;;
+    '' | *[!0-9]*) info "Rien n'est téléchargé. Plus tard : « lumen modele »." ;;
+    *) choisir_dans_liste "$REPONSE" ;;
+  esac
+}
+
+# Mode Économe enregistré pour le moteur quand un modèle géant est choisi sur un Mac de 24 à 31 Go (si vous n'avez pas
+# déjà choisi) ; Réglages le change
 regler_memoire() {
   [ "$MODE_MEMOIRE" = econome ] || return 0
   local f="${LUMEN_ETAT_DIR:-$HOME/.lumen}/moteurs.json"
@@ -590,40 +732,32 @@ construire() {
 }
 
 # ── 7. Téléchargement du modèle (seulement après un « oui ») ───────────────────
+# Par le moteur lui-même, comme la page Modèles de Lumen (moteur/lumen_moteur/telechargement.py) : place sur le disque
+# vérifiée avant de commencer, empreintes SHA-256 du catalogue comparées à Hugging Face puis au fichier reçu, reprise
+# après une coupure (relancer « lumen modele » reprend là où il s'est arrêté), rangé dans ~/.lumen/modeles/<modèle>/ et
+# préparé (fiche lumen.json) : le modèle est prêt dans Lumen sans rien régler.
 telecharger_modele() {
   [ "$A_TELECHARGER" = 1 ] || return 0
-  step "Téléchargement de $MODELE_NOM"
-  local dossier="${MODELES_DIRS[0]}/$MODELE_DOSSIER" ligne chemin octets sha nom dest part url essai code garder=""
-  run mkdir -p "$dossier"
+  step "Téléchargement de $MODELE_TITRE ($MODELE_TAILLE)"
+  local args=() garder="" code=0
+  read -r -a args <<<"$MODELE_ARGS"
+  if [ "$DRY" = 1 ]; then
+    would "python -m lumen_moteur.telechargement ${args[0]} … --lisible (dans $(en_clair "$MOTEUR_DIR"))"
+    would "  place vérifiée, empreintes SHA-256 du catalogue, reprise après coupure, rangé dans $(en_clair "$MODELE_DOSSIER"), préparé pour Lumen"
+    return 0
+  fi
+  if [ ! -x "$VENV/bin/python" ]; then
+    warn "Le moteur n'est pas installé : rien n'est téléchargé. Relancez l'installation, puis tapez « lumen modele »."
+    return 0
+  fi
   [ "$OS" = darwin ] && has caffeinate && garder="caffeinate -i" # le Mac ne se met pas en veille pendant le téléchargement
-  for ligne in "${MODELE_FICHIERS[@]}"; do
-    read -r chemin octets sha <<<"$ligne"
-    nom="${chemin##*/}"
-    dest="$dossier/$nom"
-    part="$dest.part"
-    if [ -f "$dest" ] && [ "$(taille "$dest")" = "$octets" ]; then ok "$nom : déjà là"; continue; fi
-    if [ "$DRY" = 1 ]; then would "téléchargerait $nom ($(en_go "$octets") Go), puis vérifierait sa taille et son empreinte SHA-256"; continue; fi
-    url="https://huggingface.co/$HF_DEPOT/resolve/$HF_REVISION/$chemin"
-    info "$nom ($(en_go "$octets") Go)"
-    essai=0
-    while [ "$(taille "$part")" != "$octets" ]; do
-      essai=$((essai + 1))
-      [ "$essai" -le 30 ] || die "La connexion a coupé trop souvent. Tapez « lumen modele » : le téléchargement reprendra là où il s'est arrêté."
-      if [ "$essai" -gt 1 ]; then warn "Connexion coupée : reprise dans 10 s…"; sleep 10; fi
-      [ "$(taille "$part")" -le "$octets" ] || rm -f "$part" # plus gros que prévu : on repart de zéro
-      code=0
-      $garder curl -fL -C - $PROGRESS --connect-timeout 30 --speed-limit 10000 --speed-time 120 "$url" -o "$part" || code=$?
-      [ "$code" != 22 ] || die "Hugging Face refuse le fichier ($url). Réessayez plus tard avec « lumen modele »."
-    done
-    info "Vérification de l'empreinte (une à trois minutes)…"
-    if [ "$(sha256_de "$part")" != "$sha" ]; then
-      rm -f "$part"
-      die "Empreinte de $nom incorrecte : le fichier est abîmé, il a été supprimé. Tapez « lumen modele » pour recommencer."
-    fi
-    mv "$part" "$dest"
-    ok "$nom : téléchargé et vérifié"
-  done
-  [ "$DRY" = 1 ] || ok "$MODELE_NOM est prêt : dans Lumen, choisissez « lumen/lumen-qwen3.8-flash-next-gsq-rco-abliterated-q2_0 »."
+  info "De quelques minutes à quelques heures selon la taille et la connexion ; Ctrl+C l'arrête, « lumen modele » le reprend."
+  (cd "$MOTEUR_DIR" && $garder "$VENV/bin/python" -m lumen_moteur.telechargement "${args[@]}" --lisible) || code=$?
+  case "$code" in
+    0) ok "$MODELE_TITRE est prêt : dans Lumen, choisissez « $MODELE_TITRE »." ;;
+    130) warn "Téléchargement interrompu : « lumen modele » le reprendra là où il s'est arrêté." ;;
+    *) warn "Le téléchargement n'a pas abouti (raison ci-dessus) : « lumen modele » le reprendra là où il s'est arrêté." ;;
+  esac
 }
 
 # ── 8. Vérification ───────────────────────────────────────────────────────────
@@ -726,11 +860,7 @@ DESKTOP
 if [ "$MODE" = modele ]; then
   # « lumen modele » : seulement le moteur (vérifié, réparé si besoin), le choix du modèle et son téléchargement
   preparer_moteur
-  if [ "$PLATEFORME" = linux ]; then
-    printf '\n  Choisissez et téléchargez vos modèles dans Lumen (page Modèles) : une fois téléchargés, le moteur les reconnaît tout seul.\n\n'
-    exit 0
-  fi
-  if [ "$PLATEFORME" != mac ]; then
+  if [ "$PLATEFORME" != mac ] && [ "$PLATEFORME" != linux ]; then
     printf '\n  Aucun modèle à télécharger tant que le moteur ne fonctionne pas sur ce système.\n\n'
     exit 0
   fi
@@ -757,8 +887,9 @@ if [ "$DRY" = 1 ]; then
 fi
 printf '\n%s  Lumen est installé.%s\n' "$green$bold" "$reset"
 info "Lancer plus tard : « lumen » dans un nouveau terminal, ou l'application Lumen. Vérifier : « lumen doctor »."
-[ "$PLATEFORME" = mac ] && [ "$A_TELECHARGER" != 1 ] && [ -z "$(modeles_prets)" ] && info "Ajouter un modèle : « lumen modele »."
-[ "$PLATEFORME" = linux ] && info "Ajouter un modèle : dans Lumen, page Modèles ; une fois téléchargé, le moteur le reconnaît tout seul."
+if { [ "$PLATEFORME" = mac ] || [ "$PLATEFORME" = linux ]; } && [ "$A_TELECHARGER" != 1 ] && [ -z "$(modeles_prets)" ]; then
+  info "Ajouter un modèle : « lumen modele » (le modèle conseillé pour cette machine), ou dans Lumen, page Modèles."
+fi
 if [ "${LUMEN_NO_LAUNCH:-}" != 1 ] && [ "${LUMEN_NO_SHORTCUTS:-}" != 1 ]; then
   exec "$LUMEN_HOME/bin/lumen"
 fi

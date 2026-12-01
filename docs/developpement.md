@@ -58,17 +58,23 @@ Réglages lus par Lumen pour démarrer le moteur (détails en tête de `agent/mo
      dans le script) dans `~/.lumen/python` ; puis `moteur/.venv` avec les paquets de `requirements-mac.txt`
      (paquets déjà compilés seulement). Rien n'est refait si tout est déjà aux bonnes versions ; un environnement
      abîmé est recréé. Les dossiers `~/modeles-geants` et `~/modeles-ia` sont créés.
-   - Linux (`moteur_linux`) et Windows (`Install-MoteurWindows`) : **portage en cours** ; la fonction explique la
-     situation et n'installe rien.
+   - Linux (`moteur_linux`) et Windows (`Install-MoteurWindows`) : Python 3.13 portable, `moteur/.venv` aux versions
+     de `requirements-<système>.txt`, bibliothèques ggml livrées (vérifiées par SHA-256) : calcul sur le processeur.
    - Mac Intel ou macOS trop ancien : message clair, pas de moteur.
-5. **Choix du modèle** (Mac à puce Apple seulement, si aucun modèle n'est déjà prêt) : Qwen3.8-Flash-Next Q2_0 dès
-   24 Go de mémoire, si le disque a assez de place. Taille affichée ; téléchargé **seulement si la personne tape
-   « oui »** dans le terminal (Entrée, « non » ou pas de terminal : rien n'est téléchargé). De 24 à 31 Go, le mode
-   Économe est enregistré dans `~/.lumen/moteurs.json` s'il n'y a pas déjà un choix.
+5. **Choix du modèle** (Mac à puce Apple, Linux et Windows ; si aucun modèle n'est déjà prêt, ou toujours avec
+   `--modele`) : `scripts/conseil-modele.mjs` lit le catalogue partagé avec l'interface (`src/lib/catalogue-moteur.json`)
+   et les architectures que le moteur accepte sur ce système (`ARCHITECTURES_F` sur Mac, `ARCHITECTURES_GGML` sur PC,
+   dans `moteur/lumen_moteur/catalogue.py`). Il propose le dernier modèle de `echelle` (Qwen3.5 0.8B → Qwen3.8 27B) qui
+   reste « Fluide » avec la règle de l'interface (`budget()` de `hardware.ts`) et qui tient sur le disque (taille + 5 Go),
+   jamais un géant ; « liste » ou un numéro choisit dans une courte liste (meilleur modèle par usage, non censuré,
+   géants sur Mac ≥ 24 Go). Téléchargé **seulement si la personne tape « oui »** (Entrée, « non » ou pas de terminal :
+   rien). Un modèle déjà prêt (même nom, ou même empreinte : repris d'Ollama) n'est pas reproposé. Géant choisi de
+   24 à 31 Go : mode Économe enregistré dans `~/.lumen/moteurs.json` s'il n'y a pas déjà un choix.
 6. **Dépendances et construction** : `npm ci` puis `npm run build` (journal : `~/.lumen/build.log`).
-7. **Téléchargement du modèle** (après un « oui ») : dépôt Hugging Face et révision figés, chaque morceau téléchargé
-   en `.part` (reprise après coupure, Mac gardé éveillé par `caffeinate`), puis vérifié (taille et SHA-256) avant
-   d'être rangé dans `~/modeles-geants/flash-next-q2_0/`.
+7. **Téléchargement du modèle** (après un « oui ») : `python -m lumen_moteur.telechargement <source figée> --sha256
+   NOM=EMPREINTE… --lisible`, comme la page Modèles : place vérifiée, empreintes du catalogue comparées à Hugging Face
+   puis au fichier, reprise après coupure (Mac gardé éveillé par `caffeinate`), rangé dans `~/.lumen/modeles/<modèle>/`
+   et préparé (fiche `lumen.json`).
 8. **Vérification** : `node scripts/doctor.mjs --quiet`.
 9. **Raccourcis** : commande `lumen` (`~/.lumen/bin/lumen`, ajoutée au PATH par une ligne `# lumen-path` dans
    `~/.zshrc` / `~/.bashrc`), application `~/Applications/Lumen.app` (Mac), entrée du menu des applications (Linux),
@@ -136,6 +142,9 @@ install.sh, install.ps1   installateurs
 ## Ce qui a été testé
 
 - Moteur : Mac M5 de 32 Go (macOS 27) avec Qwen3.8-Flash-Next et CYBER-FROST 3.8 ; voir `moteur/README.md`.
+- Conseil de modèle (lot U2) : à blanc pour Mac et Linux simulés (`LUMEN_SIMULER_SYSTEME`, `LUMEN_SIMULER_MEMOIRE_GO`,
+  `LUMEN_SIMULER_LIBRE_GO`) de 4 à 64 Go, dans un compte vide (`HOME` temporaire), réponses tapées avec `expect`
+  (« oui », « liste » puis un numéro, un géant, numéro faux, refus, disque juste ou plein), bash 3.2 de macOS.
 - `install.sh` : à blanc (`--dry-run`) sur Mac (moteur déjà prêt, et moteur absent), Linux simulé, question du modèle
   (« oui », « non », Entrée, pas de terminal), et téléchargement réel contre un serveur local (premier téléchargement,
   relance, reprise d'un morceau coupé, morceau abîmé refusé), avec le bash 3.2 de macOS.

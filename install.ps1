@@ -7,15 +7,23 @@
 #  ou, depuis le dossier du dépôt :  powershell -ExecutionPolicy Bypass -File install.ps1
 #
 #  Étapes : machine → Lumen → Node.js (portable, sans droits admin) → moteur de Lumen (Python portable et ggml, sur le
-#           processeur) → dépendances et construction → vérification → raccourcis → lancement.
+#           processeur) → modèle conseillé pour ce PC (la seule question : tapez « oui ») → dépendances et construction
+#           → téléchargement du modèle → vérification → raccourcis → lancement.
+#  Le modèle conseillé dépend de la mémoire et de la place sur le disque : le plus capable qui reste fluide sur le
+#  processeur, dans une famille que le moteur lit sous Windows (catalogue de Lumen : src\lib\catalogue-moteur.json,
+#  conseil : scripts\conseil-modele.mjs, comme install.sh). « liste » ou un numéro en choisit un autre. Il est téléchargé
+#  par le moteur (python -m lumen_moteur.telechargement : empreinte SHA-256 vérifiée, reprise après coupure, rangé dans
+#  %USERPROFILE%\.lumen\modeles, préparé tout seul) : il est prêt dans Lumen sans rien régler.
 #  Relançable à volonté : ce qui est déjà en place est gardé. Aucun droit administrateur n'est demandé.
-#  Ensuite : un modèle téléchargé dans Lumen (page Modèles) est reconnu tout seul par le moteur.
 #
 #  Options :
 #    --dry-run   à blanc : montre ce qui serait fait, sans rien installer ni écrire ($env:LUMEN_DRY_RUN = '1' avec irm | iex)
+#    --modele    seulement le moteur, le choix et le téléchargement du modèle (c'est ce que fait « lumen modele »)
 #  Variables d'environnement (ex. $env:LUMEN_NO_LAUNCH = '1') :
 #    LUMEN_REPO, LUMEN_BRANCH, LUMEN_HOME, LUMEN_NO_LAUNCH, LUMEN_NO_SHORTCUTS, LUMEN_DRY_RUN
+#    LUMEN_NO_MODEL = '1'   ne pas proposer de modèle
 #    LUMEN_PYTHON   python.exe 3.12 à 3.15 à utiliser pour le moteur (sinon Python portable, installé tout seul)
+#    À blanc seulement (essais) : LUMEN_SIMULER_MEMOIRE_GO, LUMEN_SIMULER_LIBRE_GO : le conseil comme sur ce PC-là
 # ──────────────────────────────────────────────────────────────────────────────
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue' # les barres de progression ralentissent beaucoup les téléchargements
@@ -27,6 +35,7 @@ $Repo = Opt 'LUMEN_REPO' 'Nixovel/Ia-local'
 $Branch = Opt 'LUMEN_BRANCH' 'main'
 $LumenHome = Opt 'LUMEN_HOME' (Join-Path $env:LOCALAPPDATA 'Lumen')
 $DryRun = ($env:LUMEN_DRY_RUN -eq '1') -or (@($args) -contains '--dry-run') -or (@($args) -contains '-DryRun')
+$ModeModele = (@($args) -contains '--modele') -or (@($args) -contains '--modèle') -or (@($args) -contains '-Modele')
 
 function Step($t) { Write-Host "`n> $t" -ForegroundColor Yellow }
 function Ok($t) { Write-Host "  [OK] $t" -ForegroundColor Green }
@@ -47,7 +56,21 @@ $arch = switch ($env:PROCESSOR_ARCHITECTURE) { 'ARM64' { 'arm64' } 'AMD64' { 'x6
 $osName = (Get-CimInstance Win32_OperatingSystem).Caption
 $ramGB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
 try { $freeGB = [math]::Round((Get-PSDrive -Name $env:SystemDrive.Substring(0, 1)).Free / 1GB) } catch { $freeGB = '?' }
+# À blanc seulement : le conseil de modèle comme sur un autre PC (LUMEN_SIMULER_MEMOIRE_GO, LUMEN_SIMULER_LIBRE_GO)
+$LibreSimule = $null
+$Simulation = @()
+if ($DryRun) {
+  if ($env:LUMEN_SIMULER_MEMOIRE_GO) {
+    if ($env:LUMEN_SIMULER_MEMOIRE_GO -notmatch '^\d+$') { Die 'LUMEN_SIMULER_MEMOIRE_GO : un nombre entier de Go.' }
+    $ramGB = [int]$env:LUMEN_SIMULER_MEMOIRE_GO; $Simulation += "$ramGB Go de mémoire"
+  }
+  if ($env:LUMEN_SIMULER_LIBRE_GO) {
+    if ($env:LUMEN_SIMULER_LIBRE_GO -notmatch '^\d+$') { Die 'LUMEN_SIMULER_LIBRE_GO : un nombre entier de Go.' }
+    $LibreSimule = [int]$env:LUMEN_SIMULER_LIBRE_GO; $freeGB = $LibreSimule; $Simulation += "$LibreSimule Go libres"
+  }
+}
 Ok "$osName - processeur $arch - $ramGB Go de mémoire - $freeGB Go libres sur le disque"
+if ($Simulation.Count) { Warn "Simulation à blanc : $($Simulation -join ', ') (rien n'est installé)." }
 # Processeur réel, pour le moteur : ce PowerShell peut tourner en émulation x64 sur un PC ARM64 (Snapdragon)
 $archMoteur = $arch
 try {
@@ -62,6 +85,11 @@ $here = $PSScriptRoot
 if ($here -and (Test-Path (Join-Path $here 'package.json')) -and (Select-String -Path (Join-Path $here 'package.json') -Pattern '"name": "lumen"' -Quiet)) {
   $AppDir = $here
   Ok "Dossier du dépôt : $AppDir"
+} elseif ($ModeModele) {
+  # « lumen modele » : Lumen doit déjà être installé ; il n'est pas mis à jour ici
+  $AppDir = Join-Path $LumenHome 'app'
+  if (-not (Test-Path (Join-Path $AppDir 'package.json'))) { Die "Lumen n'est pas encore installé : lancez d'abord l'installation complète." }
+  Ok "Lumen : $AppDir"
 } else {
   $AppDir = Join-Path $LumenHome 'app'
   if ($DryRun) {
@@ -345,7 +373,186 @@ function Install-MoteurWindows {
 }
 Install-MoteurWindows
 
-# ── 5. Dépendances et construction ────────────────────────────────────────────
+# ── 5. Modèle d'IA ────────────────────────────────────────────────────────────
+# Le modèle conseillé pour ce PC (scripts\conseil-modele.mjs, le même conseil qu'install.sh) : mémoire, place sur le
+# disque, et familles que le moteur lit sous Windows (ARCHITECTURES_GGML de moteur\lumen_moteur\catalogue.py ; le
+# moteur calcule sur le processeur). Téléchargé seulement après un « oui » tapé ; « liste » ou un numéro en choisit un
+# autre. Jamais un modèle géant (Mac à puce Apple seulement).
+$script:ATelecharger = $false
+$script:ModeleChoisi = $null
+
+# Modèles déjà prêts pour le moteur : noms (« lumen-… ») et empreintes de leurs fichiers (fiche lumen.json), pour
+# reconnaître aussi un modèle repris d'Ollama sous un autre nom (comme catalogueInstalle dans Lumen)
+function Get-ModelesPrets {
+  $prets = [pscustomobject]@{ Noms = @(); Empreintes = @() }
+  if (-not (Test-Path -LiteralPath $VenvPy)) { return $prets }
+  Push-Location $MoteurDir
+  try { $r = Invoke-Sortie $VenvPy @('-m', 'lumen_moteur', '--lister') } finally { Pop-Location }
+  if ($r.Code -ne 0 -or -not $r.Texte) { return $prets }
+  try { $liste = @(($r.Texte | ConvertFrom-Json).modeles) } catch { return $prets }
+  foreach ($m in $liste) {
+    if (-not $m.pris_en_charge -or $m.embeddings) { continue }
+    $prets.Noms += [string]$m.nom
+    if (-not $m.fiche) { continue }
+    try {
+      $fiche = Get-Content -LiteralPath $m.fiche -Raw -Encoding UTF8 | ConvertFrom-Json
+      if ($fiche.sha256) { foreach ($p in $fiche.sha256.PSObject.Properties) { $prets.Empreintes += ([string]$p.Value).ToLowerInvariant() } }
+    } catch { }
+  }
+  return $prets
+}
+
+function Test-Pret($e, $prets) { ($prets.Noms -contains $e.nom) -or ($prets.Empreintes -contains ([string]$e.sha256).ToLowerInvariant()) }
+
+# Réponse tapée, en minuscules ; $null s'il n'y a personne pour répondre (pas de console)
+function Read-Reponse([string]$question) {
+  try {
+    if ([Console]::IsInputRedirected -or -not [Environment]::UserInteractive) { return $null }
+    $r = Read-Host "  $question"
+  } catch { return $null }
+  if ($null -eq $r) { return $null }
+  return $r.Trim().ToLowerInvariant()
+}
+
+function Show-ListeModeles($liste, $prets) {
+  Write-Host ''
+  foreach ($e in $liste) {
+    $marque = ''
+    if (Test-Pret $e $prets) { $marque += ' - déjà prêt' }
+    if (-not $e.place) { $marque += " - il faut $($e.placeNecessaire) libres" }
+    Write-Host ('  {0,2}. ' -f $e.numero) -NoNewline
+    Write-Host $e.titre -NoNewline -ForegroundColor White
+    Write-Host " ($($e.taille)) - $($e.usage)$marque" -NoNewline
+    Write-Host " - $($e.desc)" -ForegroundColor DarkGray
+  }
+  Info 'Tous les modèles du catalogue : dans Lumen, page Modèles.'
+}
+
+# Retient ce modèle (une entrée de la liste) pour le téléchargement, fait après la préparation de Lumen
+function Select-Retenu($e, $prets) {
+  if (Test-Pret $e $prets) { Ok "$($e.titre) est déjà prêt : rien à télécharger."; return }
+  if (-not $e.place) {
+    Warn "Pas assez de place pour $($e.titre) : il faut $($e.placeNecessaire) libres sur le disque (le modèle et une marge)."
+    Info 'Libérez de l''espace, puis tapez « lumen modele ».'
+    return
+  }
+  $script:ATelecharger = $true
+  $script:ModeleChoisi = $e
+  if ($ModeModele) { Ok "D'accord : le téléchargement commence." } else { Ok "D'accord : le téléchargement se fera après la préparation de Lumen." }
+}
+
+# Un autre modèle : la liste, un numéro, puis « oui ». $choix : numéro déjà tapé (ou vide).
+function Select-DansListe($liste, $prets, [string]$choix) {
+  Show-ListeModeles $liste $prets
+  if (-not $choix) { $choix = Read-Reponse "Numéro du modèle (Entrée : aucun) [1-$($liste.Count)]" }
+  if (-not $choix -or $choix -notmatch '^\d+$') { Info 'Rien n''est téléchargé. Plus tard : « lumen modele ».'; return }
+  $n = [int]$choix
+  if ($n -lt 1 -or $n -gt $liste.Count) { Warn "Pas de modèle n° $n : rien n'est téléchargé. Plus tard : « lumen modele »."; return }
+  $e = $liste[$n - 1]
+  if ((Test-Pret $e $prets) -or -not $e.place) { Select-Retenu $e $prets; return }
+  $r = Read-Reponse "Télécharger $($e.titre) ($($e.resteTexte)) ? Tapez « oui » pour confirmer [oui/Non]"
+  if ($r -in @('o', 'oui', 'y', 'yes')) { Select-Retenu $e $prets } else { Info 'Rien n''est téléchargé. Plus tard : « lumen modele ».' }
+}
+
+function Select-Modele {
+  Step "Modèle d'IA"
+  if ($env:LUMEN_NO_MODEL -eq '1') { Info 'Aucun modèle proposé (LUMEN_NO_MODEL=1).'; return }
+  $prets = Get-ModelesPrets
+  if ($prets.Noms.Count) {
+    Ok "Le moteur a déjà $($prets.Noms.Count) modèle(s) prêt(s) : $(($prets.Noms | ForEach-Object { "lumen/$_" }) -join ', ')"
+    if (-not $ModeModele) { Info 'Pour en ajouter un : « lumen modele ».'; return }
+  }
+  $outil = Join-Path $AppDir 'scripts\conseil-modele.mjs'
+  if (-not (Test-Path -LiteralPath $outil) -or -not (Has node)) {
+    if ($DryRun) { Would "proposerait le modèle conseillé pour $ramGB Go de mémoire (catalogue de Lumen, lu une fois Lumen et Node.js en place)" }
+    else {
+      Warn 'Conseil de modèle impossible (scripts\conseil-modele.mjs ou Node.js introuvable) : Lumen s''installe sans modèle.'
+      Info 'Plus tard : « lumen modele », ou dans Lumen, page Modèles.'
+    }
+    return
+  }
+  $arguments = @($outil, '--systeme', 'windows', '--memoire', "$ramGB", '--format', 'json')
+  if ($null -ne $LibreSimule) { $arguments += @('--libre', "$LibreSimule") }
+  $r = Invoke-Sortie 'node' $arguments
+  $c = $null
+  if ($r.Code -eq 0) { try { $c = $r.Texte | ConvertFrom-Json } catch { $c = $null } }
+  if (-not $c) {
+    Warn 'Conseil de modèle impossible (catalogue de Lumen illisible ?) : Lumen s''installe sans modèle.'
+    Info 'Plus tard : « lumen modele », ou dans Lumen, page Modèles.'
+    return
+  }
+  # messages : des paires [niveau, texte] (une boucle simple : un tube déroulerait chaque paire)
+  foreach ($m in @($c.messages)) {
+    if ($null -eq $m) { continue }
+    if ($m[0] -eq 'avertissement') { Warn $m[1] } else { Info $m[1] }
+  }
+  $liste = @($c.liste | Where-Object { $null -ne $_ })
+  if (-not $liste.Count) { Info 'Lumen s''installe quand même. Plus tard : « lumen modele ».'; return }
+  $conseil = $c.conseil
+  if (-not $conseil) { Show-ListeModeles $liste $prets; return } # rien ne tient sur le disque : combien libérer
+  Write-Host "`n  Conseillé pour votre PC ($ramGB Go de mémoire) : " -NoNewline
+  Write-Host "$($conseil.titre) ($($conseil.taille))" -ForegroundColor White
+  Info $conseil.desc
+  $pret = Test-Pret $conseil $prets
+  if ($pret) {
+    Ok 'Il est déjà prêt dans Lumen.'
+  } else {
+    Info "Fluide sur ce PC ; téléchargé depuis Hugging Face, vérifié (SHA-256), rangé dans $($conseil.dossier)"
+    Info 'et préparé tout seul : prêt dans Lumen sans rien régler.'
+    if ($conseil.resteTexte -ne $conseil.taille) { Info "Déjà en partie téléchargé : il reste $($conseil.resteTexte), la suite reprend là où elle s'était arrêtée." }
+  }
+  if ($DryRun) { Would 'proposerait aussi, avec « liste » :'; Show-ListeModeles $liste $prets }
+  if ($pret) {
+    if (-not $ModeModele) { return }
+    $rep = Read-Reponse 'Tapez « liste » pour télécharger un autre modèle, ou Entrée pour terminer [liste/Entrée]'
+  } else {
+    $rep = Read-Reponse "Télécharger $($conseil.titre) ($($conseil.resteTexte)) ? Tapez « oui » pour confirmer, ou « liste » pour en choisir un autre [oui/Non/liste]"
+  }
+  if ($null -eq $rep) { Info 'Pas de console pour vous le demander : rien n''est téléchargé. Plus tard : « lumen modele ».'; return }
+  if ($rep -in @('o', 'oui', 'y', 'yes')) { if ($pret) { Info 'Rien à télécharger.' } else { Select-Retenu $conseil $prets } }
+  elseif ($rep -in @('l', 'liste', 'a', 'autre', 'autres')) { Select-DansListe $liste $prets '' }
+  elseif ($rep -match '^\d+$') { Select-DansListe $liste $prets $rep }
+  else { Info 'Rien n''est téléchargé. Plus tard : « lumen modele ».' }
+}
+
+# Le téléchargement, par le moteur lui-même comme la page Modèles de Lumen (moteur\lumen_moteur\telechargement.py) :
+# place vérifiée avant de commencer, empreintes SHA-256 du catalogue comparées à Hugging Face puis au fichier reçu,
+# reprise après une coupure (relancer « lumen modele » reprend là où il s'est arrêté), rangé dans
+# %USERPROFILE%\.lumen\modeles\<modèle>\ et préparé (fiche lumen.json) : prêt dans Lumen sans rien régler.
+function Invoke-TelechargementModele {
+  if (-not $script:ATelecharger) { return }
+  $m = $script:ModeleChoisi
+  Step "Téléchargement de $($m.titre) ($($m.resteTexte))"
+  $tele = @('-m', 'lumen_moteur.telechargement') + @($m.arguments) + @('--lisible')
+  if ($DryRun) {
+    Would "python -m lumen_moteur.telechargement $(@($m.arguments)[0]) ... --lisible (dans $MoteurDir)"
+    Would "  place vérifiée, empreintes SHA-256 du catalogue, reprise après coupure, rangé dans $($m.dossier), préparé pour Lumen"
+    return
+  }
+  if (-not (Test-Path -LiteralPath $VenvPy)) {
+    Warn 'Le moteur n''est pas installé : rien n''est téléchargé. Relancez l''installation, puis tapez « lumen modele ».'
+    return
+  }
+  Info 'De quelques minutes à quelques heures selon la taille et la connexion ; Ctrl+C l''arrête, « lumen modele » le reprend.'
+  $env:PYTHONUTF8 = '1'
+  $avant = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  Push-Location $MoteurDir
+  try { & $VenvPy @tele; $code = $LASTEXITCODE } catch { $code = -1 } finally { Pop-Location; $ErrorActionPreference = $avant }
+  if ($code -eq 0) { Ok "$($m.titre) est prêt : dans Lumen, choisissez « $($m.titre) »." }
+  elseif ($code -eq 130) { Warn 'Téléchargement interrompu : « lumen modele » le reprendra là où il s''est arrêté.' }
+  else { Warn 'Le téléchargement n''a pas abouti (raison ci-dessus) : « lumen modele » le reprendra là où il s''est arrêté.' }
+}
+
+Select-Modele   # la seule question : posée tôt, pour que vous puissiez ensuite laisser l'installation se faire
+if ($ModeModele) {
+  # « lumen modele » : le moteur (vérifié, réparé si besoin), le choix du modèle et son téléchargement, rien d'autre
+  Invoke-TelechargementModele
+  Write-Host ''
+  return
+}
+
+# ── 6. Dépendances et construction ────────────────────────────────────────────
 Step 'Dépendances de Lumen'
 $buildLog = Join-Path $LumenHome 'build.log'
 if ($DryRun) {
@@ -363,7 +570,10 @@ if ($DryRun) {
   Ok 'Application construite'
 }
 
-# ── 6. Vérification ───────────────────────────────────────────────────────────
+# ── 7. Téléchargement du modèle (seulement après un « oui ») ───────────────────
+Invoke-TelechargementModele
+
+# ── 8. Vérification ───────────────────────────────────────────────────────────
 Step 'Vérification'
 $doctor = Join-Path $AppDir 'scripts\doctor.mjs'
 if ((Test-Path $doctor) -and (Has node)) {
@@ -375,12 +585,12 @@ if ((Test-Path $doctor) -and (Has node)) {
   Would 'node scripts/doctor.mjs --quiet (tout vérifier)'
 }
 
-# ── 7. Commande « lumen » et raccourcis ───────────────────────────────────────
+# ── 9. Commande « lumen » et raccourcis ───────────────────────────────────────
 $launcher = Join-Path $LumenHome 'lumen.ps1'
 if ($env:LUMEN_NO_SHORTCUTS -ne '1') {
   Step 'Raccourcis'
   if ($DryRun) {
-    Would "écrirait la commande $LumenHome\lumen.cmd (lancer, « lumen doctor », « lumen update »)"
+    Would "écrirait la commande $LumenHome\lumen.cmd (lancer, « lumen modele », « lumen doctor », « lumen update »)"
     Would "ajouterait $LumenHome au PATH de votre compte (une seule fois)"
     Would 'créerait les raccourcis « Lumen » du Menu Démarrer et du Bureau'
   } else {
@@ -389,12 +599,13 @@ if ($env:LUMEN_NO_SHORTCUTS -ne '1') {
     $tpl = @'
 # Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 # Lance Lumen : le serveur local, puis le navigateur.
-#   lumen          lancer       lumen doctor   tout vérifier       lumen update   mettre à jour
+#   lumen          lancer                 lumen modele   choisir et télécharger un modèle
+#   lumen doctor   tout vérifier          lumen update   mettre à jour
 $env:Path = '__NODE_BIN__;' + $env:Path
 Set-Location '__APP_DIR__'
 if ($args[0] -eq 'update') { & powershell -NoProfile -ExecutionPolicy Bypass -File '__APP_DIR__\install.ps1'; exit }
 if ($args[0] -eq 'doctor') { node scripts/doctor.mjs; exit }
-if ($args[0] -eq 'modele') { Write-Host "Choisissez et téléchargez vos modèles dans Lumen (page Modèles) : une fois téléchargés, le moteur les reconnaît tout seul." -ForegroundColor Yellow; exit }
+if ($args[0] -eq 'modele') { & powershell -NoProfile -ExecutionPolicy Bypass -File '__APP_DIR__\install.ps1' --modele; exit }
 function Up($u) { try { Invoke-WebRequest $u -UseBasicParsing -TimeoutSec 2 | Out-Null; $true } catch { $false } }
 $url = 'http://127.0.0.1:4173'
 if (Up $url) { Start-Process $url; exit }
@@ -430,13 +641,15 @@ node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port 4173 --strict
   }
 }
 
-# ── 8. Lancement ──────────────────────────────────────────────────────────────
+# ── 10. Lancement ─────────────────────────────────────────────────────────────
 if ($DryRun) {
   Write-Host "`n  Fin de l'essai à blanc : rien n'a été modifié.`n" -ForegroundColor Green
 } else {
   Write-Host "`n  Lumen est installé." -ForegroundColor Green
   Info 'Lancer plus tard : raccourci « Lumen », ou « lumen » dans un nouveau terminal. Vérifier : « lumen doctor ».'
-  Info 'Ajouter un modèle : dans Lumen, page Modèles ; une fois téléchargé, le moteur le reconnaît tout seul.'
+  if (-not $script:ATelecharger -and -not (Get-ModelesPrets).Noms.Count) {
+    Info 'Ajouter un modèle : « lumen modele » (le modèle conseillé pour ce PC), ou dans Lumen, page Modèles.'
+  }
   if ($env:LUMEN_NO_LAUNCH -ne '1' -and $env:LUMEN_NO_SHORTCUTS -ne '1') {
     & powershell -NoProfile -ExecutionPolicy Bypass -File $launcher
   }
