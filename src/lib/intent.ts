@@ -22,6 +22,17 @@ const VPN =
 const TOOLMAKE =
   /(?:^|[^\p{L}])(?:(?:cr[ée]+e?r?|fabriqu\w+|ajoute[rsz]?|bricole[rsz]?|enregistre[rsz]?)\s+(?:(?:un|des|toi|moi|le|les|ton|ta|nouvel\w*)\s+)*outils?|bo[iî]te\s+à\s+outils?)(?=$|[^\p{L}])/iu
 
+// « sur mon Mac », « mon ordinateur », « dans le Finder »… : l'utilisateur parle de SON ordinateur, pas du labo
+const HOST =
+  /(?:^|[^\p{L}])(?:(?:mon|ce|le)\s+(?:mac|macbook|imac|ordi|ordinateur|pc)|macos|finder|sur\s+le\s+mac)(?=$|[^\p{L}])/iu
+
 export const wantsAction = (text: string) => ACTION.test(text) || VPN.test(text) || TOOLMAKE.test(text)
+
+/**
+ * Mode Agent (ordinateur de l'utilisateur) voulu ? Quand il regarde l'écran d'un labo avec le Labo activé, « ouvre /
+ * lance… » vise ce labo (sauf s'il parle de son Mac) ; le VPN et la boîte à outils restent sur l'ordinateur.
+ */
+export const wantsHostAction = (text: string, watchingLab: boolean) =>
+  watchingLab ? VPN.test(text) || TOOLMAKE.test(text) || (ACTION.test(text) && HOST.test(text)) : wantsAction(text)
 export const wantsWeb = (text: string) => WEB.test(text)
 export const wantsLab = (text: string) => LAB.test(text)

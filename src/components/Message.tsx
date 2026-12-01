@@ -1,10 +1,10 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { memo, useEffect, useRef, useState } from 'react'
-import { ArrowLeftRight, Brain, Check, ChevronDown, Copy, Download, ExternalLink, FastForward, FileCode, LoaderCircle, Play, RefreshCw, RotateCcw, Square, TriangleExclamationPoint, Volume2 } from 'lucide-react'
+import { ArrowLeftRight, Brain, Check, ChevronDown, Copy, Download, ExternalLink, FastForward, FileCode, ListCollapse, LoaderCircle, Play, RefreshCw, RotateCcw, Square, TriangleExclamationPoint, Volume2 } from 'lucide-react'
 import { useStore, type Message } from '../store'
-import { answerWithoutThinking, regenerate } from '../chat'
+import { answerWithoutThinking, regenerate, resolveOverflow } from '../chat'
 import { formatBytes, formatSeconds, formatTime, fr, compact } from '../lib/format'
-import { prettyName } from '../lib/models'
+import { formatCtx, prettyName } from '../lib/models'
 import { langLabel } from '../lib/highlight'
 import { basename, downloadText } from '../lib/files'
 import type { CodeFile } from '../lib/codeblocks'
@@ -165,6 +165,30 @@ function AssistantMessage({ msg, convId, files, isLast }: Props) {
             </Button>
           )}
           {isLast && msg.agentStep && <RestartButton convId={convId} />}
+        </div>
+      )}
+      {/* Mémoire du modèle pleine : l'utilisateur choisit comment continuer (retenu pour toute la conversation) */}
+      {msg.overflow && (
+        <div className="msg-overflow">
+          <div className="msg-overflow-head">
+            <TriangleExclamationPoint size={15} />
+            <span className="label-sm">Mémoire du modèle pleine ({formatCtx(msg.overflow.ctx)} jetons)</span>
+          </div>
+          <p className="caption secondary">
+            La conversation ne tient plus en entier dans sa mémoire. <b>Compacter</b> la résume (étapes déjà faites comprises) puis
+            reprend là où le modèle s'est arrêté. <b>Continuer</b> ne lui envoie que la fin qui tient : les plus anciens messages
+            sont oubliés. Le choix vaut pour toute la conversation.
+          </p>
+          {isLast && !busy && (
+            <div className="msg-overflow-actions">
+              <Button small variant="primary" icon={ListCollapse} onClick={() => void resolveOverflow(convId, 'compact')} title="Résume le début de la conversation, puis reprend">
+                Compacter et continuer
+              </Button>
+              <Button small variant="secondary" icon={Play} onClick={() => void resolveOverflow(convId, 'trim')} title="Oublie les plus anciens messages et reprend">
+                Continuer
+              </Button>
+            </div>
+          )}
         </div>
       )}
       {/* L'agent s'est arrêté après des outils réussis (limite d'étapes, arrêt…) : il peut continuer là où il en était */}
@@ -336,6 +360,8 @@ function ContextDivider({ ctx, model, convId }: { ctx: NonNullable<Message['cont
             <>
               {prettyName(ctx.from)} <span className="muted">→</span> <b>{prettyName(model)}</b>
             </>
+          ) : ctx.mode === 'trim' ? (
+            <>Mémoire pleine : seule la fin de la conversation est envoyée au modèle</>
           ) : (
             <>Conversation résumée pour tenir dans la mémoire du modèle</>
           )}

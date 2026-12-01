@@ -17,7 +17,8 @@ import { formatTime, uid } from './lib/format'
 import { captureScreen, isTextFile, normalizeImage, readAsDataUrl } from './lib/files'
 import { detectTask } from './lib/strengths'
 import { voiceActive } from './voice/state'
-import { wantsAction, wantsLab, wantsWeb } from './lib/intent'
+import { wantsHostAction, wantsLab, wantsWeb } from './lib/intent'
+import { useLabScreen } from './lib/labScreen'
 
 const controllers = new Map<string, AbortController>()
 const runs = new Map<string, Promise<void>>()
@@ -135,12 +136,93 @@ function estimateRequest(history: ApiMessage[], tools: unknown[]): number {
   return tokens
 }
 
+/** Le moteur refuse la requête : elle dépasse sa mémoire (« … exceeds the available context size (N tokens) … »). */
+const CTX_REFUSED = /exceeds the available context size/i
 /**
- * Mémoire du modèle pleine : le moteur refuse la requête (« exceeds the available context size »), ou la coupe pendant
- * que le modèle écrit un appel d'outil, qui arrive alors en JSON incomplet (« unexpected end of JSON input »).
+ * Appel d'outil arrivé en JSON incomplet : la mémoire s'est remplie pendant que le modèle l'écrivait, ou le modèle a mal
+ * écrit son JSON. On ne conclut à la mémoire pleine que si la requête en occupait déjà une bonne part.
  */
-const isContextFull = (e: unknown) =>
-  /invalid tool call arguments|unexpected end of JSON|exceeds the available context size/i.test((e as Error)?.message ?? '')
+const CUT_TOOL_CALL = /invalid tool call arguments|unexpected end of JSON/i
+
+/**
+ * Mémoire réelle des moteurs. Le moteur de Lumen et Strata gardent la mémoire avec laquelle ils ont démarré, quel que
+ * soit num_ctx : Lumen la lit sur le modèle chargé (/api/ps), sinon reprend celle qu'un refus lui a apprise
+ * (« … context size (32768 tokens) »), gardée d'une session à l'autre. Sans cela, Lumen comptait sur 128K (réglage du
+ * modèle) face à un moteur à 32K : rien n'était allégé ni résumé à temps, et la conversation se bloquait.
+ */
+const REAL_CTX_KEY = 'lumen-memoire-reelle'
+const learnedCtx: Record<string, number> = (() => {
+  try {
+    return JSON.parse(localStorage.getItem(REAL_CTX_KEY) ?? '{}') as Record<string, number>
+  } catch {
+    return {}
+  }
+})()
+function learnCtx(model: string, ctx: number) {
+  if (!(ctx > 0) || learnedCtx[model] === ctx) return
+  learnedCtx[model] = ctx
+  try {
+    localStorage.setItem(REAL_CTX_KEY, JSON.stringify(learnedCtx))
+  } catch {
+    /* stockage indisponible : apprise pour cette session seulement */
+  }
+}
+function engineCtx(model: string): number | undefined {
+  const running = useStore.getState().runtime.running.find((r) => r.name === model || r.model === model)?.context_length
+  if (running) learnCtx(model, running)
+  return running || learnedCtx[model]
+}
+const ctxFromError = (e: unknown): number | undefined => {
+  const m = /available context size \((\d+) tokens?\)/i.exec((e as Error)?.message ?? '')
+  return m ? Number(m[1]) : undefined
+}
+
+/**
+ * Compaction : début de la fin de conversation gardée telle quelle, ce qui tient dans `room` jetons (au moins le dernier
+ * message). Les messages de `start` à ce point sont résumés ; rien à résumer si le résultat ne dépasse pas `start`.
+ */
+function tailStart(msgs: Message[], start: number, room: number): number {
+  let cut = msgs.length - 1
+  let used = estimateTokens(msgs.slice(cut))
+  while (cut - 1 > start && used + estimateTokens([msgs[cut - 1]]) <= room) used += estimateTokens([msgs[--cut]])
+  return cut
+}
+
+/**
+ * « Continuer » quand la mémoire est pleine : seule la fin de l'historique qui tient est envoyée, les plus anciens messages
+ * sont oubliés. Une demande de l'utilisateur reste en tête (la dernière, remise si besoin : certains gabarits, dont celui
+ * de Qwen, l'exigent) ; en dernier recours, les très longs contenus sont raccourcis.
+ */
+function trimToFit(history: ApiMessage[], tools: unknown[], budget: number): ApiMessage[] {
+  const head = history[0]?.role === 'system' ? history[0].content : ''
+  let rest = head ? history.slice(1) : history.slice()
+  const ask = rest.findLast((m) => m.role === 'user' && m.content.trim() !== '')
+  const note: ApiMessage = {
+    role: 'system',
+    content: [head, '[Mémoire pleine : les plus anciens messages de cette conversation ne te sont plus envoyés. Continue à partir de ce qui suit.]']
+      .filter(Boolean)
+      .join('\n\n'),
+  }
+  const size = (r: ApiMessage[]) => estimateRequest([note, ...r], tools)
+  // Par groupes : un appel d'outil ne se sépare jamais de ses résultats (un résultat seul n'aurait plus de sens)
+  const groups: ApiMessage[][] = []
+  for (const m of rest) {
+    if (m.role === 'tool' && groups.length) groups[groups.length - 1].push(m)
+    else groups.push([m])
+  }
+  while (groups.length > 1 && size(groups.flat()) > budget) groups.shift()
+  rest = groups.flat()
+  if (rest[0]?.role !== 'user') {
+    const i = rest.findIndex((m) => m.role === 'user')
+    if (i > 0) rest = rest.slice(i)
+    else if (ask) rest = [ask, ...rest]
+  }
+  if (size(rest) > budget) {
+    const max = Math.max(1500, Math.floor((budget * 3) / Math.max(1, rest.length)))
+    rest = rest.map((m) => (m.content.length > max ? { ...m, content: clip(m.content, max) } : m))
+  }
+  return [note, ...rest]
+}
 
 /** Raccourcit un long texte en gardant le début et la fin. */
 function clip(text: string, max: number): string {
@@ -171,7 +253,9 @@ async function summarize(
     const who = m.role === 'user' ? 'Utilisateur' : `Assistant (${prettyName(m.model ?? '')})`
     const text = m.content.length > 3000 ? `${m.content.slice(0, 3000)} […]` : m.content
     const files = m.attachments?.map((a) => a.name).join(', ')
-    const tools = m.toolCalls?.map((t) => `${t.name} ${JSON.stringify(t.args).slice(0, 140)} → ${t.status}`).join(' ; ')
+    const tools = m.toolCalls
+      ?.map((t) => `${t.name} ${JSON.stringify(t.args).slice(0, 140)} → ${t.status}${t.output ? ` : ${t.output.slice(0, 200).replace(/\s+/g, ' ')}` : ''}`)
+      .join(' ; ')
     parts.push(`${who} : ${text}${files ? `\n(pièces jointes : ${files})` : ''}${tools ? `\n(actions : ${tools})` : ''}`)
   }
   // Garde la fin si le texte à résumer dépasse lui-même la mémoire du modèle
@@ -188,7 +272,8 @@ async function summarize(
           role: 'user',
           content:
             "Résume cette conversation pour qu'un autre assistant puisse la reprendre sans rien perdre d'important : " +
-            "objectif de l'utilisateur, faits et décisions, fichiers et code (noms, chemins, points clés), tâches en cours ou à faire. " +
+            "objectif de l'utilisateur, faits et décisions, fichiers et code (noms, chemins, points clés), actions déjà faites " +
+            'et leurs résultats (pour ne pas les refaire), tâches en cours ou à faire. ' +
             `Liste à puces, 250 mots maximum.\n\n---\n${transcript}`,
         },
       ],
@@ -216,9 +301,18 @@ function buildMessages(msgs: Message[], system: string, vision: boolean, summary
   const out: ApiMessage[] = []
   // Avec un résumé, les messages qu'il couvre sont remplacés par lui.
   const cut = summary ? msgs.findIndex((m) => m.id === summary.uptoId) : -1
-  const sys = [system.trim(), cut >= 0 && summary ? `Résumé de la conversation jusqu'ici :\n${summary.text}` : ''].filter(Boolean).join('\n\n')
+  const sys = [
+    system.trim(),
+    cut >= 0 && summary ? `Résumé de la conversation jusqu'ici (ce qui y est fait est acquis : ne le refais pas) :\n${summary.text}` : '',
+  ].filter(Boolean).join('\n\n')
   if (sys) out.push({ role: 'system', content: sys })
-  const kept = cut >= 0 ? msgs.slice(cut + 1) : msgs
+  let kept = cut >= 0 ? msgs.slice(cut + 1) : msgs
+  // Résumé coupé au milieu du travail de l'agent : la demande en cours reste en tête, telle quelle (le modèle en a
+  // besoin, et certains gabarits, dont celui de Qwen, exigent un message de l'utilisateur avant les réponses)
+  if (cut >= 0 && kept.length && kept[0].role !== 'user') {
+    const ask = msgs.slice(0, cut + 1).findLast((m) => m.role === 'user')
+    if (ask) kept = [ask, ...kept]
+  }
   const lastAssistant = kept.findLastIndex((m) => m.role === 'assistant')
   for (const [i, m] of kept.entries()) {
     const latest = i >= lastAssistant
@@ -270,7 +364,8 @@ function autoEnableTools(text: string, model: string) {
   const s = useStore.getState()
   if (!s.autoTools || !text) return
   const labWanted = wantsLab(text)
-  const action = wantsAction(text) && !labWanted && !s.agentMode
+  // L'utilisateur regarde l'écran du labo : « ouvre-moi le fichier » s'y fait, pas sur son Mac
+  const action = wantsHostAction(text, s.labMode && useLabScreen.getState().open) && !labWanted && !s.agentMode
   const web = wantsWeb(text) && !s.webSearch
   const lab = labWanted && !s.labMode
   if (!action && !web && !lab) return
@@ -351,11 +446,23 @@ export async function answerWithoutThinking(convId: string) {
 }
 
 // ---------- Validation des actions de l'agent ----------
-type Decision = 'allow' | 'always' | 'deny'
+/** « all » : tout autoriser, désormais sans rien demander (réglage approveAll, comme le mode auto de Claude Code). */
+type Decision = 'allow' | 'always' | 'all' | 'deny'
 const approvals = new Map<string, (d: Decision) => void>()
 
-/** Appelé par la carte d'outil (Autoriser / Toujours / Refuser). */
+/** Appelé par la carte d'outil (Autoriser / Toujours / Tout autoriser / Refuser). */
 export const decideTool = (callId: string, d: Decision) => approvals.get(callId)?.(d)
+
+// « Tout autoriser » activé (carte, composer ou Réglages) : les actions qui attendaient une validation partent aussi.
+useStore.subscribe((s, prev) => {
+  if (s.approveAll && !prev.approveAll) for (const done of [...approvals.values()]) done('allow')
+})
+
+/** Carte « Mémoire pleine » : retient le choix pour la conversation et reprend là où le modèle s'était arrêté. */
+export async function resolveOverflow(convId: string, choice: 'compact' | 'trim') {
+  useStore.getState().updateConversation(convId, { overflow: choice })
+  await regenerate(convId)
+}
 
 function waitDecision(callId: string, signal: AbortSignal): Promise<Decision> {
   return new Promise((resolve) => {
@@ -493,7 +600,9 @@ async function executeTools(convId: string, msgId: string, signal: AbortSignal) 
     }
     const allowed = useStore.getState().conversations[convId]?.allowedTools ?? []
     // Un outil custom « command » s'exécute sur l'ordinateur : il se valide comme run_command. Web et méta : sans validation.
-    const approve = dyn === 'command' ? !allowed.includes(call.name) : dyn ? false : needsApproval(call.name, call.args, cwd, info.home, allowed)
+    const approve =
+      !useStore.getState().approveAll &&
+      (dyn === 'command' ? !allowed.includes(call.name) : dyn ? false : needsApproval(call.name, call.args, cwd, info.home, allowed))
     if (approve) {
       patch(call.id, { status: 'pending', needsApproval: true })
       const d = await waitDecision(call.id, signal)
@@ -502,6 +611,7 @@ async function executeTools(convId: string, msgId: string, signal: AbortSignal) 
         continue
       }
       if (d === 'always') useStore.getState().updateConversation(convId, { allowedTools: [...new Set([...allowed, call.name])] })
+      if (d === 'all') useStore.getState().setApproveAll(true)
     }
     patch(call.id, { status: 'running', needsApproval: false })
     try {
@@ -585,7 +695,10 @@ async function promptSetup(
   // Méta-outils (fabriquer / lister / retirer) et outils déjà installés, disponibles dès qu'Agent ou Web est actif.
   const metaTools = agent || web ? [...META_TOOLS, ...customToolDefs({ agent, web })] : []
   const tools = [...(agent ? agentTools : []), ...(lab ? LAB_TOOLS : []), ...(web ? WEB_TOOLS : []), ...metaTools]
-  const numCtx = contextFor(settings.num_ctx, tools.length > 0, info, s.lowMemory)
+  // Jamais plus que la mémoire réelle du moteur (voir engineCtx)
+  const wantedCtx = contextFor(settings.num_ctx, tools.length > 0, info, s.lowMemory)
+  const realCtx = engineCtx(model)
+  const numCtx = realCtx ? Math.min(wantedCtx, realCtx) : wantedCtx
 
   // Projet : ses consignes et ses documents, dans chaque conversation qui lui appartient
   const project = projectOf(conv)
@@ -670,7 +783,7 @@ export async function prewarm(text: string) {
   const auto = s.autoTools && supportsTools(info)
   const lab = s.labMode || (auto && wantsLab(text))
   const want = {
-    agent: s.agentMode || (auto && wantsAction(text) && !wantsLab(text)),
+    agent: s.agentMode || (auto && wantsHostAction(text, s.labMode && useLabScreen.getState().open) && !wantsLab(text)),
     web: s.webSearch || (auto && wantsWeb(text)),
     lab,
   }
@@ -718,7 +831,8 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
   const setup = await promptSetup(model, info, { agent: s.agentMode, web: s.webSearch, lab: s.labMode }, conv, ask, (e) =>
     toast(`Mode agent indisponible : ${e.message}`, 'danger'),
   )
-  const { tools, numCtx, context } = setup
+  const { tools, context } = setup
+  let numCtx = setup.numCtx
   let system = setup.system
 
   const isStep = prev?.role === 'assistant'
@@ -731,6 +845,7 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
 
   // ---------- Passage de relais entre modèles / mémoire trop pleine ----------
   let summary = conv.summary
+  let marked = false // un repère (relais, résumé, fin seule) est déjà posé sur ce message
   if (!isStep) {
     const prevModel = [...conv.messages].reverse().find((m) => m.role === 'assistant' && m.model)?.model
     // Même modèle sous son ancien nom (conversation commencée avant le passage au moteur) : pas un passage de relais
@@ -741,7 +856,8 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
     // Consignes et définitions d'outils comptent aussi : avec l'agent, elles prennent à elles seules une bonne part de la mémoire.
     const fixed = tokensOf(system) + (tools.length ? tokensOf(JSON.stringify(tools)) : 0)
     const tooLong = fixed + estimateTokens(conv.messages.slice(Math.max(0, start)), summary?.text) > numCtx * 0.7
-    const wantSummary = older.length >= 2 && ((handoff && s.handoffMode === 'summary') || tooLong)
+    // « Continuer » choisi pour cette conversation (mémoire pleine) : pas de résumé, seule la fin est envoyée
+    const wantSummary = older.length >= 2 && ((handoff && s.handoffMode === 'summary') || (tooLong && conv.overflow !== 'trim'))
     if (wantSummary) {
       patch({ phase: 'summarizing' })
       try {
@@ -763,6 +879,7 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
     const summarized = !!summary && conv.messages.some((m) => m.id === summary!.uptoId)
     if (handoff || wantSummary) {
       patch({ context: { from: handoff ? prevModel : undefined, mode: summarized ? 'summary' : 'full', count: lastUserIdx } })
+      marked = true
     }
     if (handoff) {
       system = [
@@ -776,16 +893,60 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
 
   // Avant chaque requête (étapes de l'agent comprises) : si l'historique ne laisse pas assez de place pour la réponse,
   // les étapes passées sont allégées. Sans cela, un long fichier écrit par un outil est coupé net au bout de la mémoire.
-  let level = 0
-  let history = buildMessages(conv.messages, system, vision, summary, 0, context)
-  while (level < 3 && estimateRequest(history, tools) > numCtx * (1 - ANSWER_RESERVE))
-    history = buildMessages(conv.messages, system, vision, summary, ++level, context)
+  // S'il ne tient toujours pas : la conversation est compactée (résumé, étapes de l'agent comprises) ou réduite à sa fin,
+  // selon le choix de l'utilisateur, demandé la première fois (carte « Mémoire pleine », voir resolveOverflow).
+  let squeeze = 1 // part de la mémoire visée, réduite quand le moteur refuse malgré l'estimation
+  const fit = async (): Promise<ApiMessage[] | null> => {
+    const budget = numCtx * (1 - ANSWER_RESERVE) * squeeze
+    const lightest = () => {
+      let h = buildMessages(conv.messages, system, vision, summary, 0, context)
+      for (let lvl = 1; lvl <= 3 && estimateRequest(h, tools) > budget; lvl++) h = buildMessages(conv.messages, system, vision, summary, lvl, context)
+      return h
+    }
+    let h = lightest()
+    if (estimateRequest(h, tools) <= budget) return h
+    const choice = useStore.getState().conversations[convId]?.overflow
+    if (!choice) return null
+    if (choice === 'compact') {
+      const msgs = conv.messages
+      const start = summary ? msgs.findIndex((m) => m.id === summary!.uptoId) + 1 : 0
+      // La fin gardée telle quelle : une part de ce qui reste après consignes, outils et résumé à venir (≈ 1 000 jetons)
+      const fixed = tokensOf(system) + (tools.length ? tokensOf(JSON.stringify(tools)) : 0)
+      const cut = tailStart(msgs, start, Math.max(0, (budget - fixed - 1000) * 0.6))
+      if (cut > start) {
+        patch({ phase: 'summarizing' })
+        try {
+          const text = await summarize(msgs.slice(start, cut), summary?.text, model, info, numCtx, signal)
+          if (text) {
+            summary = { text, uptoId: msgs[cut - 1].id, model, count: (summary?.count ?? 0) + (cut - start) }
+            useStore.getState().updateConversation(convId, { summary })
+            patch({ context: { mode: 'summary', count: summary.count } })
+            marked = true
+          }
+        } catch (e) {
+          if ((e as Error).name === 'AbortError') throw e
+          learnCtx(model, ctxFromError(e) ?? 0)
+          toast(`Résumé impossible, seule la fin de la conversation est envoyée : ${(e as Error).message}`, 'danger')
+        }
+        patch({ phase: undefined })
+        h = lightest()
+        if (estimateRequest(h, tools) <= budget) return h
+      }
+    }
+    if (!marked && [...conv.messages].reverse().find((m) => m.context)?.context?.mode !== 'trim') {
+      patch({ context: { mode: 'trim', count: 0 } })
+      marked = true
+    }
+    return trimToFit(h, tools, budget)
+  }
+  let history: ApiMessage[] = []
   const native: ApiToolCall[] = []
   let content = ''
   let thinking = ''
   let thinkStart: number | null = null
   let thinkEnd: number | null = null
   let stats: Stats | undefined
+  let cutByLength = false // réponse arrêtée au bout de la mémoire
   let raf = 0
   const flushNow = () => {
     raf = 0
@@ -825,6 +986,7 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
           content += d
         }
         if (c.done) {
+          cutByLength = c.done_reason === 'length'
           const evalCount = c.eval_count ?? 0
           stats = {
             evalCount,
@@ -840,21 +1002,49 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
       signal,
     )
 
+  const restart = () => {
+    cancelAnimationFrame(raf)
+    raf = 0
+    content = ''
+    thinking = ''
+    native.length = 0
+    thinkStart = thinkEnd = null
+    stats = undefined
+    cutByLength = false
+    patch({ content: '', thinking: undefined })
+  }
+
   try {
-    for (;;) {
+    for (let attempt = 0; ; attempt++) {
+      const fitted = await fit()
+      if (!fitted) {
+        // Mémoire pleine, première fois dans cette conversation : l'utilisateur choisit (compacter ou continuer)
+        cancelAnimationFrame(raf)
+        patch({ content: '', thinking: undefined, streaming: false, phase: undefined, overflow: { ctx: numCtx } })
+        return { msgId: assistant.id, calls: [] }
+      }
+      history = fitted
       try {
         await request(history)
-        break
       } catch (e) {
-        // Mémoire pleine malgré l'estimation : une nouvelle tentative, l'historique allégé au maximum.
-        if (!isContextFull(e) || level >= 3 || signal.aborted) throw e
-        history = buildMessages(conv.messages, system, vision, summary, (level = 3), context)
-        content = ''
-        thinking = ''
-        native.length = 0
-        thinkStart = thinkEnd = null
-        patch({ content: '', thinking: undefined })
+        // Mémoire pleine malgré l'estimation : le moteur dit souvent sa vraie taille ; sinon on vise moins grand.
+        const real = ctxFromError(e)
+        const full = CTX_REFUSED.test((e as Error)?.message ?? '') || (CUT_TOOL_CALL.test((e as Error)?.message ?? '') && estimateRequest(history, tools) > numCtx * 0.5)
+        if (!full || signal.aborted || attempt >= 3) throw e
+        if (real && real < numCtx) {
+          learnCtx(model, real)
+          numCtx = real
+        } else squeeze *= 0.7
+        restart()
+        continue
       }
+      // Travail de l'agent coupé au bout de la mémoire (appel d'outil inachevé) : plus de place pour la réponse, et on refait
+      if (cutByLength && tools.length && !native.length && attempt < 3 && estimateRequest(history, tools) > numCtx * 0.4) {
+        squeeze *= 0.6
+        restart()
+        continue
+      }
+      break
     }
     cancelAnimationFrame(raf)
 
@@ -895,10 +1085,12 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
       ...(aborted
         ? { stopped: true }
         : {
-            error: isContextFull(e)
-              ? `Mémoire du modèle pleine (${formatCtx(numCtx)} jetons), même après avoir allégé l'historique. ` +
-                'Agrandissez sa mémoire (Modèles → réglages du modèle → Mémoire « Longue »), demandez un fichier plus court ou continuez dans une nouvelle conversation.'
-              : (e as Error).message,
+            error: CTX_REFUSED.test((e as Error).message ?? '')
+              ? `Mémoire du modèle pleine (${formatCtx(numCtx)} jetons) : même réduite à sa dernière demande, la conversation ne tient pas. ` +
+                'Demandez un fichier plus court, ou continuez dans une nouvelle conversation.'
+              : CUT_TOOL_CALL.test((e as Error).message ?? '')
+                ? "Le modèle a envoyé une action incomplète (JSON coupé). Reprenez : il la réécrira."
+                : (e as Error).message,
           }),
     })
     return { msgId: assistant.id, calls: [] }

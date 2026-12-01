@@ -43,6 +43,8 @@ export function LabSettings() {
     try {
       await labAction(action, lab, value, (e) => setRuns((r) => ({ ...r, [key]: e })))
       if ((action === 'prepare' || action === 'update') && lab) toast(`Labo ${lab === 'windows-vm' ? 'Windows complet' : META[lab].name} prêt`, 'success')
+      if (action === 'reset' && lab) toast(lab === 'windows-vm' ? 'Machine Windows réinitialisée : retour à Windows tout juste installé.' : `Labo ${META[lab].name} remis à neuf.`, 'success')
+      if (action === 'emulator-reset') toast('Téléphone virtuel réinitialisé : il sera effacé à son prochain démarrage.', 'success')
     } catch (e) {
       const needs = e instanceof LabError ? e.needs : undefined
       toast(
@@ -218,6 +220,15 @@ export function LabSettings() {
                       Éteindre
                     </Button>
                   )}
+                  <IconButton
+                    icon={runs['phone:reset'] ? LoaderCircle : RotateCcw}
+                    label="Réinitialiser le téléphone virtuel : remise à zéro d’usine (applis et données effacées ; vos fichiers de « Lumen Labo » sont gardés)"
+                    disabled={!!runs['phone:reset'] || !!runs.phone}
+                    onClick={() => {
+                      if (window.confirm("Réinitialiser le téléphone virtuel ?\n\nComme une remise à zéro d'usine : applis et données du téléphone sont effacées. Il sera effacé à son prochain démarrage.\nLes fichiers du dossier « Lumen Labo » sont gardés."))
+                        void act('phone:reset', 'emulator-reset')
+                    }}
+                  />
                 </>
               ) : (
                 <Button small icon={ExternalLink} onClick={() => open('https://developer.android.com/studio')}>
@@ -334,7 +345,10 @@ function VmRow({ vm, run, act }: { vm: VmStatus; run?: LabEvent; act: Act }) {
         icon={RotateCcw}
         label="Réinitialiser : retour à Windows tout juste installé (quelques secondes ; vos fichiers de « Lumen Labo » sont gardés)"
         disabled={busy || !ready}
-        onClick={() => void act('windows-vm', 'reset', 'windows-vm')}
+        onClick={() => {
+          if (window.confirm("Réinitialiser la machine Windows ?\n\nElle revient à Windows tout juste installé : tout ce que vous ou l'IA y avez installé ou modifié est effacé.\nLes fichiers du dossier « Lumen Labo » sont gardés."))
+            void act('windows-vm', 'reset', 'windows-vm')
+        }}
       />
       <IconButton
         icon={Trash2}

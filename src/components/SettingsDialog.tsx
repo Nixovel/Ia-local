@@ -47,6 +47,7 @@ export function SettingsDialog() {
       (e: Error) => toast(`Recherche web : ${e.message}`, 'danger'),
     )
   const autoTools = useStore((s) => s.autoTools)
+  const approveAll = useStore((s) => s.approveAll)
   const vp = useStore((s) => s.voice)
   const hw = useHardware()
   const [gpu, setGpu] = useState(false)
@@ -126,7 +127,7 @@ export function SettingsDialog() {
           </label>
           <p className="caption muted">
             En mode Agent, les commandes s'exécutent ici. Lire et lister dans ce dossier se fait sans demander ; toute autre action
-            (commande, écriture, ouverture d'app, AppleScript, capture d'écran) attend votre accord.
+            (commande, écriture, ouverture d'app, AppleScript, capture d'écran) attend votre accord, sauf avec « Tout autoriser ».
           </p>
           <div className="field-row">
             <input
@@ -146,6 +147,19 @@ export function SettingsDialog() {
               Enregistrer
             </Button>
           </div>
+          <button type="button" className="toggle-row" onClick={() => useStore.getState().setApproveAll(!approveAll)} aria-pressed={approveAll}>
+            <span className="toggle-text">
+              <span className="label-sm">Tout autoriser : exécuter les actions de l'agent sans demander</span>
+              <span className="caption muted">
+                Commandes, fichiers, applications, labos, VPN : l'IA agit sans attendre votre accord, comme si vous disiez oui à tout.
+                Pratique pour les longues tâches ; à réserver aux modèles et demandes de confiance. Aussi réglable avec le bouton
+                sous la zone de saisie.
+              </span>
+            </span>
+            <span className={`switch${approveAll ? ' is-on' : ''}`}>
+              <i />
+            </span>
+          </button>
         </section>
 
         <section className="dialog-section">

@@ -1,11 +1,12 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUp, AudioLines, Bot, Brain, ChevronDown, FileCode, FlaskConical, Folder, Globe, Lightbulb, Paperclip, ScanLine, Square, TriangleExclamationPoint, X } from 'lucide-react'
+import { ArrowUp, AudioLines, Bot, Brain, ChevronDown, FileCode, FlaskConical, Folder, Globe, Lightbulb, Paperclip, ScanLine, ShieldCheck, ShieldOff, Square, TriangleExclamationPoint, X } from 'lucide-react'
 import { agentInfo } from '../lib/agent'
 import { detectTask, strengthInfo, suggestModel } from '../lib/strengths'
-import { thinkModeOf, useStore, type ThinkMode } from '../store'
+import { thinkModeOf, toast, useStore, type ThinkMode } from '../store'
 import { addFiles, addScreenCapture, prewarm, send, shouldThink, stop } from '../chat'
-import { wantsAction, wantsLab, wantsWeb } from '../lib/intent'
+import { wantsHostAction, wantsLab, wantsWeb } from '../lib/intent'
+import { useLabScreen } from '../lib/labScreen'
 import { startConversation } from '../voice/conversation'
 import { prettyName, supportsThinking, supportsTools, supportsVision } from '../lib/models'
 import { formatBytes } from '../lib/format'
@@ -37,6 +38,7 @@ export function Composer({ placeholder, autoFocus }: { placeholder: string; auto
   const composerTick = useStore((s) => s.composerTick)
   const agentMode = useStore((s) => s.agentMode)
   const webSearch = useStore((s) => s.webSearch)
+  const approveAll = useStore((s) => s.approveAll)
   const labMode = useStore((s) => s.labMode)
   const workDir = useStore((s) => (s.activeId ? s.conversations[s.activeId]?.cwd : undefined) || s.agentCwd)
   const { setDraft, removeDraftAttachment, updateSettings, setAgentMode, setSettingsOpen } = useStore.getState()
@@ -72,14 +74,17 @@ export function Composer({ placeholder, autoFocus }: { placeholder: string; auto
   // Ce que demande le texte en cours : les boutons Agent / Web / Réflexion s'allument d'eux-mêmes (activés à l'envoi)
   const autoTools = useStore((s) => s.autoTools)
   const tools = supportsTools(info)
+  // Labo activé et son écran ouvert : « ouvre… » vise le labo, pas l'ordinateur (même règle qu'à l'envoi)
+  const labScreenOpen = useLabScreen((s) => s.open)
+  const watchingLab = labMode && labScreenOpen
   const intent = useMemo(
     () => ({
       lab: wantsLab(draft.text),
-      action: wantsAction(draft.text) && !wantsLab(draft.text),
+      action: wantsHostAction(draft.text, watchingLab) && !wantsLab(draft.text),
       web: wantsWeb(draft.text),
       think: !!draft.text.trim() && shouldThink({ id: '', role: 'user', content: draft.text, attachments: draft.attachments, createdAt: 0 }),
     }),
-    [draft.text, draft.attachments],
+    [draft.text, draft.attachments, watchingLab],
   )
   const autoAgent = autoTools && tools && !agentMode && intent.action
   const autoWeb = autoTools && tools && !webSearch && intent.web
@@ -265,6 +270,30 @@ export function Composer({ placeholder, autoFocus }: { placeholder: string; auto
           <FlaskConical size={14} strokeWidth={1.6} />
           Labo
         </button>
+        {(agentMode || labMode) && supportsTools(info) && (
+          <button
+            type="button"
+            className={`toggle-chip approve-chip${approveAll ? ' is-all' : ''}`}
+            onClick={() => {
+              useStore.getState().setApproveAll(!approveAll)
+              toast(
+                approveAll
+                  ? 'Lumen vous demandera votre accord avant chaque action.'
+                  : 'Tout autoriser : les actions de l’agent s’exécutent sans vous demander.',
+                approveAll ? 'success' : undefined,
+              )
+            }}
+            aria-pressed={approveAll}
+            title={
+              approveAll
+                ? 'Tout autoriser : commandes, fichiers et applications s’exécutent sans vous demander. Cliquer pour revenir à « Demander ».'
+                : 'Demander : chaque action sur l’ordinateur attend votre accord. Cliquer pour tout autoriser (oui à tout).'
+            }
+          >
+            {approveAll ? <ShieldOff size={14} strokeWidth={1.6} /> : <ShieldCheck size={14} strokeWidth={1.6} />}
+            {approveAll ? 'Tout autoriser' : 'Demander'}
+          </button>
+        )}
         {agentMode && supportsTools(info) && cwdLabel && (
           <button type="button" className="cwd-chip" onClick={() => setSettingsOpen(true)} title={`Dossier de travail : ${cwdShown}`}>
             <Folder size={12} strokeWidth={1.7} />

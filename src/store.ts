@@ -49,9 +49,14 @@ export type Message = {
   streaming?: boolean
   toolCalls?: ToolCall[]
   agentStep?: boolean // suite d'un tour d'agent (pas de nouvel en-tête)
-  /** Ce que le modèle a reçu en contexte : historique complet ou résumé (et depuis quel modèle il prend le relais). */
-  context?: { from?: string; mode: 'full' | 'summary'; count: number }
+  /**
+   * Ce que le modèle a reçu en contexte : historique complet, résumé, ou seulement la fin (« trim » : mémoire pleine,
+   * les plus anciens messages oubliés) ; et depuis quel modèle il prend le relais.
+   */
+  context?: { from?: string; mode: 'full' | 'summary' | 'trim'; count: number }
   phase?: 'summarizing'
+  /** Mémoire du modèle pleine : la carte propose de compacter ou de continuer (`ctx` : mémoire réelle, en jetons). */
+  overflow?: { ctx: number }
   createdAt: number
 }
 
@@ -68,6 +73,11 @@ export type Conversation = {
   summary?: { text: string; uptoId: string; model: string; count: number }
   /** Projet auquel appartient la conversation (ses consignes et ses documents vont au modèle). */
   projectId?: string
+  /**
+   * Mémoire du modèle pleine, choix de l'utilisateur retenu pour la conversation : « compact » résume le début (étapes de
+   * l'agent comprises), « trim » n'envoie que la fin qui tient (les plus anciens messages sont oubliés).
+   */
+  overflow?: 'compact' | 'trim'
 }
 
 /** Projet : un espace qui regroupe des conversations, avec des consignes et des documents lus par le modèle. */
@@ -147,6 +157,7 @@ type Persisted = {
   labMode: boolean // labos isolés Linux / Windows / Android où l'IA teste des programmes (option « Labo »)
   userCity: string // ville par défaut pour la météo ('' = demander)
   autoTools: boolean // active tout seul Agent / Web selon la demande (« ouvre… », « cherche… »)
+  approveAll: boolean // « Tout autoriser » : les actions de l'agent passent sans validation (désactivé par défaut)
   voice: VoicePrefs // conversation vocale : voix, reconnaissance, débit, langue
   draft: { text: string; attachments: Attachment[] } // le texte en cours survit à un rechargement (pas les pièces jointes)
   modelStrengths: Record<string, Strength[]>
@@ -210,6 +221,7 @@ export type State = Persisted & {
   setLabMode: (on: boolean) => void
   setUserCity: (city: string) => void
   setAutoTools: (on: boolean) => void
+  setApproveAll: (on: boolean) => void
   setVoicePrefs: (patch: Partial<VoicePrefs>) => void
   setModelStrengths: (model: string, list: Strength[] | null) => void
   onboardingOpen: boolean
@@ -227,7 +239,7 @@ const STORE_KEY = 'lumen'
 /** Réglages copiés sur le disque et repris par une page qui n'a encore rien (autre port, navigateur nettoyé). */
 const REGLAGES = [
   'selectedModel', 'modelSettings', 'sidebarOpen', 'agentMode', 'agentCwd', 'suggestModels', 'handoffMode', 'modelVariant',
-  'webSearch', 'labMode', 'userCity', 'autoTools', 'voice', 'modelStrengths', 'onboarded',
+  'webSearch', 'labMode', 'userCity', 'autoTools', 'approveAll', 'voice', 'modelStrengths', 'onboarded',
 ] as const satisfies readonly (keyof Persisted)[]
 const donneesDe = (s: Persisted): Donnees => ({
   conversations: s.conversations,
@@ -296,6 +308,7 @@ export const useStore = create<State>()(
       labMode: false,
       userCity: '',
       autoTools: true,
+      approveAll: false,
       voice: DEFAULT_VOICE_PREFS,
       modelStrengths: {},
       onboarded: false,
@@ -514,6 +527,7 @@ export const useStore = create<State>()(
       setLabMode: (labMode) => set({ labMode }),
       setUserCity: (userCity) => set({ userCity: userCity.trim() }),
       setAutoTools: (autoTools) => set({ autoTools }),
+      setApproveAll: (approveAll) => set({ approveAll }),
       setVoicePrefs: (patch) => set((s) => ({ voice: { ...s.voice, ...patch } })),
       setModelStrengths: (model, list) =>
         set((s) => {
@@ -554,6 +568,7 @@ export const useStore = create<State>()(
         labMode: s.labMode,
         userCity: s.userCity,
         autoTools: s.autoTools,
+        approveAll: s.approveAll,
         voice: s.voice,
         draft: { text: s.draft.text, attachments: [] },
         modelStrengths: s.modelStrengths,

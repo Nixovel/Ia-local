@@ -2,7 +2,7 @@
 // Panneau « Écran du labo », à côté du chat : l'écran d'un labo en direct (ce que le modèle voit et fait), que
 // l'utilisateur peut aussi piloter (clic, clic droit, molette, clavier). Windows (VM), Linux, Android.
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type WheelEvent } from 'react'
-import { Keyboard, LoaderCircle, Monitor, MousePointerClick, Play, X } from 'lucide-react'
+import { Keyboard, LoaderCircle, Monitor, MousePointerClick, Play, RotateCcw, X } from 'lucide-react'
 import { toast } from '../store'
 import { useLabScreen } from '../lib/labScreen'
 import { LAB_LABELS, labAction, labInput, labScreen, labStatus, progressLabel, type LabEvent, type LabId, type LabStatus, type ScreenInput } from '../lib/lab'
@@ -10,6 +10,21 @@ import { Button, IconButton } from './ui'
 
 const ORDER: LabId[] = ['windows-vm', 'linux', 'android']
 const MODIFIERS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock', 'Fn'])
+
+/** Ce que la réinitialisation efface, labo par labo (question posée avant de le faire). */
+const RESET_QUESTION: Record<LabId, string> = {
+  'windows-vm':
+    "Réinitialiser la machine Windows ?\n\nElle revient à Windows tout juste installé : tout ce que vous ou l'IA y avez installé ou modifié est effacé.\nLes fichiers du dossier « Lumen Labo » sont gardés.",
+  linux: 'Réinitialiser le labo Linux ?\n\nLa machine repart à neuf : les programmes installés dedans sont effacés.\nLes fichiers du dossier « Lumen Labo » sont gardés.',
+  android:
+    "Réinitialiser le téléphone virtuel ?\n\nComme une remise à zéro d'usine : applis et données du téléphone sont effacées.\nLes fichiers du dossier « Lumen Labo » sont gardés.",
+}
+/** Message une fois fait : [machine redémarrée, machine laissée éteinte]. */
+const RESET_DONE: Record<LabId, [string, string]> = {
+  'windows-vm': ['Machine Windows réinitialisée et redémarrée.', 'Machine Windows réinitialisée : retour à Windows tout juste installé.'],
+  linux: ['Labo Linux remis à neuf et redémarré.', 'Labo Linux remis à neuf.'],
+  android: ['Téléphone virtuel réinitialisé et redémarré.', 'Téléphone virtuel réinitialisé : il sera effacé à son prochain démarrage.'],
+}
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 type Frame = { url: string; w: number; h: number; at: number }
@@ -29,6 +44,7 @@ export function LabScreen() {
   const [focused, setFocused] = useState(false)
   const [status, setStatus] = useState<LabStatus | null>(null)
   const [run, setRun] = useState<LabEvent | null>(null)
+  const [resetting, setResetting] = useState(false)
   const lastInput = useRef(0)
   const lastWheel = useRef(0)
   const queue = useRef<Promise<void>>(Promise.resolve())
@@ -129,6 +145,25 @@ export function LabScreen() {
     }
   }
 
+  // Réinitialiser : machine remise à neuf (après confirmation), puis redémarrée si elle tournait
+  const reset = async () => {
+    if (!window.confirm(RESET_QUESTION[lab])) return
+    const restart = live === 'live'
+    setResetting(true)
+    setRun({ status: 'reset' })
+    try {
+      if (lab === 'android') await labAction('emulator-reset', null, undefined, setRun)
+      else await labAction('reset', lab, undefined, setRun)
+      if (restart) await labAction(lab === 'android' ? 'emulator-start' : 'prepare', lab === 'android' ? null : lab, undefined, setRun)
+      toast(RESET_DONE[lab][restart ? 0 : 1], 'success')
+    } catch (e) {
+      toast((e as Error).message.split('\n')[0], 'danger')
+    } finally {
+      setResetting(false)
+      setRun(null)
+    }
+  }
+
   const vm = status?.vm
   const offText = (() => {
     if (lab === 'windows-vm') {
@@ -144,6 +179,16 @@ export function LabScreen() {
   })()
   const canStart =
     lab === 'windows-vm' ? !!vm && vm.phase === 'ready' && !vm.busy : lab === 'android' ? !!status?.android.emulator : !!status?.docker.installed
+  // Rien à réinitialiser tant que la machine n'existe pas (Windows pas installé, labo jamais créé, pas d'émulateur)
+  const canReset =
+    !run &&
+    (live === 'live' ||
+      (lab === 'windows-vm'
+        ? !!vm && vm.phase === 'ready' && !vm.busy
+        : lab === 'android'
+          ? !!status?.android.emulator && !!status.android.image
+          : !!status?.docker.installed && status.labs.linux.container !== 'none'))
+  const showFrame = live === 'live' && !!frame && !resetting
   const age = frame ? Math.round((Date.now() - frame.at) / 1000) : 0
 
   return (
@@ -158,6 +203,20 @@ export function LabScreen() {
         </div>
         <span className="spacer" />
         <IconButton
+          icon={resetting ? LoaderCircle : RotateCcw}
+          label={
+            resetting
+              ? 'Réinitialisation en cours…'
+              : lab === 'windows-vm'
+                ? 'Réinitialiser Windows : retour à Windows tout juste installé (vos fichiers de « Lumen Labo » sont gardés)'
+                : lab === 'android'
+                  ? 'Réinitialiser le téléphone virtuel : remise à zéro d’usine (vos fichiers de « Lumen Labo » sont gardés)'
+                  : 'Réinitialiser le labo Linux : machine neuve (vos fichiers de « Lumen Labo » sont gardés)'
+          }
+          disabled={!canReset}
+          onClick={() => void reset()}
+        />
+        <IconButton
           icon={MousePointerClick}
           label={control ? 'Pilotage activé : vos clics et touches vont au labo (cliquer pour seulement regarder)' : 'Regarder seulement (cliquer pour piloter)'}
           active={control}
@@ -168,7 +227,7 @@ export function LabScreen() {
       <div className="panel-bar">
         <div className="segmented">
           {ORDER.map((id) => (
-            <button type="button" key={id} className={id === lab ? 'is-on' : ''} onClick={() => setLab(id)}>
+            <button type="button" key={id} className={id === lab ? 'is-on' : ''} disabled={resetting && id !== lab} onClick={() => setLab(id)}>
               {LAB_LABELS[id]}
             </button>
           ))}
@@ -181,7 +240,7 @@ export function LabScreen() {
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
       >
-        {live === 'live' && frame ? (
+        {showFrame && frame ? (
           <img
             src={frame.url}
             alt={`Écran du labo ${LAB_LABELS[lab]}`}
@@ -200,9 +259,17 @@ export function LabScreen() {
           />
         ) : (
           <div className="lab-screen-empty">
-            {live === 'loading' ? <LoaderCircle size={20} className="muted" /> : <Monitor size={22} strokeWidth={1.4} className="muted" />}
-            <span className="caption muted">{live === 'loading' ? 'Connexion à l’écran…' : run ? progressLabel(run) || 'Démarrage…' : offText}</span>
-            {live !== 'loading' && canStart && (
+            {live === 'loading' || resetting ? <LoaderCircle size={20} className="muted" /> : <Monitor size={22} strokeWidth={1.4} className="muted" />}
+            <span className="caption muted">
+              {resetting
+                ? progressLabel(run) || 'Réinitialisation…'
+                : live === 'loading'
+                  ? 'Connexion à l’écran…'
+                  : run
+                    ? progressLabel(run) || 'Démarrage…'
+                    : offText}
+            </span>
+            {live !== 'loading' && !resetting && canStart && (
               <Button small variant="secondary" icon={run ? LoaderCircle : Play} disabled={!!run} onClick={() => void start()}>
                 Démarrer
               </Button>

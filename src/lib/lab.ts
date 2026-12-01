@@ -51,7 +51,7 @@ export type LabStatus = {
 }
 
 export type LabEvent = {
-  status?: 'docker' | 'build' | 'create' | 'start' | 'emulator' | 'vm-download' | 'vm-iso' | 'vm-install' | 'vm-finalize' | 'vm-boot'
+  status?: 'docker' | 'build' | 'create' | 'start' | 'emulator' | 'reset' | 'vm-download' | 'vm-iso' | 'vm-install' | 'vm-finalize' | 'vm-boot'
   step?: number
   total?: number
   text?: string
@@ -63,7 +63,7 @@ export type LabEvent = {
 
 export type LabActionName =
   | 'prepare' | 'update' | 'stop' | 'reset' | 'network' | 'reveal' | 'docker'
-  | 'emulator-start' | 'emulator-stop' | 'emulator-window' | 'android-license'
+  | 'emulator-start' | 'emulator-stop' | 'emulator-reset' | 'emulator-window' | 'android-license'
   | 'windows-license' | 'vm-iso' | 'vm-window' | 'vm-delete'
 
 async function call(init: RequestInit = {}, retry = true): Promise<Response> {
@@ -169,7 +169,9 @@ export function progressLabel(e: LabEvent | null | undefined): string {
     case 'start':
       return 'Démarrage…'
     case 'emulator':
-      return 'Démarrage du téléphone virtuel…'
+      return e.text ?? 'Démarrage du téléphone virtuel…'
+    case 'reset':
+      return e.text ?? 'Réinitialisation…'
     case 'vm-download':
     case 'vm-iso':
     case 'vm-install':

@@ -1,7 +1,7 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { useEffect, useState } from 'react'
 import {
-  AppWindow, Camera, Check, ChevronDown, CloudSun, Code, Cpu, Download, Eye, FilePen, FileText, FlaskConical, FolderInput, FolderOpen, Globe, LoaderCircle, Package, Search, ShieldCheck, Smartphone, Terminal, Trash2, Wrench, X,
+  AppWindow, Camera, Check, ChevronDown, CloudSun, Code, Cpu, Download, Eye, FilePen, FileText, FlaskConical, FolderInput, FolderOpen, Globe, LoaderCircle, Package, Search, ShieldCheck, ShieldOff, Smartphone, Terminal, Trash2, Wrench, X,
   type LucideIcon,
 } from 'lucide-react'
 import { useStore, type ToolCall } from '../store'
@@ -147,6 +147,15 @@ export function ToolCallView({ call, msgId }: { call: ToolCall; msgId: string })
             </Button>
             <Button small variant="secondary" onClick={() => decideTool(call.id, 'always')} title="Ne plus demander pour cet outil dans cette conversation">
               Toujours
+            </Button>
+            <Button
+              small
+              variant="secondary"
+              icon={ShieldOff}
+              onClick={() => decideTool(call.id, 'all')}
+              title="Oui à tout : cette action et toutes les suivantes, dans toutes les conversations, s'exécutent sans demander (désactivable avec le bouton « Tout autoriser » sous la zone de saisie, ou dans Réglages)"
+            >
+              Tout autoriser
             </Button>
             <Button small variant="primary" icon={Check} onClick={() => decideTool(call.id, 'allow')}>
               Autoriser

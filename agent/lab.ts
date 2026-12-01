@@ -47,7 +47,8 @@ const ctr = (lab: DockerLab) => `lumen-lab-${lab}`
 const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 
 // ---------- Préférences (Internet par labo, fenêtre du téléphone, versions installées) ----------
-type Prefs = { androidWindow?: boolean; network?: Partial<Record<LabId, boolean>>; versions?: Record<string, string> }
+/** androidWipe : téléphone à effacer (remise à zéro) à son prochain démarrage. */
+type Prefs = { androidWindow?: boolean; androidWipe?: boolean; network?: Partial<Record<LabId, boolean>>; versions?: Record<string, string> }
 
 async function readPrefs(): Promise<Prefs> {
   try {
@@ -384,11 +385,15 @@ export function ensureEmulator(emit: Emit = noop): Promise<void> {
       await exec(adb, ['start-server'], { timeout: 20_000 })
       await fs.mkdir(WORK_ROOT, { recursive: true })
       const log = await fs.open(path.join(WORK_ROOT, '.emulateur.log'), 'w')
-      const window = !!(await readPrefs()).androidWindow
+      const prefs = await readPrefs()
+      const window = !!prefs.androidWindow
+      // Remise à zéro demandée : données effacées, démarrage à froid (pas de reprise de l'instantané rapide)
+      const wipe = prefs.androidWipe ? ['-wipe-data', '-no-snapshot-load'] : []
+      if (wipe.length) emit({ status: 'emulator', text: 'Remise à zéro du téléphone virtuel…' })
       emuExit = null
       emuProc = spawn(
         emu,
-        ['-avd', AVD, '-port', String(EMU_PORT), '-no-boot-anim', '-no-audio', '-netdelay', 'none', '-netspeed', 'full', ...(window ? [] : ['-no-window', '-gpu', 'swiftshader_indirect'])],
+        ['-avd', AVD, '-port', String(EMU_PORT), '-no-boot-anim', '-no-audio', '-netdelay', 'none', '-netspeed', 'full', ...wipe, ...(window ? [] : ['-no-window', '-gpu', 'swiftshader_indirect'])],
         { detached: true, stdio: ['ignore', log.fd, log.fd], windowsHide: !window, env: { ...process.env, ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk } },
       )
       emuProc.on('exit', (code) => (emuExit = code ?? -1))
@@ -399,6 +404,7 @@ export function ensureEmulator(emit: Emit = noop): Promise<void> {
       if ((await deviceState()) === 'on') {
         // Animations coupées (tests plus rapides et fiables) et écran déverrouillé
         await exec(adb, ['-s', SERIAL, 'shell', 'settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; input keyevent 82'], { timeout: 20_000 })
+        if ((await readPrefs()).androidWipe) await writePrefs((p) => void delete p.androidWipe)
         return
       }
       if (emuExit !== null) break
@@ -415,6 +421,27 @@ export function ensureEmulator(emit: Emit = noop): Promise<void> {
 async function stopEmulator() {
   const adb = await adbBin()
   if (adb) await exec(adb, ['-s', SERIAL, 'emu', 'kill'], { timeout: 15_000 })
+}
+
+/** Le processus de l'émulateur du labo tourne-t-il encore ? (sous Windows : on se fie à adb) */
+async function emulatorRunning(): Promise<boolean> {
+  if (isWin) return (await deviceState()) !== 'off'
+  const r = await exec('pgrep', ['-f', '--', `-avd ${AVD}`], { timeout: 5000 })
+  return r.code === 0 && r.stdout.toString().trim() !== ''
+}
+
+/**
+ * Remise à zéro du téléphone virtuel, comme une réinitialisation d'usine : applis et données effacées (les fichiers de
+ * « Lumen Labo » restent). Le téléphone est éteint, puis effacé à son prochain démarrage (option -wipe-data).
+ */
+async function resetEmulator(emit: Emit) {
+  emit({ status: 'reset', text: 'Remise à zéro du téléphone virtuel…' })
+  await writePrefs((p) => void (p.androidWipe = true))
+  await emuStarting?.catch(() => {})
+  await stopEmulator()
+  // L'appareil ne peut pas être relancé tant que l'ancien processus le tient
+  for (let i = 0; i < 60 && (await emulatorRunning()); i++) await sleep(500)
+  if (await emulatorRunning()) throw new Error("Le téléphone virtuel ne s'éteint pas : fermez-le, puis recommencez.")
 }
 
 /** Découpe une ligne de commande (guillemets simples et doubles). */
@@ -492,6 +519,8 @@ function hostPath(lab: LabId, p: string): string | null {
 
 async function resizePng(buf: Buffer, max: number): Promise<Buffer> {
   if (!isMac) return buf
+  // Déjà assez petite (écran de Windows en 800 × 600) : sips l'agrandirait, pour rien
+  if (isPng(buf) && buf.length > 24 && Math.max(buf.readUInt32BE(16), buf.readUInt32BE(20)) <= max) return buf
   const file = path.join(os.tmpdir(), `lumen-labo-${Date.now()}.png`)
   await fs.writeFile(file, buf)
   await exec('sips', ['-Z', String(max), file], { timeout: 20_000 })
@@ -697,6 +726,7 @@ export async function labAction(action: string, labArg: unknown, value: unknown,
       await docker(['stop', '-t', '2', ctr(need())], { timeout: 60_000 })
       return
     case 'reset':
+      emit({ status: 'reset', text: 'Remise à neuf du labo…' })
       await docker(['rm', '-f', ctr(need())], { timeout: 60_000 }) // les fichiers de « Lumen Labo » sont conservés
       return
     case 'network': {
@@ -725,6 +755,8 @@ export async function labAction(action: string, labArg: unknown, value: unknown,
       return ensureEmulator(emit)
     case 'emulator-stop':
       return stopEmulator()
+    case 'emulator-reset':
+      return resetEmulator(emit)
     case 'emulator-window':
       await writePrefs((p) => void (p.androidWindow = !!value))
       return

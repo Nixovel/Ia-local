@@ -12,7 +12,7 @@
  * QEMU tourne détaché : la machine survit aux redémarrages du serveur de Lumen, l'état est relu depuis le disque.
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { createWriteStream, existsSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, promises as fs } from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
@@ -709,14 +709,34 @@ export function stopVm(): Promise<void> {
   })
 }
 
-/** Machine neuve : retour à l'instantané pris juste après l'installation (les fichiers de « Lumen Labo » restent). */
-export function resetVm(): Promise<void> {
+/**
+ * Arrêt immédiat, sans attendre Windows : QMP « quit » (QEMU referme proprement son disque), SIGKILL en dernier recours.
+ * Seulement quand l'état de Windows ne compte plus (réinitialisation, suppression).
+ */
+async function powerOff() {
+  if (!pidAlive()) return
+  await qmp([{ execute: 'quit' }], 5000).catch(() => {})
+  for (let i = 0; i < 20 && pidAlive(); i++) await sleep(250)
+  const left = pidAlive()
+  if (left) {
+    process.kill(left, 'SIGKILL')
+    for (let i = 0; i < 20 && pidAlive(); i++) await sleep(250)
+  }
+}
+
+/**
+ * Machine neuve : retour à l'instantané pris juste après l'installation (les fichiers de « Lumen Labo » restent).
+ * Coupée net plutôt qu'éteinte (tout ce qu'elle contient est jeté) : quelques secondes au lieu d'une minute ou plus.
+ */
+export function resetVm(emitRaw: Emit = noop): Promise<void> {
+  const emit = say(emitRaw)
   return once('reset', async () => {
     const st = await readState()
     if (st.phase !== 'ready') throw new Error(NOT_INSTALLED)
     busy = 'reset'
-    progress = 'Retour à la machine neuve…'
-    await shutdown()
+    emit({ status: 'reset', text: 'Retour à Windows tout juste installé…' })
+    await powerOff()
+    sshOkAt = 0
     await qemuImg(['snapshot', '-a', SNAPSHOT, F.disk])
   })
 }
@@ -726,17 +746,136 @@ export function deleteVm(): Promise<void> {
   return once('delete', async () => {
     busy = 'delete'
     progress = 'Suppression de la machine…'
-    const pid = pidAlive()
-    if (pid) {
-      await qmp([{ execute: 'quit' }], 5000).catch(() => process.kill(pid, 'SIGKILL'))
-      for (let i = 0; i < 20 && pidAlive(); i++) await sleep(250)
-    }
+    await powerOff()
     for (const f of [F.disk, F.vars, F.unattend, F.log, F.pid, QMP_SOCK]) await fs.rm(f, { force: true })
     await writeState((s) => {
       for (const k of ['phase', 'startedAt', 'installedAt', 'versions', 'pwsh', 'error', 'password'] as const) delete s[k]
     })
   })
 }
+
+// ---------- Console visible : l'IA travaille sous les yeux de l'utilisateur ----------
+/*
+ * Par SSH, les commandes tournent dans une session invisible (session 0) : un programme lancé ainsi ne s'affiche jamais
+ * à l'écran, alors que la commande « réussit » (vérifié : Start-Process notepad → code 0, rien à l'écran). Les
+ * commandes de lab_run passent donc par une console ouverte sur le bureau de Windows (lab/windows-vm/lumen-console.ps1,
+ * session de l'utilisateur) : l'utilisateur les voit s'écrire et s'exécuter dans « Écran du labo », les fenêtres
+ * qu'elles ouvrent passent au premier plan, et l'IA reçoit l'état de l'écran (et une capture quand une fenêtre s'ouvre)
+ * pour vérifier ce qui s'affiche vraiment. Sans session ouverte sur le bureau : repli sur SSH, en le signalant.
+ */
+const CONSOLE_Q = 'C:\\lumen\\console'
+const CONSOLE_SCRIPTS = ['lumen-console.ps1', 'lumen-job.ps1']
+/** Fenêtre visible sur le bureau : titre, programme, ouverte ou changée par la commande, au premier plan, réduite. */
+type Fenetre = { t: string; p: string; n: boolean; f: boolean; r: boolean }
+let consoleDownUntil = 0
+
+/** Scripts de la console (relus à chaque fois : modifier un .ps1 ne redémarre pas Lumen) et leur version. */
+function consoleScripts(): { version: string; files: Record<string, string> } {
+  const h = createHash('sha256')
+  const files: Record<string, string> = {}
+  for (const f of CONSOLE_SCRIPTS) {
+    files[f] = readFileSync(path.join(TEMPLATES, f), 'utf8')
+    h.update(files[f])
+  }
+  return { version: h.digest('hex').slice(0, 12), files }
+}
+
+/** Identifiant de requête : l'ordre alphabétique est l'ordre d'arrivée (la console les traite dans cet ordre). */
+const reqId = () => `${String(Date.now()).padStart(14, '0')}-${randomBytes(3).toString('hex')}`
+
+/** Vérifie dans la machine que la console tourne, dans une session visible, avec la version attendue. */
+const CONSOLE_CHECK = (version: string) =>
+  `$__ok=$false;try{$__r=(Get-Content -LiteralPath '${CONSOLE_Q}\\console.run' -Raw -ErrorAction Stop).Trim() -split ' ';` +
+  `$__cp=Get-Process -Id ([int]$__r[0]) -ErrorAction Stop;$__ok=($__r[1] -eq ${psq(version)}) -and ($__cp.SessionId -ne 0) -and ($__cp.ProcessName -match '^(pwsh|powershell)$')}catch{};`
+
+/** Installe (ou met à jour) la console dans la machine et l'ouvre sur le bureau. false : personne n'y est connecté. */
+async function startConsole(): Promise<boolean> {
+  const { version, files } = consoleScripts()
+  const r = await ps(
+    `$j=[Console]::In.ReadToEnd()|ConvertFrom-Json;New-Item -ItemType Directory -Force -Path C:\\lumen\\bin,${CONSOLE_Q}|Out-Null;` +
+      // Ancienne console (autre version) : fermée. Jamais un autre programme qui aurait repris son numéro.
+      `try{$r=(Get-Content -LiteralPath '${CONSOLE_Q}\\console.run' -Raw).Trim() -split ' ';$o=Get-Process -Id ([int]$r[0]) -ErrorAction Stop;` +
+      `if($o.ProcessName -match '^(pwsh|powershell)$' -and $o.SessionId -ne 0){Stop-Process -Id $o.Id -Force;Start-Sleep -Milliseconds 500}}catch{};` +
+      `Remove-Item -LiteralPath '${CONSOLE_Q}\\console.run' -Force -ErrorAction SilentlyContinue;` +
+      `$u=[Text.UTF8Encoding]::new($true);foreach($f in $j.files.PSObject.Properties){[IO.File]::WriteAllText('C:\\lumen\\bin\\'+$f.Name,$f.Value,$u)};` +
+      `[IO.File]::WriteAllText('C:\\lumen\\bin\\lumen-console.version',$j.version);` +
+      `$pw=(Get-Process -Id $PID).Path;` +
+      // conhost : vraie fenêtre de console (Windows Terminal ne permet pas de la placer ni de la passer devant)
+      `$a=New-ScheduledTaskAction -Execute 'C:\\Windows\\System32\\conhost.exe' -Argument ('"'+$pw+'" -NoLogo -NoProfile -ExecutionPolicy Bypass -File C:\\lumen\\bin\\lumen-console.ps1');` +
+      `$p=New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest;` +
+      `$s=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew;` +
+      `Register-ScheduledTask -TaskName LumenConsole -Action $a -Principal $p -Settings $s -Force|Out-Null;Start-ScheduledTask -TaskName LumenConsole;` +
+      `for($i=0;$i -lt 60;$i++){Start-Sleep -Milliseconds 250;${CONSOLE_CHECK(version)}if($__ok){'LUMEN-CONSOLE-OK';exit 0}};'LUMEN-CONSOLE-ABSENTE'`,
+    { input: JSON.stringify({ version, files }), timeout: 60_000 },
+  )
+  const ok = r.stdout.toString().includes('LUMEN-CONSOLE-OK')
+  if (!ok) consoleDownUntil = Date.now() + 60_000 // pas de session sur le bureau : on ne réessaie qu'une minute plus tard
+  return ok
+}
+
+type ConsoleResult = { code: number; late: boolean; out: string; ecran: Fenetre[] }
+
+/** Exécute une commande dans la console visible ; null si elle est indisponible (l'appelant passe alors par SSH). */
+async function consoleRun(command: string, dir: string, t: number, retry = true): Promise<ConsoleResult | null> {
+  if (Date.now() < consoleDownUntil) return null
+  const { version } = consoleScripts()
+  const id = reqId()
+  const f = (ext: string) => psq(`${CONSOLE_Q}\\${id}.${ext}`)
+  const r = await ps(
+    `${CONSOLE_CHECK(version)}if(-not $__ok){'§LUMEN-CONSOLE-ABSENTE§';exit 0};$u=[Text.UTF8Encoding]::new($false);` +
+      `[IO.File]::WriteAllText(${f('ps1')},[Console]::In.ReadToEnd(),$u);[IO.File]::WriteAllText(${f('json')},(@{cwd=${psq(dir)}}|ConvertTo-Json -Compress),$u);` +
+      `[IO.File]::WriteAllText(${f('tmp')},'{"kind":"job"}',$u);Move-Item -LiteralPath ${f('tmp')} -Destination ${f('req')} -Force;` +
+      `$sw=[Diagnostics.Stopwatch]::StartNew();$late=$false;` +
+      `while(-not(Test-Path -LiteralPath ${f('exit')})){Start-Sleep -Milliseconds 120;$e=$sw.Elapsed.TotalSeconds;` +
+      // Console fermée entre-temps (l'utilisateur l'a fermée, Windows redémarre…) : la commande n'a pas commencé
+      `if((Test-Path -LiteralPath ${f('req')}) -and $e -gt 8 -and -not(Get-Process -Id $__cp.Id -ErrorAction SilentlyContinue)){Remove-Item -Path ${psq(`${CONSOLE_Q}\\${id}.*`)} -Force -ErrorAction SilentlyContinue;'§LUMEN-CONSOLE-ABSENTE§';exit 0};` +
+      // Délai dépassé : arrêt de la commande et de ce qu'elle a lancé (une commande pas encore commencée est retirée)
+      `if(-not $late -and $e -gt ${t}){$late=$true;Remove-Item -LiteralPath ${f('req')} -Force -ErrorAction SilentlyContinue;$k=Get-Content -LiteralPath ${f('pid')} -ErrorAction SilentlyContinue;if($k){taskkill /T /F /PID $k|Out-Null}};` +
+      `if($late -and $e -gt ${t + 15}){break}};` +
+      `$o=if(Test-Path -LiteralPath ${f('log')}){[IO.File]::ReadAllText(${f('log')})}else{''};` +
+      `$c=if(Test-Path -LiteralPath ${f('exit')}){(Get-Content -LiteralPath ${f('exit')} -Raw).Trim()}else{'-1'};` +
+      `$s=if(Test-Path -LiteralPath ${f('ecran.json')}){[IO.File]::ReadAllText(${f('ecran.json')})}else{'[]'};` +
+      `Remove-Item -Path ${psq(`${CONSOLE_Q}\\${id}.*`)} -Force -ErrorAction SilentlyContinue;` +
+      `[Console]::Out.Write($o+[char]10+'§LUMEN-FIN§ '+$c+' '+[int]$late+[char]10+$s)`,
+    { input: command, timeout: (t + 45) * 1000 },
+  )
+  const text = r.stdout.toString('utf8')
+  if (text.includes('§LUMEN-CONSOLE-ABSENTE§')) return retry && (await startConsole()) ? consoleRun(command, dir, t, false) : null
+  const i = text.lastIndexOf('\n§LUMEN-FIN§ ')
+  if (i < 0) return { code: r.timedOut ? 124 : r.code || 1, late: r.timedOut, out: decodeClixml(r.out), ecran: [] } // liaison SSH coupée
+  const [head, ...rest] = text.slice(i + 1).split('\n')
+  const [, code, late] = head.trim().split(' ')
+  let ecran: Fenetre[] = []
+  try {
+    const j = JSON.parse(rest.join('\n')) as Fenetre[] | Fenetre | null
+    ecran = Array.isArray(j) ? j : j ? [j] : []
+  } catch {
+    /* état de l'écran illisible : on s'en passe */
+  }
+  return { code: Number(code), late: late === '1', out: text.slice(0, i), ecran }
+}
+
+/** Ce que voit l'utilisateur, en une ligne pour l'IA (elle ne voit pas l'écran par elle-même). */
+function decrireEcran(e: Fenetre[], capture: boolean): string {
+  const nom = (w: Fenetre) => `« ${w.t} » (${w.p})`
+  const front = e.find((w) => w.f)
+  const derriere = e.filter((w) => !w.f && !w.r).slice(0, 6)
+  const touchees = e.filter((w) => w.n)
+  return (
+    `[Écran de Windows, ce que l'utilisateur voit en direct : au premier plan ${front ? nom(front) : 'la console de Lumen (tes commandes)'}` +
+    (derriere.length ? ` ; derrière : ${derriere.map(nom).join(', ')}` : '') +
+    (touchees.length
+      ? `. Fenêtre ouverte, changée ou mise au premier plan par cette commande : ${touchees.map(nom).join(', ')}`
+      : '. Aucune fenêtre ouverte, changée ni mise au premier plan par cette commande') +
+    (capture ? ". Capture de l'écran jointe : vérifie-la avant de dire ce qui s'affiche." : '.') +
+    ']'
+  )
+}
+
+/** Petite ligne grise dans la console (fichier écrit…) : l'utilisateur suit aussi ce qui ne passe pas par une commande. */
+const consoleNote = (text: string) =>
+  `if(Test-Path -LiteralPath '${CONSOLE_Q}\\console.run'){$__n=${psq(`${CONSOLE_Q}\\${reqId()}`)};` +
+  `[IO.File]::WriteAllText($__n+'.tmp',(@{kind='note';text=${psq(text)}}|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false));Move-Item -LiteralPath ($__n+'.tmp') -Destination ($__n+'.req') -Force}`
 
 // ---------- Outils de l'agent ----------
 /** Chemin Windows : relatif = C:\labo ; « / » accepté ; « ~ » = dossier de l'utilisateur lumen. */
@@ -797,6 +936,22 @@ export async function vmTool(name: string, a: Record<string, unknown>, cwd: stri
       if (!command.trim()) return { ok: false, output: 'Paramètre « command » manquant.' }
       const t = Math.min(1800, Math.max(5, Number(a.timeout) || 300))
       const dir = winPath(str('cwd'))
+      // En direct sur le bureau de Windows (console visible), sinon par SSH (hors écran)
+      const live = await consoleRun(command, dir, t)
+      if (live) {
+        const code = live.late ? 124 : live.code
+        const note = live.late ? `\n[arrêtée : plus de ${t} s. Programmes graphiques : « Start-Process app.exe » ; serveurs : « Start-Process … »]` : ''
+        const png = live.ecran.some((w) => w.n) ? await vmScreen() : null
+        const img = png ? await shrink(png, 1280) : null
+        return {
+          ok: code === 0,
+          output:
+            `${clip(live.out.trim() || '(aucune sortie)')}${note}\n` +
+            `[Windows (VM) · code de sortie : ${code} · exécutée en direct dans la console de Lumen, sur l'écran de Windows]\n` +
+            decrireEcran(live.ecran, !!img),
+          ...(img ? { image: `data:image/png;base64,${img.toString('base64')}` } : {}),
+        }
+      }
       const id = randomBytes(6).toString('hex')
       const pidFile = `C:\\lumen\\run-${id}.pid`
       // Le script arrive par l'entrée standard (aucune limite de longueur) ; erreurs et sortie dans l'ordre.
@@ -816,7 +971,12 @@ export async function vmTool(name: string, a: Record<string, unknown>, cwd: stri
       // Délai dépassé : la session SSH est coupée, mais les programmes lancés continueraient dans Windows → on les arrête
       if (r.timedOut) await ssh(`for /f %p in (${pidFile}) do taskkill /T /F /PID %p & del /q ${pidFile}`, { timeout: 20_000 })
       const note = code === 124 ? `\n[arrêtée : plus de ${t} s. Programmes graphiques : « lumen-gui prog.exe » ; serveurs : « Start-Process … »]` : ''
-      return { ok: code === 0, output: `${clip(r.out.trim() || '(aucune sortie)')}${note}\n[Windows (VM) · code de sortie : ${code}]` }
+      return {
+        ok: code === 0,
+        output:
+          `${clip(r.out.trim() || '(aucune sortie)')}${note}\n[Windows (VM) · code de sortie : ${code}]\n` +
+          "[Exécutée hors écran : la console visible de Windows n'a pas pu s'ouvrir (personne n'est connecté au bureau ?). Une fenêtre lancée ainsi ne s'affiche pas : seul « lumen-gui prog.exe » ouvre un programme à l'écran ; vérifie avec lab_screenshot avant de dire qu'il est ouvert.]",
+      }
     }
     case 'lab_write_file': {
       if (!str('path')) return { ok: false, output: 'Paramètre « path » manquant.' }
@@ -824,7 +984,8 @@ export async function vmTool(name: string, a: Record<string, unknown>, cwd: stri
       const content = typeof a.content === 'string' ? a.content : ''
       const r = await ps(
         `$p=${psq(p)};$d=Split-Path -Parent $p;if($d){New-Item -ItemType Directory -Force -Path $d|Out-Null};` +
-          `$i=[Console]::OpenStandardInput();$f=[IO.File]::Create($p);$i.CopyTo($f);$f.Close();(Get-Item -LiteralPath $p).Length`,
+          `$i=[Console]::OpenStandardInput();$f=[IO.File]::Create($p);$i.CopyTo($f);$f.Close();(Get-Item -LiteralPath $p).Length;` +
+          consoleNote(`Fichier écrit par l'IA : ${p} (${Buffer.byteLength(content)} octets)`),
         { input: content, timeout: 120_000 },
       )
       if (r.code !== 0) return { ok: false, output: r.out.trim() || `Écriture impossible : ${p}` }
@@ -1038,7 +1199,7 @@ export async function vmAction(action: string, value: unknown, emit: Emit): Prom
     case 'stop':
       return stopVm()
     case 'reset':
-      return resetVm()
+      return resetVm(emit)
     case 'vm-delete':
       return deleteVm()
     case 'windows-license':
