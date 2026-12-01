@@ -44,6 +44,8 @@ Couche d'attention complète à porte (27B : 24 têtes q, 4 têtes kv, dimension
      partiel ordinaire, quel que soit l'entrelacement (la vision, lot V1, donnera des h et w différents) ;
   4. cache KV (F.cache_kv, type Plan.type_kv, écrit par set_rows) ; attention causale GQA, échelle 1/√D ;
   5. o ⊙ σ(porte), puis attn_output.
+  Les étapes 1 (après les projections) à 4 (k et v prêts pour le cache) forment l'opération « entree_porte_qwen35 »
+  (entree_porte_generique) qu'un backend peut fusionner (F.noyau ; F-mlx : un noyau pour 1 à 5 jetons, lot O3a).
 
 Couches MTP (nextn, les nextn_predict_layers dernières de block_count : eh_proj, enorm, hnorm, shared_head_norm et une
 couche d'attention complète) : lot M1, architectures/qwen35_mtp.py (calcul, cache KV propre, brouillon). Chargées si
@@ -80,6 +82,7 @@ séquence (lignes du cache), seule la rotation suit ces positions.
 """
 from __future__ import annotations
 
+import functools
 from dataclasses import dataclass, replace
 from typing import Callable, Sequence
 
@@ -102,6 +105,17 @@ MORCEAU_PUCE = 1024               # sur F-mlx puce : chaque passe y déquantifie
 RELAIS_PUCE = 4                   # génération sur F-mlx : F.calculer_async toutes les 4 couches, la puce calcule
                                   # pendant que Python écrit la suite du graphe (27B, A/B entrelacé : 175 ms par
                                   # jeton au lieu de 183)
+RELAIS_T_MAX = 5                  # lot M1 : le relais sert aussi aux passes de vérification d'un brouillon MTP (≤ 5
+                                  # jetons : 2,5 ms de graphe sur le 9B pendant lesquelles la puce attendait)
+RELAIS_PREMIER = 1                # lot O3a : premier envoi après cette couche (0 : au premier palier de RELAIS_PUCE),
+                                  # pour que la puce commence le jeton pendant que Python écrit les couches suivantes
+ENTREE_FUSIONNEE = True           # lot O3a : entrée des couches d'attention par F.noyau("entree_porte_qwen35")
+POOL_PUCE = 1 << 30               # lot O3a : octets de tampons libres que MLX garde au plus (F-mlx puce)
+CHAUFFE_PUCE = True               # lot O3a : au chargement sur F-mlx puce, une passe à blanc par taille de passe de
+                                  # génération (1 jeton ; 2 à 5 si la tête MTP est chargée) et un brouillon : les noyaux
+                                  # Metal (compilés au premier appel de chaque forme) le sont avant la première requête.
+                                  # Créneau puce du 28/11/2026, 27B : sans elle, les 16 premiers jetons coûtaient 1,8 s de
+                                  # plus (250 ms par jeton au lieu de 137).
 DECALAGE = "decalage_rope"        # clé de etat.extra : position RoPE − place dans la séquence (images, lot V1)
 
 # Tenseurs d'une couche principale : Dimensions.formes. Chargés en tenseurs f32 décodés (gains, biais, noyaux de
@@ -313,6 +327,22 @@ def gdn_generique(F, qkv, z, a, b, conv, S, p: dict, *, dim: Dimensions, apparie
     return F.reshape(o, (T, Hv * Dv)), conv, S
 
 
+def entree_porte_generique(F, qg, k, v, wq, wk, rope, cache, *, H, Hkv, D, Dv, eps, dims, base, sections):
+    """Entrée d'une couche d'attention à porte (étapes 1 à 3 de l'en-tête), contrat de l'opération
+    « entree_porte_qwen35 » qu'un backend peut fusionner (F.noyau) : qg (T, H·2D) [q | porte] par tête, k (T, Hkv·D),
+    v (T, Hkv·Dv), gains wq et wk (D,), rope (4, T) positions (t, h, w, e) sur l'hôte (np.int32), cache : le cache K
+    (son type) → (q normé et tourné (T, H, D), σ(porte) (T, H·D), k normé et tourné (T, Hkv·D), v)."""
+    T = F.forme(qg)[0]
+    qg = F.reshape(qg, (T, H, 2 * D))                              # par tête : [q | porte]
+    q = F.rms_norm(F.contigu(F.vue(qg, 2, 0, D)), wq, eps=eps)
+    porte = F.sigmoid(F.reshape(F.contigu(F.vue(qg, 2, D, 2 * D)), (T, H * D)))
+    k = F.rms_norm(F.reshape(k, (T, Hkv, D)), wk, eps=eps)
+    pos = F.entree(np.asarray(rope, dtype=np.int32))
+    r = dict(dims=dims, mode=MODE_ROPE, base=base, sections=sections)
+    q, k = F.rope(q, pos, **r), F.rope(k, pos, **r)
+    return q, porte, F.reshape(k, (T, Hkv * D)), v
+
+
 def _court(nom: str) -> str:
     return nom.removesuffix(".weight")
 
@@ -398,6 +428,9 @@ class Qwen35(Architecture):
         # noyau (F-mlx, en génération) ; repli : les F.lin un par un.
         self._lin_groupe = F.noyau("lin_groupe", lambda x, poids, biais: [F.lin(x, w, b) for w, b in zip(poids, biais)])
         self._porte_haut = F.noyau("porte_haut", lambda x, porte, haut, act: F.swiglu(F.lin(x, porte), F.lin(x, haut)))
+        # Lot O3a : entrée d'une couche d'attention (découpe q | porte, normes, RoPE, σ(porte), k et v au type du cache)
+        repli = functools.partial(entree_porte_generique, F)
+        self._entree_porte = F.noyau("entree_porte_qwen35", repli) if ENTREE_FUSIONNEE else repli
         self.emb = F.poids(gguf, "token_embd.weight")
         self.vocabulaire = F.forme(self.emb)[0]
         self.sortie = F.poids(gguf, "output.weight") if "output.weight" in gguf.tenseurs else self.emb
@@ -424,6 +457,46 @@ class Qwen35(Architecture):
                 self.crochet_mtp = self.mtp.lire
         else:
             self.mtp_raison = "pas de couche MTP (nextn_predict_layers = 0)"
+        self._octets_poids = sum(int(t.nb_octets) for t in gguf.tenseurs.values())
+        self._regler_memoire()
+        if CHAUFFE_PUCE and getattr(F, "nom", "") == "mlx":
+            self.chauffer()
+
+    def _regler_memoire(self) -> None:
+        """Lot O3a (extension « reserve_memoire » ; ailleurs, rien) : réserve de tampons libres de MLX bornée à
+        POOL_PUCE dans les deux modes ; poids câblés en mémoire en mode Rapide seulement (en Économe, macOS reste libre
+        de gérer la mémoire pour les autres applications). Sans réserve bornée, la lecture d'un long prompt laissait 5
+        à 7 Go de tampons libres, et le 27B faisait échanger le disque sur une machine de 32 Go (créneau puce du
+        28/11/2026 : 4 à 5 Go échangés par passe de mesure, 3 à 5 jetons/s au lieu de 7)."""
+        cable = getattr(self, "_octets_poids", 0) if self.plan.memoire == "rapide" else 0
+        self.F.noyau("reserve_memoire", lambda pool, cable: None)(POOL_PUCE, cable)
+
+    def chauffer(self) -> None:
+        """Passes à blanc sur un état jetable (lot O3a, voir CHAUFFE_PUCE) : un jeton à 1 et à plus de 1 024 clés
+        (les deux réglages de l'attention), puis, avec la tête MTP, les vérifications de 2 à 5 jetons et un brouillon.
+        Rien n'est gardé ; les instantanés et la sortie n'en dépendent pas."""
+        F, d = self.F, self.dim
+        etat = self.etat_neuf()
+        self.avancer([0], etat)
+        if self.a_attention:                            # au-delà de 1 024 clés, au type du cache du plan
+            n, L = 1100, d.tetes_kv * d.dim_tete
+            c = F.set_rows(F.cache_kv(n, L, self.plan.type_kv), F.entree(np.arange(n, dtype=np.int32)),
+                           F.entree(np.zeros((n, L), np.float32)))
+            kv = F.reshape(F.vue(c, 0, 0, n), (n, d.tetes_kv, d.dim_tete))
+            q = F.entree(np.zeros((1, d.tetes, d.dim_tete), np.float32))
+            F.calculer(F.attention(q, kv, kv, echelle=d.dim_tete ** -0.5, causale=True))
+        if self.mtp is not None:
+            from .. import speculation
+            for T in range(2, speculation.N_MAX + 2):
+                copie = self.copier_etat(etat)
+                self.verifier([0] * T, copie)
+                self.retenir(copie, 1)
+                if self.a_attention and T > 1:
+                    qT = F.entree(np.zeros((T, d.tetes, d.dim_tete), np.float32))
+                    F.calculer(F.attention(qT, kv, kv, echelle=d.dim_tete ** -0.5, causale=True))
+            self.mtp.proposer(etat, 0, 2)
+        F.calculer(*self._tenseurs(etat))
+        self._retour = None
 
     def fermer(self) -> None:
         self.couches, self.emb, self.sortie, self.norme_sortie = [], None, None, None
@@ -435,6 +508,7 @@ class Qwen35(Architecture):
             raise ValueError(f"mémoire « {memoire} » inconnue (rapide, econome)")
         self.plan.memoire = memoire
         self.instantanes = 2 if memoire == "econome" else 4
+        self._regler_memoire()
         return {"memoire": memoire, "pris_en_compte": True}
 
     # ---------- vérification d'un brouillon MTP (lot M1 ; voir l'en-tête du module et architectures.TeteMTP)
@@ -535,9 +609,10 @@ class Qwen35(Architecture):
             if rope is None:                               # texte : t = h = w = place + décalage (0 sans image), e = 0
                 t = r + np.int32(etat.extra.get(DECALAGE, 0))
                 rope = np.stack([t, t, t, np.zeros_like(r)])
-            positions = (F.entree(r), F.entree(rope.astype(np.int32)))   # lignes du cache, (t, h, w, e)
+            rope = rope.astype(np.int32)
+            positions = (F.entree(r), F.entree(rope), rope)       # lignes du cache, (t, h, w, e) sur la puce et l'hôte
         for l, (couche, c) in enumerate(zip(self.couches, etat.couches)):
-            if T == 1 and self.relais and l and l % self.relais == 0:
+            if T <= RELAIS_T_MAX and self.relais and l and (l % self.relais == 0 or l == RELAIS_PREMIER):
                 F.calculer_async(x)                      # la puce calcule ces couches pendant que Python écrit la suite
             p = couche.p
             h = F.rms_norm(x, p["attn_norm"], eps=d.eps)
@@ -622,23 +697,20 @@ class Qwen35(Architecture):
         T = F.forme(h)[0]
         H, Hkv, D, Dv = d.tetes, d.tetes_kv, d.dim_tete, d.dim_valeur
         n = p0 + T
-        lignes, pos = positions
+        lignes, _, rope_hote = positions
         qg, k, v = self._lin_groupe(h, (p["attn_q"], p["attn_k"], p["attn_v"]), (None, None, None))   # v : (T, Hkv·Dv)
-        qg = F.reshape(qg, (T, H, 2 * D))                              # par tête : [q | porte]
-        q = F.rms_norm(F.contigu(F.vue(qg, 2, 0, D)), p["attn_q_norm"], eps=d.eps)
-        porte = F.reshape(F.contigu(F.vue(qg, 2, D, 2 * D)), (T, H * D))
-        k = F.rms_norm(F.reshape(k, (T, Hkv, D)), p["attn_k_norm"], eps=d.eps)
-        rope = dict(dims=d.dims_rope, mode=MODE_ROPE, base=d.base_rope, sections=d.sections)
-        q, k = F.rope(q, pos, **rope), F.rope(k, pos, **rope)
         self._reserver(c, p0, n)
-        c["K"] = F.set_rows(c["K"], lignes, F.reshape(k, (T, Hkv * D)))
+        q, porte, k, v = self._entree_porte(qg, k, v, p["attn_q_norm"], p["attn_k_norm"], rope_hote, c["K"], H=H,
+                                            Hkv=Hkv, D=D, Dv=Dv, eps=d.eps, dims=d.dims_rope, base=d.base_rope,
+                                            sections=d.sections)
+        c["K"] = F.set_rows(c["K"], lignes, k)
         c["V"] = F.set_rows(c["V"], lignes, v)
         K = F.reshape(F.vue(c["K"], 0, 0, n), (n, Hkv, D))
         V = F.reshape(F.vue(c["V"], 0, 0, n), (n, Hkv, Dv))
         o = F.attention(q, K, V, echelle=D ** -0.5, causale=True)      # (T, H, Dv), requêtes aux positions p0 … n − 1
-        o = F.mul(F.reshape(o, (T, H * Dv)), F.sigmoid(porte))
+        o = F.mul(F.reshape(o, (T, H * Dv)), porte)
         return F.lin(o, p["attn_output"], residu)
 
 
 __all__ = ["APPARIEMENT", "DECALAGE", "Dimensions", "MODE_ROPE", "MORCEAU", "PAS", "PORTE_GDN", "Qwen35", "diagnostic",
-           "dimensions", "gdn_generique", "positions_images"]
+           "dimensions", "entree_porte_generique", "gdn_generique", "positions_images"]

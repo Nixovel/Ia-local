@@ -1,0 +1,306 @@
+{
+ "gguf": "/Users/arthur/.lumen/modeles/huihui-qwen3.8-27b-abliterated-ud-q4_k_xl/modele.gguf",
+ "mtp": true,
+ "regler": null,
+ "variantes": {
+  "defaut": {
+   "specs": [],
+   "jeton_ms": [
+    300.2,
+    144.55,
+    144.1,
+    143.76
+   ],
+   "passe_T_ms": {
+    "2": [
+     149.81,
+     150.73
+    ],
+    "3": [
+     167.12,
+     166.84
+    ],
+    "4": [
+     225.6,
+     224.96
+    ],
+    "5": [
+     298.46,
+     298.0
+    ]
+   },
+   "jeton_min_ms": 143.76,
+   "rapports_T": {
+    "2": 1.042,
+    "3": 1.161,
+    "4": 1.565,
+    "5": 2.073
+   }
+  },
+  "m1": {
+   "specs": [
+    "lumen_moteur.calcul.mlx.noyaux_multi.REGLAGES_K_ACTIFS:False",
+    "lumen_moteur.calcul.mlx.projections.PORTE_HAUT_MIXTE:False",
+    "lumen_moteur.calcul.mlx.noyaux_multi.FUSION_LIGNES:False",
+    "lumen_moteur.architectures.qwen35.ENTREE_FUSIONNEE:False",
+    "lumen_moteur.calcul.mlx.projections.IQ4XS_LIGNES:False"
+   ],
+   "jeton_ms": [
+    144.03,
+    143.65,
+    144.4,
+    144.18
+   ],
+   "passe_T_ms": {
+    "2": [
+     155.29,
+     155.34
+    ],
+    "3": [
+     214.51,
+     214.84
+    ],
+    "4": [
+     276.74,
+     276.68
+    ],
+    "5": [
+     337.6,
+     337.13
+    ]
+   },
+   "jeton_min_ms": 143.65,
+   "rapports_T": {
+    "2": 1.081,
+    "3": 1.493,
+    "4": 1.926,
+    "5": 2.347
+   }
+  },
+  "sans_table": {
+   "specs": [
+    "lumen_moteur.calcul.mlx.noyaux_multi.REGLAGES_K_ACTIFS:False"
+   ],
+   "jeton_ms": [
+    144.44,
+    143.84,
+    144.72,
+    143.81
+   ],
+   "passe_T_ms": {
+    "2": [
+     152.75,
+     152.32
+    ],
+    "3": [
+     206.8,
+     206.73
+    ],
+    "4": [
+     267.46,
+     267.24
+    ],
+    "5": [
+     326.01,
+     325.24
+    ]
+   },
+   "jeton_min_ms": 143.81,
+   "rapports_T": {
+    "2": 1.059,
+    "3": 1.438,
+    "4": 1.858,
+    "5": 2.262
+   }
+  },
+  "mixte5": {
+   "specs": [
+    "lumen_moteur.calcul.mlx.noyaux_multi.MIXTE_T_MAX:5"
+   ],
+   "jeton_ms": [
+    143.9,
+    143.5,
+    143.79,
+    144.76
+   ],
+   "passe_T_ms": {
+    "2": [
+     149.44,
+     149.57
+    ],
+    "3": [
+     177.38,
+     177.43
+    ],
+    "4": [
+     234.36,
+     234.87
+    ],
+    "5": [
+     304.54,
+     305.18
+    ]
+   },
+   "jeton_min_ms": 143.5,
+   "rapports_T": {
+    "2": 1.041,
+    "3": 1.236,
+    "4": 1.633,
+    "5": 2.122
+   }
+  },
+  "sans_iq4": {
+   "specs": [
+    "lumen_moteur.calcul.mlx.projections.IQ4XS_LIGNES:False"
+   ],
+   "jeton_ms": [
+    145.19,
+    144.91,
+    142.6,
+    143.41
+   ],
+   "passe_T_ms": {
+    "2": [
+     149.89,
+     149.27
+    ],
+    "3": [
+     177.63,
+     175.34
+    ],
+    "4": [
+     240.26,
+     237.64
+    ],
+    "5": [
+     313.02,
+     308.39
+    ]
+   },
+   "jeton_min_ms": 142.6,
+   "rapports_T": {
+    "2": 1.047,
+    "3": 1.23,
+    "4": 1.666,
+    "5": 2.163
+   }
+  },
+  "q8:ancien": {
+   "specs": [
+    "lumen_moteur.calcul.mlx.calcul.ATTENTION_Q8:False",
+    "lumen_moteur.calcul.mlx.calcul.ENTREE_Q8:False",
+    "lumen_moteur.architectures.qwen35.ENTREE_FUSIONNEE:False"
+   ],
+   "jeton_ms": [
+    157.69,
+    154.39,
+    156.57,
+    155.43
+   ],
+   "passe_T_ms": {
+    "2": [
+     160.24,
+     162.9
+    ],
+    "3": [
+     177.7,
+     181.87
+    ],
+    "4": [
+     239.33,
+     237.44
+    ],
+    "5": [
+     309.04,
+     309.45
+    ]
+   },
+   "jeton_min_ms": 154.39,
+   "rapports_T": {
+    "2": 1.038,
+    "3": 1.151,
+    "4": 1.538,
+    "5": 2.002
+   }
+  },
+  "q8:entree_q8": {
+   "specs": [
+    "lumen_moteur.calcul.mlx.calcul.ATTENTION_Q8:False"
+   ],
+   "jeton_ms": [
+    159.59,
+    155.15,
+    154.77,
+    155.31
+   ],
+   "passe_T_ms": {
+    "2": [
+     161.16,
+     162.37
+    ],
+    "3": [
+     183.23,
+     178.81
+    ],
+    "4": [
+     236.66,
+     236.78
+    ],
+    "5": [
+     314.36,
+     309.75
+    ]
+   },
+   "jeton_min_ms": 154.77,
+   "rapports_T": {
+    "2": 1.041,
+    "3": 1.155,
+    "4": 1.529,
+    "5": 2.001
+   }
+  },
+  "q8:noyau_q8": {
+   "specs": [
+    "lumen_moteur.calcul.mlx.calcul.ATTENTION_Q8:True"
+   ],
+   "jeton_ms": [
+    145.9,
+    143.45,
+    143.64,
+    143.74
+   ],
+   "passe_T_ms": {
+    "2": [
+     153.41,
+     148.4
+    ],
+    "3": [
+     166.38,
+     166.07
+    ],
+    "4": [
+     225.28,
+     224.87
+    ],
+    "5": [
+     297.67,
+     299.21
+    ]
+   },
+   "jeton_min_ms": 143.45,
+   "rapports_T": {
+    "2": 1.035,
+    "3": 1.158,
+    "4": 1.568,
+    "5": 2.075
+   }
+  }
+ },
+ "jeton_ms": [
+  300.2,
+  144.55,
+  144.1,
+  143.76
+ ],
+ "note": "Lot O3a : passes de 1 à 5 jetons du 27B (profil_qwen35, même chargement), variantes ; un peu d échange pendant la session (relatif seulement)"
+}

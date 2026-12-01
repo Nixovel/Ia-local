@@ -457,6 +457,64 @@ class TestTelechargement(AvecDossier):
         self.assertTrue(next(e for e in self.evenements if e["evenement"] == "verification")["ok"])
         self.assertEqual(r["fichiers"], ["petit-Q4_K_M.gguf"])
 
+    def test_empreintes_du_catalogue(self):
+        # --sha256 des installateurs : comparées à la liste de Hugging Face avant de rien télécharger
+        donnees = llama(remplissage=3000, graine=7)
+        self.hf.depots["test/petit-GGUF"] = {"petit-Q4_K_M.gguf": donnees}
+        r = self.telecharger("hf.co/test/petit-GGUF:Q4_K_M", dossier=self.tmp / "m",
+                             attendus={"petit-Q4_K_M.gguf": sha(donnees).upper()})
+        self.assertEqual(r["fichiers"], ["petit-Q4_K_M.gguf"])
+        self.hf.requetes.clear()
+        with self.assertRaisesRegex(ErreurTelechargement, "catalogue de Lumen"):
+            self.telecharger("hf.co/test/petit-GGUF:Q4_K_M", dossier=self.tmp / "m2",
+                             attendus={"petit-Q4_K_M.gguf": "b" * 64})
+        with self.assertRaisesRegex(ErreurTelechargement, "n'est pas parmi les fichiers choisis"):
+            self.telecharger("hf.co/test/petit-GGUF:Q4_K_M", dossier=self.tmp / "m3",
+                             attendus={"mmproj-F16.gguf": "c" * 64})
+        self.assertEqual(self.hf.cdn(), [])                               # rien n'a été téléchargé
+        self.assertFalse((self.tmp / "m2").exists())
+        # Sans empreinte chez Hugging Face, celle du catalogue sert à la vérification
+        choix = tl.Choix([Fichier("x.gguf", 3, None)])
+        tl.comparer_attendus(choix, {"x.gguf": "D" * 64}, "test/x")
+        self.assertEqual(choix.modele[0].sha256, "d" * 64)
+
+    def test_afficheur_en_clair(self):
+        import io
+        donnees = llama(remplissage=4000, graine=8)
+        self.hf.depots["test/petit-GGUF"] = {"petit-Q4_K_M.gguf": donnees}
+        sortie = io.StringIO()
+        tl.telecharger("hf.co/test/petit-GGUF:Q4_K_M", dossier=self.tmp / "m", signaler=tl.Afficheur(sortie),
+                       base=self.hf.base, jeton="", attente=0.01, intervalle=0.0, marge=0, delai=5)
+        texte = sortie.getvalue()
+        self.assertNotIn("{", texte)                                      # pas de JSON
+        self.assertIn("petit-Q4_K_M.gguf : empreinte SHA-256 vérifiée", texte)
+        self.assertIn("le moteur ne le lit pas", texte)                   # faux GGUF sans tokeniseur
+        self.assertEqual(texte.count("100,0 %"), 1)                       # hors terminal : un dixième, une ligne
+        self.assertEqual(tl._duree_lisible(7325), "2 h 02")
+
+    def test_ligne_de_commande_lisible(self):
+        donnees = llama(remplissage=2000, graine=9)
+        self.hf.depots["test/petit-GGUF"] = {"petit-Q4_K_M.gguf": donnees}
+        env = {k: v for k, v in os.environ.items() if k != "HF_TOKEN"}
+        env.update(SANS_PROXY, LUMEN_HF_URL=self.hf.base)
+        source = f"{self.hf.base}/test/petit-GGUF/resolve/main/petit-Q4_K_M.gguf"
+        base = [sys.executable, "-m", "lumen_moteur.telechargement", source, "--sans-vision", "--lisible"]
+        r = subprocess.run(base + ["--dossier", str(self.tmp / "m"), "--sha256", f"petit-Q4_K_M.gguf={sha(donnees)}"],
+                           cwd=ICI, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("empreinte SHA-256 vérifiée", r.stdout)
+        self.assertNotIn('"evenement"', r.stdout)
+        r = subprocess.run(base + ["--dossier", str(self.tmp / "m2"), "--sha256", f"petit-Q4_K_M.gguf={'e' * 64}"],
+                           cwd=ICI, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("✗", r.stdout)
+        self.assertIn("catalogue de Lumen", r.stdout)
+        self.assertFalse((self.tmp / "m2").exists())
+        r = subprocess.run(base + ["--sha256", "petit=pas-hexa"], cwd=ICI, env=env, capture_output=True, text=True,
+                           timeout=60)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("NOM=EMPREINTE", r.stderr)
+
     def test_ligne_de_commande(self):
         donnees = llama(remplissage=2000)
         self.hf.depots["test/petit-GGUF"] = {"petit-Q4_K_M.gguf": donnees}

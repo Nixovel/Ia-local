@@ -25,8 +25,9 @@ est gardé : etat.extra["mtp_h"] (1, E) et etat.extra["mtp_kv"] {"K", "V"} (copi
 passe du modèle (crochet_mtp) écrit les lignes de ses paires ; seules K et V y sont calculées (eh_proj, attn_k,
 attn_v) : la requête, la sortie de l'attention et le FFN ne servent qu'aux brouillons.
 Brouillon (proposer) : après n jetons lus et le jeton choisi s, l'étape 1 lit (h_{n−1}, s) en ligne n − 1, l'étape j
-lit (m_{j−1}, d_{j−1}) en ligne n − 2 + j ; chaque étape prend le mot le plus probable. Ces lignes, au-delà du cache
-utile, sont réécrites par la passe de vérification avec les vraies paires (h, jeton).
+lit (m_{j−1}, d_{j−1}) en ligne n − 2 + j ; chaque étape prend le mot le plus probable (F.noyau("argmax_tete") : sur la
+puce, copie 2 bits de la tête pour 32 candidats, recalculés exactement). Ces lignes, au-delà du cache utile, sont
+réécrites par la passe de vérification avec les vraies paires (h, jeton).
 """
 from __future__ import annotations
 
@@ -41,6 +42,14 @@ from . import qwen35 as Q
 
 CLE_H = "mtp_h"              # etat.extra : état caché (1, E) du dernier jeton lu, après output_norm
 CLE_KV = "mtp_kv"            # etat.extra : {"K", "V"} cache KV de la couche MTP
+CLE_ATTENTE = "mtp_attente"  # etat.extra : paires lues dont les lignes du cache de la tête ne sont pas encore écrites
+# Lot O3a : les lignes du cache de la tête ne servent qu'aux brouillons. Elles sont écrites en une fois, juste avant
+# un brouillon (proposer) ou quand ATTENTE_MAX paires attendent, au lieu de l'être à chaque passe : un jeton lu sans
+# brouillon (MTP coupé par la requête, ou tour jeton par jeton du réglage automatique) ne relit plus eh_proj, attn_k
+# et attn_v (≈ 55 Mo et une dizaine de lancements par jeton sur le 27B). Les brouillons ne changent jamais la sortie
+# (le modèle les vérifie) ; les lignes écrites en lot sont celles de la lecture une à une (gemvn = gemv1 au bit près
+# jusqu'à NT_MULTI paires, à l'arrondi près au-delà).
+ATTENTE_MAX = 16
 _OPTIONNELS = ("nextn.embed_tokens.weight", "nextn.shared_head_head.weight")
 _DENSES = Q._DENSES | {"nextn.enorm.weight", "nextn.hnorm.weight", "nextn.shared_head_norm.weight"}
 
@@ -75,6 +84,8 @@ def diagnostic_mtp(gguf, d: "Q.Dimensions", l: int) -> str | None:
 class TeteMTPQwen35(TeteMTP):
     """La tête MTP d'un Qwen35 chargé (voir l'en-tête du module)."""
 
+    apres_norme: bool = True       # état caché du modèle pris APRÈS output_norm (llama.cpp) ; False : avant (essais)
+
     def __init__(self, arch: "Q.Qwen35", gguf, couche: int):
         # Référence faible : l'architecture garde la tête (mtp, crochet_mtp) ; sans cycle, elle est libérée dès qu'on
         # la lâche (les vues sur le fichier GGUF avec elle)
@@ -86,6 +97,10 @@ class TeteMTPQwen35(TeteMTP):
         self.emb = self.p.get("nextn.embed_tokens", arch.emb)
         self.tete = self.p.get("nextn.shared_head_head", arch.sortie)
         self._rope = dict(dims=self.dim.dims_rope, mode=Q.MODE_ROPE, base=self.dim.base_rope, sections=self.dim.sections)
+        # Mot le plus probable de la tête de sortie : extension du backend (F-mlx : copie grossière de la tête et
+        # candidats recalculés exactement, sans lire les 834 Mo de la tête du 9B à chaque étape) ; repli exact
+        F = arch.F
+        self._argmax = F.noyau("argmax_tete", lambda h, w: F.argmax(F.lin(h, w)))
         self._derniere: tuple | None = None       # (etat, états cachés normés (T, E) de la dernière passe, p0)
 
     # ---------- morceaux de calcul
@@ -99,7 +114,8 @@ class TeteMTPQwen35(TeteMTP):
     def _positions(self, debut: int, n: int):
         """(lignes du cache, positions RoPE (4, n)) des lignes debut … debut + n − 1 : t = h = w = ligne, e = 0."""
         r = np.arange(debut, debut + n, dtype=np.int32)
-        return self.F.entree(r), self.F.entree(np.stack([r, r, r, np.zeros_like(r)]))
+        rope = np.stack([r, r, r, np.zeros_like(r)])
+        return self.F.entree(r), self.F.entree(rope), rope
 
     def _entree(self, jetons: Sequence[int], h):
         """x = eh_proj · [rms_norm(plongements, enorm) | rms_norm(h, hnorm)] → (P, E)."""
@@ -116,7 +132,7 @@ class TeteMTPQwen35(TeteMTP):
         hh = F.rms_norm(x, p["attn_norm"], eps=d.eps)
         k, v = a._lin_groupe(hh, (p["attn_k"], p["attn_v"]), (None, None))
         k = F.rms_norm(F.reshape(k, (P, d.tetes_kv, d.dim_tete)), p["attn_k_norm"], eps=d.eps)
-        lignes, pos = self._positions(debut, P)
+        lignes, pos, _ = self._positions(debut, P)
         k = F.rope(k, pos, **self._rope)
         c = self._cache(etat)
         a._reserver(c, debut, debut + P)
@@ -131,26 +147,59 @@ class TeteMTPQwen35(TeteMTP):
         F, d = self.F, self.dim
         T = len(ids)
         p0 = etat.longueur - T
-        hn = F.rms_norm(x, self.arch.norme_sortie, eps=d.eps)          # (T, E), après output_norm
+        hn = F.rms_norm(x, self.arch.norme_sortie, eps=d.eps) if self.apres_norme else x    # (T, E)
         prec = etat.extra.get(CLE_H)
         if prec is not None and p0 > 0:                                # paires (h_{p0−1}, t_p0) … (h_{p0+T−2}, t_…)
             h = prec if T == 1 else F.concat([prec, F.vue(hn, 0, 0, T - 1)], 0)
             jetons, debut = list(ids), p0 - 1
         else:                                                          # début de séquence : pas de h_{−1}
             h, jetons, debut = F.vue(hn, 0, 0, T - 1), list(ids[1:]), p0
+        entree = None
         if jetons:
-            self._ecrire_kv(etat, jetons, h, debut)
+            entree = [h, jetons, debut]
+            attente = etat.extra.setdefault(CLE_ATTENTE, [])
+            attente.append(entree)
+            if T > 64 or sum(len(e[1]) for e in attente) >= ATTENTE_MAX:
+                self.ecrire_attente(etat)
         etat.extra[CLE_H] = F.vue(hn, 0, T - 1, T)
-        self._derniere = (etat, hn, p0)
+        self._derniere = (etat, hn, p0, entree)
         if T > 64:                                     # lecture d'un prompt : rien ne s'accumule d'une passe à l'autre
             c = etat.extra[CLE_KV]
             F.calculer_async(*[t for t in (c["K"], c["V"], etat.extra[CLE_H]) if t is not None])
 
+    def ecrire_attente(self, etat) -> None:
+        """Écrit les lignes des paires en attente (lot O3a), dans l'ordre, par suites de lignes consécutives."""
+        attente = etat.extra.pop(CLE_ATTENTE, None)
+        if not attente:
+            return
+        F = self.F
+        suites: list[list] = []
+        for h, jetons, debut in attente:
+            if not jetons:
+                continue
+            s = suites[-1] if suites else None
+            if s is not None and s[2] + len(s[1]) == debut:
+                s[0].append(h)
+                s[1] = s[1] + list(jetons)
+            else:
+                suites.append([[h], list(jetons), debut])
+        for hs, jetons, debut in suites:
+            self._ecrire_kv(etat, jetons, hs[0] if len(hs) == 1 else F.concat(hs, 0), debut)
+
     def retenir(self, etat, n: int) -> None:
-        """Après Qwen35.retenir : h du n-ième jeton de la dernière passe (les lignes au-delà seront réécrites)."""
-        vu, hn, _ = self._derniere or (None, None, 0)
+        """Après Qwen35.retenir : h du n-ième jeton de la dernière passe (les lignes au-delà seront réécrites). Les
+        paires encore en attente de cette passe sont réduites à celles des n jetons gardés (lot O3a)."""
+        vu, hn, p0, entree = self._derniere or (None, None, 0, None)
         if vu is etat:
             etat.extra[CLE_H] = self.F.vue(hn, 0, n - 1, n)
+            attente = etat.extra.get(CLE_ATTENTE) or []
+            if entree is not None and any(e is entree for e in attente):
+                h, jetons, debut = entree
+                k = max(0, min(len(jetons), p0 + n - debut - 1))       # paire j : jeton à la place debut + j + 1
+                if k == 0:
+                    attente[:] = [e for e in attente if e is not entree]
+                elif k < len(jetons):
+                    entree[0], entree[1] = self.F.vue(h, 0, 0, k), jetons[:k]
 
     # ---------- brouillon
 
@@ -160,6 +209,7 @@ class TeteMTPQwen35(TeteMTP):
         L = etat.longueur
         if h is None or n < 1 or L < 1:
             return []
+        self.ecrire_attente(etat)                     # lignes des paires lues depuis le dernier brouillon (lot O3a)
         c = self._cache(etat)
         E, eps = d.plongement, d.eps
         sortie, jeton = [], int(suivant)
@@ -174,7 +224,7 @@ class TeteMTPQwen35(TeteMTP):
             f = a._porte_haut(hh, p["ffn_gate"], p["ffn_up"], "silu")
             x = F.lin(f, p["ffn_down"], F.reshape(x, (E,)))
             h = F.rms_norm(x, p["nextn.shared_head_norm"], eps=eps)
-            jeton = int(np.asarray(F.vers_numpy(F.argmax(F.lin(h, self.tete)))).reshape(-1)[0])
+            jeton = int(np.asarray(F.vers_numpy(self._argmax(h, self.tete))).reshape(-1)[0])
             sortie.append(jeton)
         return sortie
 

@@ -7,10 +7,11 @@ construira les tenseurs ggml au moment du calcul.
 
 Traduction des formes : forme NumPy (…, ne1, ne0) ↔ ne de ggml retournés ; ggml_permute prend la permutation
 inverse, retournée (voir _perm). Les poids gardent leur format GGUF, en mmap direct : aucun octet copié (sauf Q8_1,
-réécrit en Q8_0, et une adresse mal alignée) pour get_rows et dense. Pour mul_mat et mul_mat_id, un poids d'un
-format que ggml sait entrelacer sur ce processeur est copié au chargement dans le tampon « CPU_REPACK » de ggml
+réécrit en Q8_0, et une adresse mal alignée) pour get_rows et dense. Pour mul_mat, une matrice d'un format que
+ggml sait entrelacer sur ce processeur est copiée au chargement dans le tampon « CPU_REPACK » de ggml
 (graphe.Moteur.rearranger, PoidsGgml.produit ; F.poids le fait dès le chargement, sauf pour les tables de lignes) :
-lecture des prompts ≈ 2 fois plus rapide, mêmes valeurs (mêmes activations Q8_0 / Q8_K). LUMEN_GGML_REARRANGER=0, ou
+lecture des prompts ≈ 2 fois plus rapide, et mêmes valeurs bit à bit que l'ancien chemin (lin complète le lot jusqu'à
+LIGNES_GEMM lignes : voir lin). Les experts empilés (mul_mat_id) restent en mmap. LUMEN_GGML_REARRANGER=0, ou
 CalculGgml(rearranger=False), garde tout en mmap.
 
 Écarts connus avec numpy_ref (tous mesurés par tests/test_parite.py et tests/test_calcul_ggml.py)
@@ -49,12 +50,15 @@ from ...quants import DECODEURS, decoder
 from ..interface import (APPARIEMENTS_GDN, EMPLACEMENTS, MODES_ROPE, Arene, InterfaceCalcul, Poids,
                          octets_attendus)
 from . import _lib as L
-from .graphe import CODES_GGUF, NOMS_F, TYPES_F, Moteur, Noeud, Rejouable, Stockage, Tenseur, rendre_pages
+from .graphe import (CODES_GGUF, NOMS_F, TYPES_F, Moteur, Noeud, Rejouable, Stockage, Tenseur, budget_rearrangement,
+                     rendre_pages)
 
 F32, F16, BF16, I32, Q8_0 = (L.GGML_TYPE_F32, L.GGML_TYPE_F16, L.GGML_TYPE_BF16, L.GGML_TYPE_I32, L.GGML_TYPE_Q8_0)
 _NP = {F32: np.float32, F16: np.float16, I32: np.int32}
 _RACINE_2_PI = math.sqrt(2.0 / math.pi)
 TOPK_EXACT_MAX = 4096                 # n² < 2^24 : clés entières exactes en f32
+NOMS_GGUF = {code: nom for nom, code in CODES_GGUF.items()}
+LIGNES_GEMM = 4                       # repack.cpp : lignes d'activations par passe de son noyau gemm (voir lin)
 MODES_GGML = {"normal": L.GGML_ROPE_TYPE_NORMAL, "neox": L.GGML_ROPE_TYPE_NEOX, "multi": L.GGML_ROPE_TYPE_MROPE,
               "multi_entrelace": L.GGML_ROPE_TYPE_IMROPE, "vision": L.GGML_ROPE_TYPE_VISION}
 
@@ -62,13 +66,14 @@ MODES_GGML = {"normal": L.GGML_ROPE_TYPE_NORMAL, "neox": L.GGML_ROPE_TYPE_NEOX, 
 class PoidsGgml(Poids):
     """Un tenseur GGUF dans son format stocké, sur un Stockage (mmap du fichier, arène ou copie alignée). noeud : ces
     octets tels quels (get_rows, dense, et les produits si le poids n'est pas réarrangé). produit : la copie
-    réarrangée pour mul_mat et mul_mat_id (Moteur.rearranger), faite au premier produit ; None : pas encore essayé,
-    False : pas réarrangé (format, forme, budget, arène, LUMEN_GGML_REARRANGER=0)."""
+    réarrangée pour mul_mat (Moteur.rearranger), faite au chargement ou au premier produit ; None : pas encore
+    essayé, False : pas réarrangé (format, forme, experts empilés, budget, arène, LUMEN_GGML_REARRANGER=0)."""
 
     def __init__(self, nom_type: str, forme, nom: str, noeud: Noeud, rearrangeable: bool = False):
         super().__init__(nom_type, forme, nom)
         self.noeud = noeud
         self.produit: Noeud | None | bool = None if rearrangeable else False
+        self.hybride = False            # copie pour les lots du prompt, octets tels quels pour les jetons seuls
 
     @classmethod
     def de_noeud(cls, noeud: Noeud, nom_type: str, forme, nom: str = "") -> "PoidsGgml":
@@ -156,6 +161,7 @@ class CalculGgml(InterfaceCalcul):
         self._vdt: dict[str, str] = {}
         # Poids réarrangés pour les noyaux du processeur (Moteur.rearranger) : LUMEN_GGML_REARRANGER=0 les coupe
         self.rearranger_actif = bool(rearranger) and self.m.type_rearrange is not None
+        self._arrondis: dict[int, bool] = {}                # format → réarrangé arrondit comme l'ancien chemin
         self.memoire = "rapide"
 
     # ---------- réglages
@@ -174,10 +180,25 @@ class CalculGgml(InterfaceCalcul):
         cœurs physiques, voir graphe.fils_lecture_par_defaut)."""
         return self.m.regler_fils(n, lecture)
 
+    def regler_memoire(self, memoire: str) -> None:
+        """Mode de mémoire du moteur (« rapide » ou « econome », __main__.py --memoire), avant le chargement des poids.
+        econome : le réarrangement reste (mêmes octets en RAM que le mmap d'un modèle dense, qui lit tous ses poids à
+        chaque mot, et lecture des prompts ≈ 2 fois plus rapide ; mesures dans graphe.py), mais borné par le budget
+        econome du planificateur (graphe.budget_rearrangement) : au-delà, les poids restent en mmap, que le système
+        peut reprendre."""
+        if memoire not in ("rapide", "econome"):
+            raise ValueError(f"mémoire « {memoire} » : rapide ou econome")
+        self.memoire = self.m.memoire = memoire
+        if self.m.budget_rearrange is not None or self.m.octets_rearranges:
+            self.m.budget_rearrange = budget_rearrangement(memoire)
+
     def rearrangement(self) -> dict:
-        """Où en est le réarrangement des poids : actif ou non, octets copiés en RAM, budget."""
+        """Où en est le réarrangement des poids : actif ou non, octets copiés en RAM (dont « hybrides » : les pages du
+        fichier restent aussi en RAM, pour les jetons de génération), budget, formats vérifiés."""
         return {"actif": self.rearranger_actif, "octets": self.m.octets_rearranges,
-                "budget": self.m.budget_rearrange, "tampon": "CPU_REPACK" if self.m.type_rearrange else None}
+                "octets_hybrides": self.m.octets_hybrides, "budget": self.m.budget_rearrange,
+                "tampon": "CPU_REPACK" if self.m.type_rearrange else None,
+                "arrondi_identique": {NOMS_GGUF.get(c, c): v for c, v in self._arrondis.items()}}
 
     def type_activations(self, nom_type: str) -> str:
         """Type dans lequel ggml convertit les activations avant un produit par des poids `nom_type` : "f32", "f16",
@@ -390,15 +411,79 @@ class CalculGgml(InterfaceCalcul):
         return self.dense(p) if dense else p
 
     def _pour_produit(self, p: PoidsGgml) -> Noeud:
-        """Le nœud que mul_mat et mul_mat_id lisent pour le poids p : sa copie réarrangée (faite ici au premier
-        produit, Moteur.rearranger), sinon ses octets tels quels. La première fois, les pages de la projection du
-        fichier sont rendues au système (rendre_pages) : seule la copie sert désormais aux produits."""
+        """Le nœud que mul_mat lit pour un lot de jetons et le poids p : sa copie réarrangée (faite ici au premier
+        produit, Moteur.rearranger), sinon ses octets tels quels. Deux façons de garder l'arrondi de l'ancien chemin
+        pour les lots de moins de LIGNES_GEMM lignes (jetons de génération), que lin applique :
+          hybride   (mode rapide, si la copie ET les pages du fichier tiennent dans la mémoire : 2 × le poids) : ces
+                    petits lots lisent les octets tels quels (l'ancien chemin lui-même), les lots du prompt la copie ;
+                    la génération va aussi vite qu'avant, le prompt ≈ 2 fois plus vite ;
+          complété  (sinon, et toujours en econome : 1 × le poids, les pages du fichier rendues au système) : tous les
+                    lots lisent la copie, complétés jusqu'à LIGNES_GEMM lignes ; la génération y perd (≈ 25 à 35 %,
+                    le noyau gemm calcule 4 lignes pour une)."""
         if p.produit is None:
-            r = self.m.rearranger(p.noeud) if self.rearranger_actif else None
+            r = None
+            if self.rearranger_actif and len(p.forme) == 2 and self.m.sonde_rearrangement(p.noeud.type, p.noeud.ne):
+                identique = self._arrondi_identique(p.noeud.type)
+                if identique is None:                   # pas vérifiable pendant un traçage : on réessaiera
+                    return p.noeud
+                if identique:
+                    octets = self.m.octets(p.noeud.type, p.noeud.ne)
+                    hybride = self.memoire == "rapide" and self.m.place_hybride(octets)
+                    r = self.m.rearranger(p.noeud)
+                    p.hybride = r is not None and hybride
+                    if hybride and r is None:
+                        self.m.octets_hybrides -= octets
             p.produit = r if r is not None else False
-            if r is not None and getattr(p, "projection", False):
+            if r is not None and not p.hybride and getattr(p, "projection", False):
                 rendre_pages(p.noeud.stockage.adresse + p.noeud.decalage, self.m.octets(p.noeud.type, p.noeud.ne))
         return p.produit if p.produit is not False else p.noeud
+
+    def _arrondi_identique(self, code: int) -> bool | None:
+        """
+        Le produit réarrangé de ce format arrondit-il EXACTEMENT comme l'ancien chemin (mul_mat sur les octets tels
+        quels), sur CE processeur ? Vérifié une fois par format, au premier poids : une petite matrice (16 × 512,
+        quantifiée par from_float_ref de ggml), lin pour 1, 2, 3 et 5 lignes (lots complétés jusqu'à LIGNES_GEMM),
+        comparé bit à bit. Sinon le format reste en mmap : la justesse passe avant la vitesse.
+        Mesuré sur Apple M5 : Q4_K et Q6_K identiques ; Q4_0 et Q8_0 non (l'ancien chemin y calcule les lignes par
+        paires avec i8mm, la dernière d'un lot impair seule, et la copie réarrangée ne reproduit que les paires),
+        IQ4_NL et Q5_K non plus. None pendant le traçage d'une fonction rejouable (aucun calcul permis) : à refaire.
+        """
+        if code in self._arrondis:
+            return self._arrondis[code]
+        if self.m.trace_courante:
+            return None
+        ok = False
+        try:
+            t = L.traits(self.G, code)
+            nom_type = next((n for n, c in CODES_GGUF.items() if c == code), None)
+            if t.from_float_ref and nom_type in DECODEURS:
+                lignes, entrees = 16, 512
+                r = np.random.default_rng(20261128)
+                w = (r.standard_normal((lignes, entrees)) * 0.05).astype(np.float32)
+                n = self.m.octets(code, (entrees, lignes, 1, 1))
+                tableau = np.empty(n + 64, np.uint8)
+                debut = (-tableau.ctypes.data) % 64
+                brut = tableau[debut:debut + n]
+                L.RAPPELS["ggml_from_float_t"](t.from_float_ref)(w.ctypes.data, brut.ctypes.data, w.size)
+                ref = self.poids_octets(brut, nom_type, (lignes, entrees))
+                ref.produit = False
+                copie = self.m.rearranger(ref.noeud)
+                if copie is not None:
+                    self.m.octets_rearranges -= n                      # copie d'essai : hors du compte
+                    essai = PoidsGgml(nom_type, (lignes, entrees), "", ref.noeud)
+                    essai.produit = copie
+                    ok = True
+                    for T in (1, 2, 3, 5):
+                        x = (r.standard_normal((T, entrees)) * np.exp(r.standard_normal(entrees))).astype(np.float32)
+                        a = self.vers_numpy(self.lin(self.entree(x), essai))
+                        b = self.vers_numpy(self.lin(self.entree(x), ref))
+                        if not np.array_equal(a, b):
+                            ok = False
+                            break
+        except Exception:                                   # noqa: BLE001 (doute : pas de réarrangement)
+            ok = False
+        self._arrondis[code] = ok
+        return ok
 
     def dense(self, p):
         if isinstance(p, PoidsGgml):
@@ -417,10 +502,14 @@ class CalculGgml(InterfaceCalcul):
 
     # ================================================================================================ produits
 
-    def _poids_ou_tenseur(self, w) -> tuple[Noeud, tuple]:
-        """Opérande « poids » de lin et lin_id (mul_mat, mul_mat_id) : la copie réarrangée d'un Poids s'il en a une."""
+    def _poids_ou_tenseur(self, w, lignes: int = LIGNES_GEMM) -> tuple[Noeud, tuple]:
+        """Opérande « poids » de lin et lin_id (mul_mat, mul_mat_id) : la copie réarrangée d'un Poids s'il en a une,
+        sauf pour un petit lot (moins de LIGNES_GEMM lignes) d'un poids hybride : ses octets tels quels."""
         if isinstance(w, PoidsGgml):
-            return self._pour_produit(w), w.forme
+            n = self._pour_produit(w)
+            if lignes < LIGNES_GEMM and getattr(w, "hybride", False):
+                return w.noeud, w.forme
+            return n, w.forme
         n = self._flottant(w)
         if not self.m.est_contigu(n):
             n = self._n(self.contigu(w))
@@ -428,7 +517,7 @@ class CalculGgml(InterfaceCalcul):
 
     def lin(self, x, w, biais=None):
         X = self._flottant(x)
-        W, fw = self._poids_ou_tenseur(w)
+        W, fw = self._poids_ou_tenseur(w, _prod(X.forme[:-1]))
         if len(fw) != 2 or not X.forme or X.forme[-1] != fw[1]:
             raise ValueError(f"lin : x {X.forme} et W {fw} (sorties, entrées) incompatibles")
         sorties, entrees = fw
@@ -441,16 +530,29 @@ class CalculGgml(InterfaceCalcul):
                 raise ValueError(f"lin : biais {B.forme}, attendu ({sorties},)")
             srcs.append(B)
         ne = _ne(forme)
+        # Poids réarrangé : lot complété de lignes nulles jusqu'à un multiple de LIGNES_GEMM, pour que TOUTES ses
+        # lignes passent par le noyau gemm de repack.cpp, qui arrondit exactement comme l'ancien chemin (mul_mat sur
+        # les octets tels quels) ; son noyau gemv (les lignes restantes, et tout jeton de génération) arrondit
+        # autrement (≈ 1e-7 en relatif, que la quantification 8 bits des activations amplifie jusqu'à changer un mot
+        # sur une quasi-égalité). Les lignes ajoutées ne changent rien aux autres : chaque ligne est calculée seule.
+        complement = (-lignes) % LIGNES_GEMM if W.stockage is not None and W.stockage.extra else 0
 
         def op(b, tx, tw, tb=None):
             G = b.G
             x2 = G.ggml_reshape_2d(b.ctx, _cf(b, tx), entrees, lignes)
+            if complement:
+                cle = ("zeros", entrees, complement)
+                if cle not in b.memo:
+                    b.memo[cle] = b.constante(np.zeros((complement, entrees), np.float32))
+                x2 = G.ggml_concat(b.ctx, x2, b.memo[cle], 1)
             y = G.ggml_mul_mat(b.ctx, _cont(b, tw), x2)        # Poids : inchangé ; tenseur transposé : copié
+            if complement:
+                y = G.ggml_view_2d(b.ctx, y, sorties, lignes, L.tenseur(y).nb[1], 0)    # les `lignes` premières
             if tb is not None:
                 y = G.ggml_add(b.ctx, y, _cf(b, tb))
             return _remettre(b, y, ne)
 
-        return self._nouveau(F32, forme, op, srcs, cout=8)
+        return self._nouveau(F32, forme, op, srcs, cout=12 if complement else 8)
 
     def lin_id(self, x, w, ids):
         X, I = self._flottant(x), self._entiers(ids, "lin_id")

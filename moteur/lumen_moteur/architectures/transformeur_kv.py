@@ -37,7 +37,7 @@ import numpy as np
 from ..calcul.interface import InterfaceCalcul
 from ..catalogue import ModeleNonPrisEnCharge
 from ..quants import DECODEURS, DECODEURS_A_INSCRIRE
-from . import Architecture, EtatCouches, Plan
+from . import Architecture, EtatCouches, Plan, anticipation
 
 PAS_CACHE = 256        # palier de capacité des caches K et V, en jetons
 MORCEAU = 512          # jetons par passe dans une lecture de prompt
@@ -301,7 +301,8 @@ class TransformeurKV(Architecture):
         self._etape_rejouee = F.rejouable(self._etape)
         # Graphe de capacité fixe seulement si F rejoue vraiment (F-ggml) : ailleurs la passe ordinaire, qui ne lit
         # que les n places écrites (même choix que llama.py).
-        self.rejouer = type(F).rejouable is not InterfaceCalcul.rejouable
+        self.rejouer = (type(F).rejouable is not InterfaceCalcul.rejouable
+                        and getattr(F, "rejeu_generation", True))
         if getattr(F, "nom", "") == "mlx" and self.morceau == MORCEAU:
             self.morceau = MORCEAU_PUCE
 
@@ -439,6 +440,13 @@ class TransformeurKV(Architecture):
 
     def _un_jeton(self, i: int, etat: EtatCouches):
         F = self.F
+        if getattr(F, "anticipation", False) and getattr(self._etape_rejouee, "actif", False):
+            # F-mlx, étape rejouée : le jeton suivant (le plus probable) est lancé d'avance (anticipation.py)
+            def lancer(ids, p, caches):
+                par = self._par_position(np.array([p], dtype=np.int64))
+                return self._etape_rejouee(ids, F.entree(np.array([p], dtype=np.int32)), par, caches)
+            return anticipation.un_jeton(self, i, etat, lancer, lambda e: self._plier(e.couches),
+                                         lambda e, caches: self._ranger(e, self._deplier(caches)), self.capacite(etat))
         par_pos = self._par_position(np.array([etat.longueur], dtype=np.int64))
         z, caches = self._etape_rejouee(F.entree(np.array([i], dtype=np.int32)),
                                         F.entree(np.array([etat.longueur], dtype=np.int32)), par_pos,
@@ -569,6 +577,11 @@ class TransformeurDense(TransformeurKV):
         self._lin_groupe = F.noyau("lin_groupe", lambda x, poids, biais: [F.lin(x, w, b) for w, b in zip(poids, biais)])
         self._porte_haut = F.noyau("porte_haut", lambda x, porte, haut, act: F.swiglu(F.lin(x, porte), F.lin(x, haut)))
         self._rope_qkv = F.noyau("rope_qkv", self._rope_qkv_generique)
+        # RMSNorm et projections en un lancement (F-mlx, en génération) ; repli : la norme, puis les extensions
+        self._norme_lin_groupe = F.noyau("norme_lin_groupe", lambda x, wn, eps, poids, biais: self._lin_groupe(
+            F.rms_norm(x, wn, eps=eps), poids, biais))
+        self._norme_porte_haut = F.noyau("norme_porte_haut", lambda x, wn, eps, porte, haut, act: self._porte_haut(
+            F.rms_norm(x, wn, eps=eps), porte, haut, act))
         if getattr(F, "nom", "") == "mlx":
             self.relais = RELAIS_PUCE
 
@@ -611,15 +624,14 @@ class TransformeurDense(TransformeurKV):
         for l, c in enumerate(self.couches):
             if relais and l and l % relais == 0:
                 F.calculer_async(x)                     # la puce calcule ces couches pendant que Python écrit la suite
-            a = F.rms_norm(x, c["norme_attn"], eps=cfg.eps)
             if cfg.qkv_fusionnes:
-                y = F.lin(a, c["attn_qkv"], c["b_attn_qkv"])
+                y = self._norme_lin_groupe(x, c["norme_attn"], cfg.eps, (c["attn_qkv"],), (c["b_attn_qkv"],))[0]
                 q = self._colonnes(y, 0, H * Dk)
                 k = self._colonnes(y, H * Dk, (H + Hkv) * Dk)
                 v = self._colonnes(y, (H + Hkv) * Dk, (H + Hkv) * Dk + Hkv * Dv)
             else:
-                q, k, v = self._lin_groupe(a, (c["attn_q"], c["attn_k"], c["attn_v"]),
-                                           (c["b_attn_q"], c["b_attn_k"], c["b_attn_v"]))
+                q, k, v = self._norme_lin_groupe(x, c["norme_attn"], cfg.eps, (c["attn_q"], c["attn_k"], c["attn_v"]),
+                                                 (c["b_attn_q"], c["b_attn_k"], c["b_attn_v"]))
             q, k, v = self._rope_qkv(q, k, v, pos, kv[l]["K"], H=H, Hkv=Hkv, D=Dk, Dv=Dv, dims=cfg.rope_dims,
                                      mode=cfg.rope_mode, base=cfg.rope_base, echelle=cfg.rope.echelle,
                                      facteurs=self.facteurs)                       # q (T, H, D), k (T, Hkv·D)
@@ -631,15 +643,15 @@ class TransformeurDense(TransformeurKV):
             V = self._cache(kv[l], "V", pos, v, vue, Hkv, Dv)
             o = F.attention(q, K, V, echelle=self.echelle_attention, causale=True, pos_q=pos_q)
             x = self._residu(x, F.reshape(o, (T, H * Dv)), c["attn_output"], c["b_attn_output"], T)
-            a = F.rms_norm(x, c["norme_ffn"], eps=cfg.eps)
             if c["porte"] is not None:
-                f = self._porte_haut(a, c["porte"], c["haut"], "silu")
+                f = self._norme_porte_haut(x, c["norme_ffn"], cfg.eps, c["porte"], c["haut"], "silu")
             elif cfg.porte_haut_fusionnes:
-                ph = F.lin(a, c["ffn_up"], c["b_ffn_up"])
+                ph = self._norme_lin_groupe(x, c["norme_ffn"], cfg.eps, (c["ffn_up"],), (c["b_ffn_up"],))[0]
                 f = F.swiglu(self._colonnes(ph, 0, Fh), self._colonnes(ph, Fh, 2 * Fh))
             elif c["b_ffn_gate"] is None and c["b_ffn_up"] is None:
-                f = self._porte_haut(a, c["ffn_gate"], c["ffn_up"], "silu")
+                f = self._norme_porte_haut(x, c["norme_ffn"], cfg.eps, c["ffn_gate"], c["ffn_up"], "silu")
             else:
+                a = F.rms_norm(x, c["norme_ffn"], eps=cfg.eps)
                 f = F.swiglu(F.lin(a, c["ffn_gate"], c["b_ffn_gate"]), F.lin(a, c["ffn_up"], c["b_ffn_up"]))
             x = self._residu(x, f, c["ffn_down"], c["b_ffn_down"], T)
         return x

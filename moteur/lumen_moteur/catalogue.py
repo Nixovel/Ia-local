@@ -56,28 +56,33 @@ from .gguf import Gguf, morceaux, ouvrir
 from .quants import DECODEURS
 from .tokeniseur import pris_en_charge as tokeniseur_pris_en_charge
 
-ARCHITECTURES_F = ("llama", "qwen2", "qwen35", "gemma4", "inkling2_loop", "mistral3")
+ARCHITECTURES_F = ("llama", "qwen2", "qwen35", "gemma4", "inkling2_loop", "mistral3", "qwen3", "gemma3", "phi3",
+                   "qwen35moe")
 # Architectures écrites contre l'interface de calcul F (architectures/*.py) que Lumen propose : TOUS leurs modèles
-# mesurés justes contre Ollama (R0) sur la puce ET au moins 0,9 fois sa vitesse sans MTP, en génération et en lecture
-# du prompt, Ollama remesuré juste après notre moteur dans les mêmes conditions (deuxième créneau puce du 27/11/2026,
-# mesures/creneau-puce-20261127-apres.json ; génération / lecture, en multiple d'Ollama) :
-#   llama          BaronLLM 8B : 0,91 / 1,03 (96/96) ;
-#   qwen2          Qwen2.5-Coder 7B 0,92 / 1,34 (96/96), WhiteRabbitNeo 7B 0,94 / 1,26 (93/96), mon-ia 0,93 / 1,25 ;
-#   qwen35         Qwen3.8 9B 0,99 / 1,08 (96/96), Qwen3.8 27B 0,94 / 1,13 (96/96) ;
-#   gemma4         Gemma 4 12B 0,98 / 1,20 (96/96), Gemma 4 26B-A4B 0,94 / 1,02 (96/96) ;
-#   inkling2_loop  Inkling-2-Mini 0,92 / 0,95 (95/96, jetons de contrôle justes) ; trois mesures : génération 0,92,
-#                  0,89 et 0,93, lecture 0,95, 0,92 et 0,97 : la plus proche du seuil.
-#   mistral3       lot A7, contre le llama-server livré avec Ollama sur la puce, mêmes prompts (27/11/2026) :
-#                  Ministral 3 3B Q4_K_M 0,92 / 1,30 (91/96 sur la puce, 91/96 sur ggml-cpu).
-# Pas encore (lot A4, créneau puce du 27/11/2026, contre le llama-server livré avec Ollama sur la puce, mêmes prompts) :
-#   qwen3          Qwen3 0,6B Q8_0 : juste (95/96), génération 0,88 / lecture 1,12 ;
-#   gemma3         Gemma 3 1B Q4_K_M : juste (92/96), 0,94 / 0,62 ; Gemma 3 270M Q8_0 : 92/96 avec un vrai écart
-#                  (0,54 chez la référence) sur la puce, juste sur ggml-cpu ; 0,94 / 0,50 ;
+# mesurés justes contre la référence sur la puce ET au moins 0,9 fois sa vitesse sans MTP, en génération et en lecture
+# du prompt, la référence remesurée juste après notre moteur dans les mêmes conditions. Dernière série : lot O2,
+# créneau puce du 28/11/2026 (méthode du lot O1 : verifier_r0.vitesse, prompt « long » ≈ 2 300 jetons puis 64 mots,
+# meilleure de trois passes ; Ollama ou le llama-server livré avec Ollama remesuré juste après ; génération / lecture,
+# en multiple de la référence ; justesse : verifier_r0 --puce, cache f16) :
+#   llama          BaronLLM 8B 1,00 / 1,03 (96/96) ;
+#   qwen2          Qwen2.5-Coder 7B 1,01 / 1,35 (96/96), WhiteRabbitNeo 7B 1,03 / 1,26, mon-ia 1,03 / 1,25 ;
+#   qwen35         Qwen3.8 9B 1,03 / 1,09 (96/96), Qwen3.8 27B 0,97 / 1,16 (96/96) ;
+#   gemma4         Gemma 4 12B 1,04 / 1,22 (96/96), Gemma 4 26B-A4B 0,97 / 1,06 (96/96) ;
+#   inkling2_loop  Inkling-2-Mini 0,95 / 0,95 (95/96, jetons de contrôle justes) ;
+#   mistral3       contre le llama-server livré avec Ollama sur la puce, mêmes prompts : Ministral 3 3B Q4_K_M 1,03 /
+#                  1,32 (91/96) ;
+#   qwen3          (lot O2) Qwen3 0,6B Q8_0 : 1,02 / 1,15 (95/96) ;
+#   gemma3         (lot O2) Gemma 3 270M Q8_0 1,34 / 1,05, Gemma 3 1B Q4_K_M 1,12 / 1,15 (92/96) ;
+#   phi3           (lot O2) Phi-4-mini Q4_K_M 1,01 / 1,25 (93/96), Phi-3.5-mini Q4_K_M 0,96 / 1,34.
+#   qwen35moe      (lot G1) Qwen3.5-397B-A17B heretic IQ2_M (129,5 Go, experts lus sur le SSD, experts_ssd.py) :
+#                  contre le llama-server livré avec Ollama sur le processeur (mmap : 1,0 mot/s), 94/96, écart moyen 0,035 ; l'unique vrai écart (0,349, « code » mot 3) tombe dans la variation de llama.cpp lui-même sur ce mot (0,28 à 0,48 avec et sans --no-repack ; 0,060 en moyenne contre lui-même) ; prompt lu jeton par jeton (tout en float32) : 93/96 ; 5,3 mots/s sur la puce (5,3 fois la référence), arène de 14 Gio, sans échange (mesures/verif-r0-qwen3.5-397b-*, g1-*).
+#   Gemma 3 270M et Phi-3.5-mini : justes (96/96, écarts moyens 0,0007 et 0,0020) contre le llama-server relevé SUR LA
+#   PUCE (mesures/llamacpp-*-puce-20261128-*.json). Leurs « vrais écarts » d'avant (0,54 et 1,34 chez la référence)
+#   venaient de la référence relevée sur le processeur, où llama.cpp passe les activations en 8 bits : ni TF32 (coupé :
+#   mêmes mots) ni le chemin float16 de la lecture (GEMV exacts, prompt lu jeton par jeton, cache f32 : mêmes mots).
+# Pas encore :
 #   qwen3moe       Qwen3-30B-A3B : juste sur ggml-cpu (96/96), puce pas encore mesurée (il faut 22 Go libres) ; la
 #                  fusion Qwen3-MOE-6x0.6B pas juste (routeur fragile, voir ARCHITECTURES_GGML), 0,75 / 1,35.
-# Pas encore (lot A7, même méthode) :
-#   phi3           Phi-4-mini Q4_K_M juste (93/96), 0,92 / 1,26 ; Phi-3.5-mini Q4_K_M pas juste sur la puce (90/96, deux
-#                  vrais écarts, le premier au 6e mot), 0,93 / 1,39 ;
 #   gpt-oss        juste sur ggml-cpu, mais ses experts MXFP4 n'ont pas de noyau MLX : décodés en float32 sur la puce,
 #                  ils ne tiennent pas en mémoire (20 milliards de poids) ; llama-server sur la puce : 42 jetons/s ;
 #   deepseek2      DeepSeek-V2-Lite-Chat Q4_K_M juste sur la puce (95/96), mais 0,84 / 0,84 ; (Q2_K : 83/96,
@@ -305,6 +310,7 @@ def _lecteur_f(module: str, fonction: str):
 # ModeleNonPrisEnCharge. Importée à la demande (ces modules importent ce module-ci).
 _LECTEURS_F = {"llama": _lecteur_f("llama", "lire_hyper"), "qwen2": _lecteur_f("llama", "lire_hyper"),
                "mistral": _lecteur_f("llama", "lire_hyper"), "qwen35": _lecteur_f("qwen35", "diagnostic"),
+               "qwen35moe": _lecteur_f("qwen35moe", "diagnostic"),
                "gemma4": _gemma4, "inkling2_loop": _lecteur_f("inkling2", "lire_hyper"),
                "qwen3": _lecteur_f("qwen3", "lire_hyper"), "qwen3moe": _lecteur_f("qwen3", "lire_hyper"),
                "gemma3": _lecteur_f("gemma3", "lire_hyper"),

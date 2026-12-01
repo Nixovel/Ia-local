@@ -41,7 +41,8 @@ morceaux de `morceau` jetons (512 ; 1 024 sur F-mlx puce, 2 048 à experts : MOR
 logits aux arrondis près. Un jeton de génération passe par F.rejouable (_etape) quand le backend rejoue vraiment
 (F-ggml) : l'attention lit tout le cache, de capacité fixe, avec pos_q = la position du jeton (les places pas encore
 écrites sont cachées par la causalité), et le graphe ne se retrace que quand la capacité change ; routeur et experts
-compris (top_k, gather et lin_id sont des nœuds du graphe). Ailleurs (F-mlx, numpy), la passe ordinaire.
+compris (top_k, gather et lin_id sont des nœuds du graphe) ; F-mlx puce : mx.compile, et le jeton suivant le plus
+probable lancé d'avance (anticipation.py, lot O2). Ailleurs (numpy, mlx-cpu), la passe ordinaire.
 
 Extensions de backend (F.noyau), avec leur repli générique : « lin_groupe » (q, k, v lues ensemble), « rope_qkv »
 (rotation de q et k, préparation de k et v pour le cache : contrat de architectures/llama.py, appelé ici sur q et k
@@ -57,7 +58,7 @@ import numpy as np
 from ..calcul.interface import InterfaceCalcul
 from ..catalogue import ModeleNonPrisEnCharge
 from ..quants import DECODEURS
-from . import Architecture, ArchitectureInconnue, EtatCouches, Plan, inscrire
+from . import Architecture, ArchitectureInconnue, EtatCouches, Plan, anticipation, inscrire
 
 ARCHS = ("qwen3", "qwen3moe")
 PAS_CACHE = 256        # palier de capacité des caches K et V, en jetons
@@ -303,10 +304,16 @@ class Qwen3(Architecture):
         self._lin_groupe = F.noyau("lin_groupe", lambda x, poids, biais: [F.lin(x, w, b) for w, b in zip(poids, biais)])
         self._porte_haut = F.noyau("porte_haut", lambda x, porte, haut, act: F.swiglu(F.lin(x, porte), F.lin(x, haut)))
         self._rope_qkv = F.noyau("rope_qkv", self._rope_qkv_generique)
+        # RMSNorm et projections en un lancement (F-mlx, en génération) ; repli : la norme, puis les extensions
+        self._norme_lin_groupe = F.noyau("norme_lin_groupe", lambda x, wn, eps, poids, biais: self._lin_groupe(
+            F.rms_norm(x, wn, eps=eps), poids, biais))
+        self._norme_porte_haut = F.noyau("norme_porte_haut", lambda x, wn, eps, porte, haut, act: self._porte_haut(
+            F.rms_norm(x, wn, eps=eps), porte, haut, act))
         self._etape_rejouee = F.rejouable(self._etape)
         # Graphe de capacité fixe seulement si F rejoue vraiment (F-ggml) ; ailleurs la passe ordinaire, qui ne lit que
         # les n places écrites (llama.py : sur F-mlx, le masque refait à chaque couche coûtait 3 à 4 %).
-        self.rejouer = type(F).rejouable is not InterfaceCalcul.rejouable
+        self.rejouer = (type(F).rejouable is not InterfaceCalcul.rejouable
+                        and getattr(F, "rejeu_generation", True))
         if getattr(F, "nom", "") == "mlx":
             self.morceau = MORCEAU_PUCE_EXPERTS if h.experts else MORCEAU_PUCE
             self.relais = RELAIS_PUCE
@@ -409,8 +416,7 @@ class Qwen3(Architecture):
         for l, c in enumerate(self.couches):
             if relais and l and l % relais == 0:
                 F.calculer_async(x)                     # la puce calcule ces couches pendant que Python écrit la suite
-            a = F.rms_norm(x, c["norme_attn"], eps=h.eps)
-            q, k, v = self._lin_groupe(a, (c["q"], c["k"], c["v"]), (None, None, None))
+            q, k, v = self._norme_lin_groupe(x, c["norme_attn"], h.eps, (c["q"], c["k"], c["v"]), (None, None, None))
             q = F.reshape(F.rms_norm(F.reshape(q, (T, H, Dk)), c["norme_q"], eps=h.eps), (T, H * Dk))
             k = F.reshape(F.rms_norm(F.reshape(k, (T, Hkv, Dk)), c["norme_k"], eps=h.eps), (T, Hkv * Dk))
             q, k, v = self._rope_qkv(q, k, v, pos, caches[2 * l], H=H, Hkv=Hkv, D=Dk, Dv=Dv, dims=h.rope_dims,
@@ -421,11 +427,11 @@ class Qwen3(Architecture):
             V = F.reshape(F.vue(V, 0, 0, vue), (vue, Hkv, Dv))
             o = F.attention(q, K, V, echelle=h.echelle_attention, causale=True, pos_q=pos_q)   # (T, H, Dv)
             x = self._residu(x, F.reshape(o, (T, H * Dv)), c["o"], T)
-            a = F.rms_norm(x, c["norme_ffn"], eps=h.eps)
             if h.experts:
-                x = F.add(x, self._experts(c, a, T))
+                x = F.add(x, self._experts(c, F.rms_norm(x, c["norme_ffn"], eps=h.eps), T))
             else:
-                x = self._residu(x, self._porte_haut(a, c["porte"], c["haut"], "silu"), c["bas"], T)
+                f = self._norme_porte_haut(x, c["norme_ffn"], h.eps, c["porte"], c["haut"], "silu")
+                x = self._residu(x, f, c["bas"], T)
         return x
 
     def _experts(self, c: dict, a, T: int):
@@ -456,6 +462,17 @@ class Qwen3(Architecture):
 
     def _un_jeton(self, i: int, etat: EtatCouches):
         F = self.F
+        if getattr(F, "anticipation", False) and getattr(self._etape_rejouee, "actif", False):
+            # F-mlx, étape rejouée : le jeton suivant (le plus probable) est lancé d'avance (anticipation.py)
+            def lancer(ids, p, caches):
+                return self._etape_rejouee(ids, F.entree(np.array([p], dtype=np.int32)), caches)
+
+            def ranger(e, caches):
+                for l, c in enumerate(e.couches):
+                    c["K"], c["V"] = caches[2 * l], caches[2 * l + 1]
+            return anticipation.un_jeton(self, i, etat, lancer,
+                                         lambda e: [c[nom] for c in e.couches for nom in ("K", "V")], ranger,
+                                         self.capacite(etat))
         caches = [c[nom] for c in etat.couches for nom in ("K", "V")]
         z, caches = self._etape_rejouee(F.entree(np.array([i], dtype=np.int32)),
                                         F.entree(np.array([etat.longueur], dtype=np.int32)), caches)

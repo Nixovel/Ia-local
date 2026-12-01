@@ -38,6 +38,7 @@ from ..catalogue import ModeleNonPrisEnCharge
 MODULES: dict[str, str] = {
     "llama": "llama", "qwen2": "llama", "mistral": "llama",           # A1
     "qwen35": "qwen35",                                               # A2
+    "qwen35moe": "qwen35moe",                                         # G1 (experts lus sur le SSD)
     "gemma4": "gemma4",                                               # A3
     "qwen3": "qwen3", "qwen3moe": "qwen3", "gemma3": "gemma3",        # A4
     "inkling2_loop": "inkling2",                                      # A5

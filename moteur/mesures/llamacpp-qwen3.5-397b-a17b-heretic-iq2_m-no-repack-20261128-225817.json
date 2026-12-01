@@ -1,0 +1,420 @@
+{
+ "modele": "qwen3.5-397b-a17b-heretic-iq2_m-no-repack",
+ "source": "llama.cpp (llama-server livré avec Ollama, lancé directement sur le GGUF)",
+ "famille": "qwen35",
+ "architecture": "qwen35moe",
+ "quantification": 29,
+ "date": "2026-11-28T23:11:44",
+ "deterministe": {
+  "temperature": 0,
+  "seed": 42,
+  "n_probs": 5,
+  "think": false,
+  "mots": 8
+ },
+ "reglages": {
+  "OLLAMA_KV_CACHE_TYPE": "f16",
+  "llama_server": "/private/tmp/claude-501/-Users-arthur-Documents-projet-interface-ia/64b4ac7f-bda7-480b-8d52-9f1ab06b7266/scratchpad/g1/controle/llama-server-no-repack",
+  "version": "version: 1.0.0-dev (build 12651, commit f5e6915c2) ; built with AppleClang 21.0.0.21000401 for Darwin arm64",
+  "systeme": "Darwin arm64"
+ },
+ "configs": {
+  "cpu": {
+   "chargement": {
+    "fichiers": {
+     "modele": "/Users/arthur/modeles-geants/qwen3.5-397b-heretic-iq2_m/Qwen3.5-397B-A17B-heretic-fixed.i1-IQ2_M.gguf"
+    },
+    "commande": [
+     "/private/tmp/claude-501/-Users-arthur-Documents-projet-interface-ia/64b4ac7f-bda7-480b-8d52-9f1ab06b7266/scratchpad/g1/controle/llama-server-no-repack",
+     "-m",
+     "/Users/arthur/modeles-geants/qwen3.5-397b-heretic-iq2_m/Qwen3.5-397B-A17B-heretic-fixed.i1-IQ2_M.gguf",
+     "--host",
+     "127.0.0.1",
+     "--port",
+     "50134",
+     "-c",
+     "8192",
+     "-np",
+     "1",
+     "-t",
+     "8",
+     "--cache-type-k",
+     "f16",
+     "--cache-type-v",
+     "f16",
+     "--seed",
+     "42",
+     "--no-webui",
+     "--device",
+     "none",
+     "-ngl",
+     "0",
+     "--no-warmup"
+    ],
+    "props": {
+     "build_info": "b12651-f5e6915c2",
+     "model_path": "/Users/arthur/modeles-geants/qwen3.5-397b-heretic-iq2_m/Qwen3.5-397B-A17B-heretic-fixed.i1-IQ2_M.gguf",
+     "total_slots": 1
+    }
+   },
+   "fils": 8,
+   "resume": {}
+  }
+ },
+ "tests": [
+  {
+   "id": "code",
+   "prompt_rendu": "<|im_start|>user\nÉcris une fonction Python qui vérifie si une chaîne est un palindrome, en ignorant les espaces, la ponctuation et les accents. Ajoute 3 tests.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+   "source_prompt": "llama-server /apply-template",
+   "jetons_prompt": 47,
+   "ids_prompt": [
+    248045,
+    846,
+    198,
+    25933,
+    4920,
+    284,
+    5992,
+    32295,
+    12654,
+    7528,
+    73961,
+    54615,
+    4259,
+    5992,
+    192759,
+    1725,
+    632,
+    70613,
+    11,
+    644,
+    45411,
+    3424,
+    189856,
+    11,
+    1147,
+    32801,
+    301,
+    3868,
+    1778,
+    3424,
+    56496,
+    13,
+    39315,
+    2065,
+    220,
+    18,
+    6813,
+    13,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068,
+    271,
+    248069,
+    271
+   ],
+   "ids_produits": [
+    26623,
+    3266,
+    5992,
+    6093,
+    182637,
+    17860,
+    26680,
+    1147
+   ],
+   "logprobs": [
+    {
+     "id": 26623,
+     "jeton": "Vo",
+     "logprob": -5.4122483561513945e-05,
+     "octets": [
+      86,
+      111
+     ],
+     "top": [
+      [
+       "Vo",
+       -5.4122483561513945e-05
+      ],
+      [
+       "```",
+       -10.099390983581543
+      ],
+      [
+       " Voici",
+       -12.710740089416504
+      ],
+      [
+       "###",
+       -12.746459007263184
+      ],
+      [
+       "Here",
+       -13.520003318786621
+      ]
+     ]
+    },
+    {
+     "id": 3266,
+     "jeton": "ici",
+     "logprob": -0.0005218556034378707,
+     "octets": [
+      105,
+      99,
+      105
+     ],
+     "top": [
+      [
+       "ici",
+       -0.0005218556034378707
+      ],
+      [
+       "ire",
+       -8.357108116149902
+      ],
+      [
+       "ix",
+       -9.462197303771973
+      ],
+      [
+       "icial",
+       -10.669365882873535
+      ],
+      [
+       "icy",
+       -11.531028747558594
+      ]
+     ]
+    },
+    {
+     "id": 5992,
+     "jeton": " une",
+     "logprob": -0.00036174640990793705,
+     "octets": [
+      32,
+      117,
+      110,
+      101
+     ],
+     "top": [
+      [
+       " une",
+       -0.00036174640990793705
+      ],
+      [
+       " una",
+       -8.630879402160645
+      ],
+      [
+       " un",
+       -9.080302238464355
+      ],
+      [
+       "une",
+       -10.403050422668457
+      ],
+      [
+       " Une",
+       -11.336665153503418
+      ]
+     ]
+    },
+    {
+     "id": 6093,
+     "jeton": " solution",
+     "logprob": -0.5391908884048462,
+     "octets": [
+      32,
+      115,
+      111,
+      108,
+      117,
+      116,
+      105,
+      111,
+      110
+     ],
+     "top": [
+      [
+       " solution",
+       -0.5391908884048462
+      ],
+      [
+       " fonction",
+       -1.6448408365249634
+      ],
+      [
+       " impl",
+       -1.650002121925354
+      ],
+      [
+       " proposition",
+       -3.714777708053589
+      ],
+      [
+       " implementation",
+       -5.773117542266846
+      ]
+     ]
+    },
+    {
+     "id": 182637,
+     "jeton": " complète",
+     "logprob": -0.005203410051763058,
+     "octets": [
+      32,
+      99,
+      111,
+      109,
+      112,
+      108,
+      195,
+      168,
+      116,
+      101
+     ],
+     "top": [
+      [
+       " complète",
+       -0.005203410051763058
+      ],
+      [
+       " en",
+       -6.371715545654297
+      ],
+      [
+       " élég",
+       -7.140119552612305
+      ],
+      [
+       " Python",
+       -7.355955123901367
+      ],
+      [
+       " complet",
+       -7.365518569946289
+      ]
+     ]
+    },
+    {
+     "id": 17860,
+     "jeton": " incl",
+     "logprob": -0.7437475919723511,
+     "octets": [
+      32,
+      105,
+      110,
+      99,
+      108
+     ],
+     "top": [
+      [
+       " incl",
+       -0.7437475919723511
+      ],
+      [
+       " utilisant",
+       -1.0974844694137573
+      ],
+      [
+       " en",
+       -1.8150461912155151
+      ],
+      [
+       " inté",
+       -4.153053283691406
+      ],
+      [
+       " qui",
+       -4.980051040649414
+      ]
+     ]
+    },
+    {
+     "id": 26680,
+     "jeton": "uant",
+     "logprob": -4.732720844913274e-05,
+     "octets": [
+      117,
+      97,
+      110,
+      116
+     ],
+     "top": [
+      [
+       "uant",
+       -4.732720844913274e-05
+      ],
+      [
+       "urant",
+       -10.737773895263672
+      ],
+      [
+       "uent",
+       -11.5006103515625
+      ],
+      [
+       "isant",
+       -12.843461990356445
+      ],
+      [
+       "utant",
+       -12.93370246887207
+      ]
+     ]
+    },
+    {
+     "id": 1147,
+     "jeton": " la",
+     "logprob": -0.002662922954186797,
+     "octets": [
+      32,
+      108,
+      97
+     ],
+     "top": [
+      [
+       " la",
+       -0.002662922954186797
+      ],
+      [
+       " une",
+       -6.169373035430908
+      ],
+      [
+       " l",
+       -7.946535587310791
+      ],
+      [
+       " les",
+       -9.368968963623047
+      ],
+      [
+       " le",
+       -9.59970474243164
+      ]
+     ]
+    }
+   ],
+   "texte": "Voici une solution complète incluant la",
+   "fin": "limit",
+   "lecture_par_s": 1.4358403594806586,
+   "generation_par_s": 1.5611688247967135,
+   "timings": {
+    "cache_n": 0,
+    "prompt_n": 47,
+    "prompt_ms": 32733.444,
+    "prompt_per_token_ms": 696.4562553191489,
+    "prompt_per_second": 1.4358403594806586,
+    "predicted_n": 8,
+    "predicted_ms": 4483.82,
+    "predicted_per_token_ms": 640.5457142857142,
+    "predicted_per_second": 1.5611688247967135
+   }
+  }
+ ]
+}

@@ -35,6 +35,9 @@ Chemins rapides (sur la puce) et replis
   cache KV            f16 et f32 : mx.array écrit par lignes (a[ids] = v, sur place quand MLX le peut) ; q8_0 :
                       TenseurQ8 (codes int8 + échelles float16 par blocs de 32, quantification de ggml).
   arènes              mx.array uint8 évalué + vue NumPy modifiable sur la même mémoire (comme cache_experts.py).
+  rejouable           sur la puce, rejeu.Rejeu : mx.compile de l'étape d'un jeton (une trace par signature et par fil),
+                      pendant laquelle get_rows d'un Poids, la RoPE et l'attention d'un jeton n'ont rien à lire sur
+                      l'hôte (lignes déquantifiées sur la puce, angles calculés dans le noyau, clés lues jusqu'à pos_q).
 
 Écarts avec la référence NumPy (mesurés, tests/test_parite.py et tests/test_calcul_mlx.py)
   mlx-cpu   sommes en float32 au lieu de float64 : au pire 2 % de la tolérance de chaque cas (exp : 7e-7).
@@ -66,6 +69,8 @@ from .rejeu import NonRejouable, Rejeu
 f32, f16 = mx.float32, mx.float16
 _DTYPES = {"f32": mx.float32, "f16": mx.float16, "bf16": mx.bfloat16, "i32": mx.int32}
 _NOMS = {mx.float32: "f32", mx.float16: "f16", mx.bfloat16: "bf16", mx.int32: "i32"}
+ATTENTION_Q8 = True                    # lot O3a : cache KV q8_0 lu tel quel par attention1 (voir _cache_attention1)
+ENTREE_Q8 = True                       # lot O3a : qwen35, k et v quantifiés en q8_0 dans entree_porte (cache q8_0)
 TABLE_MIN = 4096                       # positions d'une table cos/sin de RoPE, au moins (agrandie par puissances de 2)
 
 
@@ -158,6 +163,14 @@ class CalculMlx(InterfaceCalcul):
         self.sur_puce = appareil == "gpu"
         self.appareil = mx.gpu if self.sur_puce else mx.cpu
         self.en_rejeu = 0                                # > 0 : trace d'une fonction rejouée (rejeu.py)
+        # Les architectures à étape rejouée lancent d'avance le jeton le plus probable (architectures/anticipation.py)
+        self.anticipation = self.sur_puce
+        # Rejeu du jeton de génération par défaut ? Non : la passe ordinaire avec relais (calculer_async toutes les
+        # quelques couches) est aussi rapide ou plus (créneau puce du 28/11/2026, A/B entrelacé, 2 300 jetons de
+        # contexte : Qwen2.5-Coder 7B 26,1 contre 26,0 jetons/s, BaronLLM 18,8 contre 18,8, Phi-4-mini 41,1 contre 39,6,
+        # Ministral 3 46,5 contre 44,6, Qwen3 0,6B 119 contre 89). Gemma 3, où il gagne (270M : 274 contre 250), le
+        # garde ; l'architecture peut aussi le demander (rejouer = True).
+        self.rejeu_generation = False
         self.nom = "mlx" if self.sur_puce else "mlx-cpu"
         self.puce = "gpu" if self.sur_puce else "cpu"
         self._tables_rope: dict = {}
@@ -505,15 +518,21 @@ class CalculMlx(InterfaceCalcul):
         I = self._entiers(ids).reshape(-1)
         forme = self.forme(dest)
         attendu = forme[:-2] + (I.shape[0], forme[-1])
-        if tuple(valeurs.shape) != attendu:
-            raise ValueError(f"set_rows : valeurs {tuple(valeurs.shape)}, attendu {attendu}")
+        if tuple(self.forme(valeurs)) != attendu:
+            raise ValueError(f"set_rows : valeurs {tuple(self.forme(valeurs))}, attendu {attendu}")
         if isinstance(dest, TenseurQ8):
             L, lignes = forme[-1], forme[-2]
             if L % 32 or dest.debut % 32 or dest.taille * 1 > dest.q.shape[0] - dest.debut:
                 raise ValueError("set_rows : cache q8_0 de largeur non multiple de 32, ou vue mal alignée")
-            q, d = _quantifier_q8_0(valeurs)
+            if isinstance(valeurs, TenseurQ8) and valeurs.debut == 0:
+                q, d = valeurs.q, valeurs.d              # lignes déjà quantifiées (lot O3a : entree_porte_qwen35)
+            else:
+                q, d = _quantifier_q8_0(self._f32(valeurs) if isinstance(valeurs, TenseurQ8) else valeurs)
             tete = math.prod(forme[:-2])
-            rangs = (mx.arange(tete, dtype=mx.int32)[:, None] * lignes + I[None, :]).reshape(-1) + dest.debut // L
+            if tete == 1:                                # cache 2D (le cas des architectures) : pas de calcul d'indices
+                rangs = I if dest.debut == 0 else I + dest.debut // L
+            else:
+                rangs = (mx.arange(tete, dtype=mx.int32)[:, None] * lignes + I[None, :]).reshape(-1) + dest.debut // L
             q2, d2 = dest.q.reshape(-1, L), dest.d.reshape(-1, L // 32)
             q2[rangs] = q.reshape(-1, L)
             d2[rangs] = d.reshape(-1, L // 32)
@@ -682,16 +701,26 @@ class CalculMlx(InterfaceCalcul):
             raise ValueError("attention : plus de requêtes que de clés, donner pos_q")
         # Jeton rejoué (cache de capacité fixe, pos_q donnée) : attention1 quelle que soit la GQA, car il ne lit que
         # les pos_q + 1 premières places (sdpa lirait tout le cache, masque compris).
-        gqa_min = 1 if self.en_rejeu and pos_q is not None else 4
+        rejeu = self.en_rejeu and pos_q is not None
+        gqa_min, d_max = (1, 512) if rejeu else (4, 256)
+        cache1 = self._cache_attention1(k, v)          # f16, ou q8_0 lu tel quel (lot O3a) ; None : autre chemin
         if (self._noyaux is not None and Tq == 1 and causale and masque is None and puits is None and not softcap
-                and isinstance(k, mx.array) and isinstance(v, mx.array) and k.dtype == f16 and v.dtype == f16
-                and Hq // Hkv >= gqa_min and D <= 256 and self._noyaux.attention1_possible(Hq, Hkv, D, Dv)):
+                and cache1 is not None
+                and Hq // Hkv >= gqa_min and D <= d_max and self._noyaux.attention1_possible(Hq, Hkv, D, Dv)):
             # Génération, cache float16, GQA d'au moins 4 têtes par tête kv : noyaux_gpu.attention1 lit K et V une
             # fois par groupe GQA (sdpa de MLX : une fois par tête de requête). Qwen2.5 7B à 2 300 clés : 1,6 ms
             # par jeton au lieu de 2,5 (28 couches).
             pq = None if pos_q is None else self._entiers(pos_q)
             pk = None if pos_k is None else self._entiers(pos_k)
-            return self._noyaux.attention1(self._f32(q).reshape(1, Hq, D), k, v, float(echelle), fenetre, pq, pk)
+            return self._noyaux.attention1(self._f32(q).reshape(1, Hq, D), cache1[0], cache1[1], float(echelle), fenetre,
+                                           pq, pk)
+        if (self._noyaux is not None and 1 < Tq <= Tk and causale and masque is None and puits is None and not softcap
+                and fenetre is None and pos_q is None and pos_k is None and not self.en_rejeu
+                and cache1 is not None
+                and Hq // Hkv >= 4 and D <= 256 and self._noyaux.attention1_possible(Hq, Hkv, D, Dv)):
+            from . import noyaux_multi                      # lot M1 : petite passe, chaque requête = attention1
+            if Tq <= noyaux_multi.NT_MULTI:
+                return noyaux_multi.attention_lignes(self._f32(q), cache1[0], cache1[1], float(echelle))
         # type de calcul : celui du cache sur la puce (float16 ; q8_0 décodé en float16), float32 sur le processeur
         types_kv = {self.type_de(k), self.type_de(v)}
         dt = f16 if self.sur_puce and types_kv <= {"f16", "q8_0"} and softcap is None else f32
@@ -752,6 +781,19 @@ class CalculMlx(InterfaceCalcul):
         if vide is not None:
             o = mx.where((vide[:, None] if vide.ndim == 1 else mx.transpose(vide))[..., None], 0.0, o)
         return o
+
+    def _cache_attention1(self, k, v):
+        """(k, v) pour noyaux_gpu.attention1 et attention_lignes : un cache float16 tel quel ; un cache q8_0
+        (TenseurQ8 de forme (n, Hkv, D), premier élément aligné sur un bloc) en noyaux_gpu.CacheQ8 si ATTENTION_Q8
+        (lot O3a : blocs lus dans le noyau, sans décodage du cache) ; None sinon (chemin général)."""
+        if isinstance(k, mx.array) and isinstance(v, mx.array):
+            return (k, v) if k.dtype == f16 and v.dtype == f16 else None
+        if (ATTENTION_Q8 and self._noyaux is not None and isinstance(k, TenseurQ8) and isinstance(v, TenseurQ8)
+                and len(k.forme) == 3 and len(v.forme) == 3 and k.debut % 32 == 0 and v.debut % 32 == 0
+                and k.forme[2] % 32 == 0 and v.forme[2] % 32 == 0):
+            Q8 = self._noyaux.CacheQ8
+            return Q8(k.q, k.d, k.debut, k.forme), Q8(v.q, v.d, v.debut, v.forme)
+        return None
 
     @staticmethod
     def _attention_explicite(Q, K, V, echelle, softcap, M, visible, Pu, puce):
@@ -895,6 +937,9 @@ class CalculMlx(InterfaceCalcul):
     # ---------- extensions (noyaux fusionnés, sur la puce seulement ; sinon le repli)
 
     def noyau(self, nom, repli):
+        if self.sur_puce and nom in ("moe_places", "lin_exact", "regler_memoire", "vider_memoire"):   # lot G1
+            from . import noyaux_experts
+            return noyaux_experts.extension(self, nom, repli)
         if self.sur_puce and nom == "gdn_qwen35":
             return functools.partial(self._gdn_qwen35, repli)
         if self.sur_puce and nom == "moe_porte_haut":
@@ -907,7 +952,91 @@ class CalculMlx(InterfaceCalcul):
             return functools.partial(self._lin_groupe, repli)
         if self.sur_puce and nom == "porte_haut":
             return functools.partial(self._porte_haut, repli)
+        if self.sur_puce and nom == "argmax_tete":
+            return functools.partial(self._argmax_tete, repli)
+        if self.sur_puce and nom == "norme_lin_groupe":
+            return functools.partial(self._norme_lin_groupe, repli)
+        if self.sur_puce and nom == "norme_porte_haut":
+            return functools.partial(self._norme_porte_haut, repli)
+        if self.sur_puce and nom == "entree_porte_qwen35":                     # lot O3a
+            return functools.partial(self._entree_porte_qwen35, repli)
+        if self.sur_puce and nom == "reserve_memoire":                         # lot O3a
+            return functools.partial(self._reserve_memoire, repli)
+        if self.sur_puce:
+            # Noyaux fusionnés du lot O3b (noyaux_fusion.py) : seulement des noms qu'aucune branche ci-dessus ne sert ;
+            # extension rend None pour tout autre nom (le repli reste alors pris).
+            from . import noyaux_fusion
+            f = noyaux_fusion.extension(self, nom, repli)
+            if f is not None:
+                return f
         return repli
+
+    def _reserve_memoire(self, repli, pool: int, cable: int) -> None:
+        """Contrat « reserve_memoire » (lot O3a ; repli : rien) : la réserve de tampons libres de MLX bornée à `pool`
+        octets ; `cable` octets de mémoire câblée (plus 1 Gio, au plus max_recommended_working_set_size), ou aucune
+        si cable = 0 (macOS gère alors la mémoire du modèle comme celle des autres applications : mode Économe)."""
+        mx.set_cache_limit(int(pool))
+        if cable:
+            maxi = int(mx.device_info()["max_recommended_working_set_size"])
+            mx.set_wired_limit(min(maxi, int(cable) + (1 << 30)))
+        else:
+            mx.set_wired_limit(0)
+
+    def _entree_porte_qwen35(self, repli, qg, k, v, wq, wk, rope, cache, *, H, Hkv, D, Dv, eps, dims, base, sections):
+        """Contrat « entree_porte_qwen35 » (lot O3a ; repli : architectures/qwen35.entree_porte_generique) : entrée
+        d'une couche d'attention à porte → (q normé et tourné (T, H, D), σ(porte) (T, H·D), k (T, Hkv·D), v). Texte
+        (t = h = w, e = 0), 1 à NT_MULTI jetons, cache float16 ou float32 : un noyau (noyaux_multi.entree_porte)."""
+        from . import noyaux_multi as NM
+        T = self.forme(qg)[0]
+        r = np.asarray(rope)
+        _, composante, _ = self._table_rope("multi_entrelace", int(dims), base, 1.0, sections, None, D)
+        utiles = sorted(set(composante.tolist()))
+        texte = r.shape == (4, T) and all(np.array_equal(r[c], r[utiles[0]]) for c in utiles)
+        r = r[utiles[0]] if texte else r
+        q8 = isinstance(cache, TenseurQ8)                # q8_0 : k et v rendus en float32, set_rows les quantifie
+        if (not texte or not 1 <= T <= NM.NT_MULTI or not (q8 or (isinstance(cache, mx.array) and cache.dtype in (f16, f32)))
+                or not NM.entree_porte_possible(H, Hkv, D, Dv, int(dims))):
+            return repli(qg, k, v, wq, wk, rope, cache, H=H, Hkv=Hkv, D=D, Dv=Dv, eps=eps, dims=dims, base=base,
+                         sections=sections)
+        # texte : la RoPE multi-sections est la RoPE neox des positions t (composante e jamais lue, voir rope)
+        th, tl = self._theta_hilo("neox", int(dims), base, 1.0, None, D)
+        with mx.stream(self.appareil):
+            sortie = NM.entree_porte(self._f32(qg), self._f32(k), self._f32(v), self._f32(wq), self._f32(wk),
+                                     mx.array(r.astype(np.int32)), th, tl, H=H, Hkv=Hkv, D=D, Dv=Dv, dims=int(dims),
+                                     eps=float(eps), dtype_cache=f32 if q8 else cache.dtype, q8=q8 and ENTREE_Q8)
+            if len(sortie) == 4:
+                return sortie
+            # q8_0 : k et v quantifiés dans le noyau (blocs de ggml), écrits tels quels par set_rows
+            qo, po, kq, vq, kd, vd = sortie
+            return (qo, po, TenseurQ8(kq.reshape(-1), kd, 0, (T, Hkv * D)), TenseurQ8(vq.reshape(-1), vd, 0, (T, Hkv * Dv)))
+
+    def _norme_lin_groupe(self, repli, x, wn, eps, poids, biais):
+        """Contrat « norme_lin_groupe » (lot O2) : [lin(rms_norm(x, wn, eps), poids[i], biais[i])]. En génération, la
+        norme est calculée dans le GEMV (projections.norme_lin_groupe : un lancement de moins par couche)."""
+        with mx.stream(self.appareil):
+            return P.norme_lin_groupe(self._f32(x), None if wn is None else self._f32(wn), float(eps), list(poids),
+                                      list(biais), repli)
+
+    def _norme_porte_haut(self, repli, x, wn, eps, porte, haut, activation):
+        """Contrat « norme_porte_haut » (lot O2) : act(lin(n, porte)) ⊙ lin(n, haut), n = rms_norm(x, wn, eps) ; en
+        génération, un seul noyau, norme comprise (projections.norme_porte_haut)."""
+        with mx.stream(self.appareil):
+            return P.norme_porte_haut(self._f32(x), None if wn is None else self._f32(wn), float(eps), porte, haut,
+                                      activation, repli)
+
+    def _argmax_tete(self, repli, h, w):
+        """Contrat « argmax_tete » (brouillon MTP, lot M1) : (1,) i32, le mot le plus probable de lin(h, w) pour un
+        jeton. Tête en blocs GGUF lisible par gemv1 : copie grossière 2 bits + K candidats recalculés exactement
+        (noyaux_multi.argmax_tete) ; sinon le repli."""
+        if (isinstance(w, PoidsMlx) and len(w.forme) == 2 and self.forme(h) == (1, w.forme[1])
+                and P._preparer(w, True)[0] == "natif" and P.v2_possible(w)):
+            from . import noyaux_multi
+            with mx.stream(self.appareil):
+                if getattr(w, "grossiere", None) is None:
+                    w.grossiere = noyaux_multi.tete_grossiere(w.nom_type, w.prep[1], w.forme[0], w.forme[1])
+                return noyaux_multi.argmax_tete(self._f32(h), w.nom_type, w.prep[1], w.grossiere, w.forme[0],
+                                                w.forme[1])
+        return repli(h, w)
 
     def _moe_situ(self, repli, x, porte_haut, bas, ids, poids, beta, beta_lineaire):
         """Contrat de architectures/inkling2_ops.moe_situ (porte et haut fusionnés, activation situ) : un jeton, les

@@ -18,6 +18,7 @@ import sys
 import tempfile
 import unittest
 from dataclasses import replace
+from unittest import mock
 from pathlib import Path
 
 from lumen_moteur import placement as P
@@ -608,6 +609,43 @@ class TestResumer(unittest.TestCase):
         for mode in P.MODES:
             plan = planifier(r, PC_4G, mode)
             self.assertEqual(plan.repartition, "processeur")
+
+    def test_octets_rearrangeables(self):
+        """Poids que F-ggml réarrangerait : les matrices des formats de FORMATS_REARRANGES (Q4_K sur ARM et x86),
+        sans la table des mots (sauf liée à la sortie) ni les experts routés. Le plan processeur les compte tous."""
+        chemin = self.fabrique.fabriquer("qwen3moe", "Q4_K", self.dossier.name)
+        with mock.patch.object(P.platform, "machine", return_value="arm64"):
+            r = resumer(chemin)
+        self.assertGreater(r.octets_rearrangeables, 0)
+        self.assertLessEqual(r.octets_rearrangeables, r.octets_dense + r.octets_sortie)
+        for mode in P.MODES:
+            plan = planifier(r, PC_4G, mode)
+            self.assertEqual(plan.octets_rearranges, r.octets_rearrangeables)
+            self.assertTrue(plan.rearrangement)
+            self.assertIn("réarrangés", plan.explication)
+            self.assertEqual(plan.vers_dict()["octets_rearranges"], plan.octets_rearranges)
+        with mock.patch.object(P.platform, "machine", return_value="riscv64"):
+            r = resumer(chemin)
+        self.assertEqual(r.octets_rearrangeables, 0)                       # processeur sans format réarrangé
+        self.assertFalse(planifier(r, PC_4G).rearrangement)
+        with mock.patch.object(P.platform, "machine", return_value="arm64"):
+            r = resumer(self.fabrique.fabriquer("qwen3moe", "Q8_0", self.dossier.name))
+        self.assertEqual(r.octets_rearrangeables, 0)                       # Q8_0 : arrondi différent, gardé en mmap
+
+    def test_experts_du_ssd_pas_rearranges(self):
+        """Répartition ssd : seule la partie dense peut être réarrangée, jamais les experts (arènes du disque)."""
+        r = replace(FLASH_NEXT, octets_rearrangeables=3_000_000_000)
+        vus = 0
+        for nom, m, *_ in CAS:
+            for mode in P.MODES:
+                try:
+                    plan = planifier(r, m, mode)
+                except P.PlacementImpossible:
+                    continue
+                if plan.repartition == "ssd":
+                    vus += 1
+                    self.assertLessEqual(plan.octets_rearranges, r.octets_rearrangeables, nom)
+        self.assertGreater(vus, 0)
 
     def test_vrais_entetes(self):
         """Les résumés figés plus haut sont ceux des vrais en-têtes (seulement si les modèles sont sur cette machine)."""

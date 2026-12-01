@@ -155,6 +155,9 @@ def main() -> None:
         else:
             # Le backend de calcul (LUMEN_CALCUL) ; qwen4exp calcule lui-même avec MLX (architectures/qwen4exp.py)
             F = None if cls.calcul_interne else calcul.charger()
+            regler_memoire = getattr(F, "regler_memoire", None)     # F-ggml : borne le réarrangement des poids
+            if callable(regler_memoire):
+                regler_memoire(memoire)
             tok, gabarit = Tokeniseur(g.meta), Gabarit(g.meta)
             modele = architectures.ouvrir(g, F, architectures.Plan(contexte=a.contexte, memoire=memoire,
                                                                    mtp=mtp == "auto"))
@@ -183,7 +186,7 @@ def main() -> None:
     if projecteur is not None:
         detail += f", vision : {os.path.basename(projecteur.chemin)} ({projecteur.max_jetons} jetons par image au plus)"
     if getattr(modele, "mtp", None) is not None:
-        detail += ", MTP actif (brouillon de 2 à 4 jetons)" if mtp == "auto" else ""
+        detail += ", MTP actif (brouillon automatique de 1 à 4 jetons)" if mtp == "auto" else ""
     elif mtp == "auto" and getattr(modele, "mtp_raison", ""):
         detail += f", sans MTP ({modele.mtp_raison})"
     print(f"Prêt en {time.perf_counter() - t0:.0f} s : http://{a.hote}:{a.port}/v1 (modèle « {nom} », {detail})",

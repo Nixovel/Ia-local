@@ -46,6 +46,14 @@ courte> », « verifying sha256 digest », « writing manifest », « success »
 Code de sortie : 0 si le modèle est là et vérifié, 1 sinon (la dernière ligne porte alors « error »), 130 si
 interrompu (Ctrl-C ou arrêt demandé : relancer reprend le téléchargement).
 
+Options des installateurs (install.sh, install.ps1, qui prennent leurs arguments dans scripts/conseil-modele.mjs) :
+  --sha256 NOM=EMPREINTE   (répétable) empreinte attendue par le catalogue de Lumen (src/lib/catalogue-moteur.json) :
+                           avant tout téléchargement, chaque fichier nommé doit être parmi ceux choisis et avoir cette
+                           empreinte dans la liste de Hugging Face, sinon rien ne commence (le dépôt a changé) ; elle
+                           sert aussi à vérifier un fichier dont Hugging Face ne donne pas l'empreinte (comparer_attendus).
+  --lisible                la progression en clair, en français, pour un terminal (Afficheur) au lieu des lignes JSON :
+                           une ligne par étape, et une barre qui se met à jour sur place dans un terminal.
+
   .venv/bin/python -m lumen_moteur.telechargement hf.co/unsloth/Qwen3-0.6B-GGUF:Q4_K_M
   .venv/bin/python -m lumen_moteur.telechargement unsloth/gemma-3-4b-it-GGUF --fichier gemma-3-4b-it-Q8_0.gguf \\
       --dossier ~/.lumen/modeles/gemma-3-4b
@@ -293,6 +301,26 @@ def choisir(fichiers: list[Fichier], chemin: str | None = None, etiquette: str |
         groupe = _par_etiquette(groupes, etiquette, depot)
     _verifier_complet(groupe, depot)
     return Choix(groupe, choisir_vision(ggufs, groupe[0]) if vision else None)
+
+
+def comparer_attendus(choix: Choix, attendus: dict[str, str], depot: str) -> None:
+    """Empreintes attendues par le catalogue de Lumen (option --sha256, {nom du fichier: SHA-256}) : chaque fichier
+    nommé doit être parmi ceux choisis, avec cette empreinte dans la liste de Hugging Face ; sinon le dépôt a changé et
+    rien n'est téléchargé. Un fichier dont Hugging Face ne donne pas l'empreinte reçoit celle-ci : il sera vérifié."""
+    par_nom = {f.nom: f for f in choix.fichiers}
+    for nom, attendu in attendus.items():
+        attendu = attendu.strip().lower()
+        f = par_nom.get(nom)
+        if f is None:
+            raise ErreurTelechargement(
+                f"{nom}, attendu par le catalogue de Lumen, n'est pas parmi les fichiers choisis dans {depot} "
+                f"({', '.join(par_nom) or 'aucun'}) : le dépôt a peut-être changé. Rien n'a été téléchargé.")
+        if f.sha256 and f.sha256 != attendu:
+            raise ErreurTelechargement(
+                f"{nom} n'a pas, sur Hugging Face, l'empreinte SHA-256 attendue par le catalogue de Lumen "
+                f"({f.sha256[:12]}… au lieu de {attendu[:12]}…) : le dépôt a peut-être changé. Rien n'a été "
+                f"téléchargé.")
+        f.sha256 = attendu
 
 
 def dossier_par_defaut(choix: Choix) -> Path:
@@ -698,11 +726,14 @@ class Telechargeur:
     # --- tout le modèle
 
     def lancer(self, source: str, dossier: str | os.PathLike | None = None, fichier: str | None = None,
-               vision: bool = True, preparer: bool = True, calibrer_maintenant: bool = False) -> dict:
+               vision: bool = True, preparer: bool = True, calibrer_maintenant: bool = False,
+               attendus: dict[str, str] | None = None) -> dict:
         t0 = time.monotonic()
         self._signal("liste", "pulling manifest", source=source)
         src = analyser_source(source, fichier, self.base)
         choix = choisir(self.lister(src.depot, src.revision), src.chemin, src.etiquette, vision, src.depot)
+        if attendus:
+            comparer_attendus(choix, attendus, src.depot)
         dest = Path(dossier).expanduser().absolute() if dossier else dossier_par_defaut(choix)
         presents = {f.nom: _deja_present(dest, f) for f in choix.fichiers}
         verifier_place(dest, sum(f.taille - presents[f.nom] for f in choix.fichiers), self.marge)
@@ -745,15 +776,100 @@ class Telechargeur:
 
 def telecharger(source: str, dossier: str | os.PathLike | None = None, fichier: str | None = None, *,
                 vision: bool = True, preparer: bool = True, calibrer_maintenant: bool = False,
-                signaler: Signaleur = imprimer, **reglages) -> dict:
+                attendus: dict[str, str] | None = None, signaler: Signaleur = imprimer, **reglages) -> dict:
     """Télécharge le modèle `source` (voir l'en-tête du module) et le prépare ; rend le contenu de l'événement « fini ».
-    Lève ErreurTelechargement (message en français) si ce n'est pas possible. `reglages` : ceux de Telechargeur
-    (base, jeton, attente, essais, delai, marge, intervalle)."""
-    return Telechargeur(signaler, **reglages).lancer(source, dossier, fichier, vision, preparer, calibrer_maintenant)
+    Lève ErreurTelechargement (message en français) si ce n'est pas possible. `attendus` : empreintes attendues
+    (comparer_attendus). `reglages` : ceux de Telechargeur (base, jeton, attente, essais, delai, marge, intervalle)."""
+    return Telechargeur(signaler, **reglages).lancer(source, dossier, fichier, vision, preparer, calibrer_maintenant,
+                                                     attendus)
 
 
-def _erreur(message: str) -> None:
-    imprimer("erreur", error=message, message=message)
+def _duree_lisible(s: float | None) -> str:
+    """« 45 s », « 12 min », « 2 h 05 »."""
+    if s is None:
+        return "?"
+    s = max(0, int(round(s)))
+    if s < 60:
+        return f"{s} s"
+    if s < 3600:
+        return f"{s // 60} min"
+    return f"{s // 3600} h {s % 3600 // 60:02d}"
+
+
+class Afficheur:
+    """Progression en clair, en français (option --lisible : install.sh et install.ps1), au lieu des lignes JSON. Une
+    ligne par étape ; la progression se réécrit sur place dans un terminal, et n'est écrite qu'à chaque dixième
+    franchi ailleurs (journal). Se branche comme `signaler` de Telechargeur : afficheur(evenement, **champs)."""
+
+    def __init__(self, sortie=None):
+        self.sortie = sortie if sortie is not None else sys.stdout
+        try:
+            self.terminal = bool(self.sortie.isatty())
+        except (AttributeError, ValueError):
+            self.terminal = False
+        self._en_cours = 0                  # longueur de la ligne de progression en cours (terminal)
+        self._dixieme = -1                  # hors terminal : dernier dixième écrit
+
+    def _ligne(self, texte: str) -> None:
+        if self._en_cours:                  # la progression reste affichée, la suite commence en dessous
+            self.sortie.write("\n")
+            self._en_cours = 0
+        self.sortie.write(f"  {texte}\n")
+        self.sortie.flush()
+
+    def _progression(self, c: dict) -> None:
+        total, fait = c.get("total") or 0, c.get("completed") or 0
+        pourcent = c.get("pourcent") if c.get("pourcent") is not None else (100 * fait / total if total else 100.0)
+        morceaux = [f"{pourcent:.1f} %".replace(".", ","), f"{taille_lisible(fait)} sur {taille_lisible(total)}"]
+        if c.get("vitesse"):
+            morceaux.append(f"{taille_lisible(int(c['vitesse']))}/s")
+        if c.get("restant_s") is not None:
+            morceaux.append(f"reste ≈ {_duree_lisible(c['restant_s'])}")
+        texte = "  " + " · ".join(morceaux)
+        if self.terminal:
+            self.sortie.write("\r" + texte.ljust(self._en_cours))
+            self._en_cours = len(texte)
+            self.sortie.flush()
+        elif int(pourcent // 10) > self._dixieme:
+            self._dixieme = int(pourcent // 10)
+            self._ligne(texte.strip())
+
+    def __call__(self, evenement: str, **c) -> None:
+        if evenement == "progression":
+            self._progression(c)
+        elif evenement == "liste":
+            self._ligne("Hugging Face : liste des fichiers du modèle…")
+        elif evenement == "debut":
+            fichiers = c.get("fichiers") or []
+            deja = c.get("deja") or 0
+            texte = (f"{len(fichiers)} fichier{'s' if len(fichiers) > 1 else ''}, {taille_lisible(c.get('total') or 0)}, "
+                     f"rangé{'s' if len(fichiers) > 1 else ''} dans {c.get('dossier')}")
+            if deja:
+                texte += f" (déjà {taille_lisible(deja)} sur le disque : la suite reprend)"
+            self._ligne(texte)
+        elif evenement == "reprise":
+            self._ligne(f"Reprise de {c.get('fichier')} à {taille_lisible(c.get('octets_fichier') or 0)}")
+        elif evenement == "nouvel_essai":
+            self._ligne(f"! Connexion coupée ({c.get('raison')}) : nouvel essai n° {c.get('essai')} dans "
+                        f"{_duree_lisible(c.get('attente_s'))}")
+        elif evenement == "verification":
+            self._ligne(f"✓ {c.get('fichier')} : empreinte SHA-256 vérifiée" if c.get("ok") else
+                        f"✗ {c.get('fichier')} : empreinte SHA-256 incorrecte")
+        elif evenement == "preparation":
+            self._ligne("Préparation pour le moteur de Lumen…")
+        elif evenement == "fini":
+            if c.get("pris_en_charge") is False:
+                self._ligne(f"! Téléchargé dans {c.get('dossier')}, mais le moteur ne le lit pas sur cet ordinateur : "
+                            f"{c.get('raison')}")
+            else:
+                self._ligne(f"✓ Prêt : {c.get('identifiant')} ({taille_lisible(c.get('taille') or 0)}, en "
+                            f"{_duree_lisible(c.get('duree_s'))}), dans {c.get('dossier')}")
+        elif evenement == "erreur":
+            self._ligne(f"✗ {c.get('message') or c.get('error')}")
+
+
+def _erreur(message: str, signaler: Signaleur = imprimer) -> None:
+    signaler("erreur", error=message, message=message)
 
 
 def _arret(*_) -> None:
@@ -770,19 +886,31 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--sans-preparation", action="store_true", help="ne pas écrire la fiche lumen.json")
     p.add_argument("--calibrer-maintenant", action="store_true",
                    help="lancer la calibration du profil d'experts si aucun moteur ne tourne (voir preparation.py)")
+    p.add_argument("--sha256", action="append", default=[], metavar="NOM=EMPREINTE",
+                   help="empreinte attendue d'un fichier (répétable) : vérifiée avant et après le téléchargement")
+    p.add_argument("--lisible", action="store_true", help="progression en clair pour un terminal, au lieu du JSON")
     a = p.parse_args(argv)
+    attendus = {}
+    for valeur in a.sha256:
+        nom, _, empreinte = valeur.partition("=")
+        if not nom or not re.fullmatch(r"[0-9a-fA-F]{64}", empreinte.strip()):
+            p.error(f"--sha256 {valeur} : écrivez NOM=EMPREINTE, l'empreinte en 64 chiffres hexadécimaux")
+        attendus[nom.strip()] = empreinte.strip().lower()
+    signaler = Afficheur() if a.lisible else imprimer
     signal.signal(signal.SIGTERM, _arret)                          # arrêt demandé par Lumen : comme Ctrl-C
     try:
         telecharger(a.source, a.dossier, a.fichier, vision=not a.sans_vision, preparer=not a.sans_preparation,
-                    calibrer_maintenant=a.calibrer_maintenant)
+                    calibrer_maintenant=a.calibrer_maintenant, attendus=attendus or None, signaler=signaler)
     except ErreurTelechargement as e:
-        _erreur(str(e))
+        _erreur(str(e), signaler)
         return 1
     except KeyboardInterrupt:
-        _erreur("Téléchargement interrompu ; relancez la même commande pour le reprendre là où il s'est arrêté.")
+        _erreur("Téléchargement interrompu ; relancez la même commande pour le reprendre là où il s'est arrêté.",
+                signaler)
         return 130
     except Exception as e:                                          # imprévu : on le dit en une ligne, sans trace
-        _erreur(f"Erreur inattendue pendant le téléchargement ({type(e).__name__} : {e}) ; relancez pour reprendre.")
+        _erreur(f"Erreur inattendue pendant le téléchargement ({type(e).__name__} : {e}) ; relancez pour reprendre.",
+                signaler)
         return 1
     return 0
 

@@ -144,13 +144,25 @@ TEMPS_KV = {"f16": 1.0, "q8_0": 1.0}           # temps de lecture relatif à f16
 # noyaux du processeur (repack.cpp, ggml_repack_get_optimal_repack_type), par jeu d'instructions. Ces poids, quand le
 # processeur les calcule, sont COPIÉS en RAM (tampon CPU_REPACK) au lieu d'être lus dans le mmap du fichier : même
 # mémoire au bout du compte (le mmap rend ses pages), mais une mémoire que le système ne peut plus reprendre sans
-# échanger, et la lecture des prompts ≈ 2 fois plus rapide. Les experts lus sur le SSD (arènes) ne le sont jamais.
+# échanger, et la lecture des prompts ≈ 2 fois plus rapide. Matrices seulement : jamais les experts routés
+# (mul_mat_id réarrangé n'a qu'un noyau gemv, qui n'arrondit pas comme le chemin d'origine), ni ceux du SSD.
+# F-ggml ne garde que les formats dont le produit réarrangé arrondit EXACTEMENT comme le chemin d'origine (vérifié à
+# l'exécution, CalculGgml._arrondi_identique) : sur Apple M5, Q4_K et Q6_K ; pas Q4_0, Q8_0, IQ4_NL ni Q5_K. Sur x86,
+# seul Q4_K est candidat (non vérifié ici : la vérification à l'exécution tranche).
 FORMATS_REARRANGES = {
-    "arm64": ("Q4_0", "Q4_K", "Q5_K", "Q6_K", "Q8_0", "IQ4_NL", "MXFP4", "Q1_0"),   # NEON avec dotprod ou i8mm
-    "x86_64": ("Q4_0", "Q4_K", "IQ4_NL", "MXFP4"),                                 # AVX2 (Q2_K : AVX-512 en plus)
+    "arm64": ("Q4_K", "Q6_K"),          # NEON avec dotprod ou i8mm
+    "x86_64": ("Q4_K",),                # AVX2
 }
 
-# Réarrangement selon le mode de mémoire (mesuré : voir REARRANGER plus bas, docs dans graphe.py)
+# Réarrangement selon le mode de mémoire (F-ggml, calcul/ggml/calcul.py, _pour_produit ; mesuré le 28/11/2026 sur
+# Apple M5, séries alternées avec Ollama num_gpu 0, mesures/vitesse-cpu-*-20261128-*.json) :
+#   rapide  « hybride » si la copie tient EN PLUS du fichier projeté : prompt sur la copie, jetons de génération sur
+#           le fichier (l'ancien chemin) ; qwen2.5-coder 7B 93,6 / 16,8 jetons/s (lecture / génération), Qwen3.8 9B
+#           32,7 / 10,8 ; empreinte 5,0 et 7,5 Go, plus les pages du fichier (RSS 9,4 et 14,2 Go) ;
+#   econome « complété » : la copie remplace le fichier (même mémoire que l'ancien mmap d'un modèle dense, qui lit tous
+#           ses poids à chaque mot), tous les lots sur la copie ; 7B 93,0 / 11,5, 9B 35,0 / 8,7 : le prompt garde
+#           ses ≈ × 2,3, la génération perd 25 à 30 % (le noyau gemm calcule 4 lignes pour un jeton), et reste devant
+#           Ollama (11,0 et 6,2). Gardé, borné par le budget econome (graphe.budget_rearrangement) : au-delà, mmap.
 REARRANGER = {"rapide": True, "econome": True}
 
 CONTEXTE_DEFAUT = 32768           # jetons, si l'appelant n'en demande pas (borné par le contexte du modèle)
@@ -368,10 +380,9 @@ class ResumeModele:
     facteur_lecture: float = 1.0
     architecture: str = ""
     plongements_lies: bool = False     # la table des mots sert aussi de tête de sortie (comptée dans octets_sortie)
-    # poids (2 ou 3 axes) d'un format que F-ggml réarrange sur ce processeur (FORMATS_REARRANGES) : partie dense et
-    # sortie (la table des mots seulement si elle est liée à la sortie), et experts routés
+    # matrices (2 axes) d'un format que F-ggml réarrange sur ce processeur (FORMATS_REARRANGES) : partie dense et
+    # sortie (la table des mots seulement si elle est liée à la sortie) ; jamais les experts routés (mul_mat_id)
     octets_rearrangeables: int = 0
-    octets_experts_rearrangeables: int = 0
 
     def __post_init__(self):
         if self.nb_couches <= 0:
@@ -447,18 +458,17 @@ def resumer(source, nom: str | None = None) -> ResumeModele:
         if L <= 0:
             raise ValueError(f"{nom or arch} : en-tête sans {arch}.block_count")
         dense = experts = sortie = plongements = tables = mtp = 0
-        rea = rea_experts = 0                                # octets que F-ggml réarrangerait (FORMATS_REARRANGES)
+        rea = 0                                              # octets que F-ggml réarrangerait (FORMATS_REARRANGES)
         formats_rea = formats_rearranges()
         lie = "output.weight" not in g.tenseurs              # plongements liés : la table des mots sert aussi de sortie
         for nom_t, t in g.tenseurs.items():
-            produit = t.nom_type in formats_rea and len(t.dims) in (2, 3)
+            produit = t.nom_type in formats_rea and len(t.dims) == 2
             mo = re.match(r"blk\.(\d+)\.", nom_t)
             if mo:
                 if int(mo.group(1)) >= L:
                     mtp += t.nb_octets                       # couches MTP (nextn) : hors passe avant
                 elif "_exps" in nom_t:
                     experts += t.nb_octets                   # ffn_{gate,up,down,gate_up}_exps (et leurs .scale)
-                    rea_experts += t.nb_octets if produit else 0
                 else:
                     dense += t.nb_octets
                     rea += t.nb_octets if produit and "embd" not in nom_t else 0
@@ -523,7 +533,7 @@ def resumer(source, nom: str | None = None) -> ResumeModele:
             octets_mtp=mtp, kv_fenetre_par_jeton=kv_fen if fenetre else 0, fenetre=fenetre if kv_fen else 0,
             etat_fixe=etat, contexte_max=int(cle("context_length", 0) or 0), plongement=E, vocab=vocab,
             facteur_lecture=relues / L, architecture=arch, plongements_lies=lie and plongements > 0,
-            octets_rearrangeables=rea, octets_experts_rearrangeables=rea_experts)
+            octets_rearrangeables=rea)
     finally:
         if a_fermer:
             g.fermer()
@@ -594,7 +604,9 @@ class Plan:
     avertissements: list[str] = field(default_factory=list)
     ram_manquante: int = 0         # octets à libérer pour que le plan tienne dans la mémoire disponible à l'instant
     rearrangement: bool = False    # F-ggml réarrange les poids que le processeur calcule (copie en RAM, pas le mmap)
-    octets_rearranges: int = 0     # dont la copie réarrangée (comptée dans octets_ram, à la place des pages du mmap)
+    octets_rearranges: int = 0     # la copie réarrangée
+    mode_rearrangement: str = ""   # « hybride » (copie EN PLUS du mmap : arène « rearranges ») ou « complete » (à la
+                                   # place du mmap, comptée dans les poids)
 
     @property
     def octets_disque_long_prompt(self) -> int:
@@ -619,7 +631,7 @@ class Plan:
             "goulot": self.goulot, "arenes": [asdict(a) for a in self.arenes],
             "experts": None, "explication": self.explication, "avertissements": list(self.avertissements),
             "ram_manquante": self.ram_manquante, "rearrangement": self.rearrangement,
-            "octets_rearranges": self.octets_rearranges,
+            "octets_rearranges": self.octets_rearranges, "mode_rearrangement": self.mode_rearrangement,
         }
         if self.experts is not None:
             d["experts"] = {**asdict(self.experts), "reussite": round(self.experts.reussite, 4)}
@@ -723,6 +735,14 @@ class _Essai:
             return None                                          # un budget plus grand garderait une conversation
         if octets_inst:
             arenes = arenes + [Arene("instantanes", "cpu", octets_inst, self.nom_cpu)]
+        # Poids réarrangés (F-ggml) : en mode rapide, « hybride » si la copie tient EN PLUS des pages du fichier (les
+        # jetons de génération lisent encore le fichier, à l'ancienne vitesse) ; sinon « complété » : la copie
+        # remplace le fichier, et la génération y perd ≈ 25 à 35 % (calcul/ggml/calcul.py, _pour_produit)
+        rearranges = int(rearranges) if REARRANGER[self.memoire] else 0
+        mode_rea = "complete" if rearranges else ""
+        if rearranges and self.memoire == "rapide" and self._ram(arenes) + rearranges <= self.b_ram:
+            arenes = arenes + [Arene("rearranges", "cpu", rearranges, self.nom_cpu)]
+            mode_rea = "hybride"
         octets_carte = sum(a.octets for a in arenes if a.ou == "carte")
         octets_ram = self._ram(arenes)
         if octets_carte > self.b_carte or octets_ram > self.b_ram:
@@ -731,7 +751,6 @@ class _Essai:
         goulot = max((k for k in temps if k != "fixe"), key=lambda k: temps[k], default="processeur")
         carte = self.carte if octets_carte else None
         backend = f"ggml-{carte.pilote}" if carte is not None else "ggml-cpu"
-        rearranges = int(rearranges) if REARRANGER[self.memoire] else 0
         return Plan(repartition=repartition, memoire=self.memoire, modele=self.r.nom, backend=backend,
                     carte=carte.nom if carte else None, type_carte=carte.type if carte else None,
                     couches_carte=couches_carte, nb_couches=self.L, sortie_carte=sortie_carte, type_kv=self.type_kv,
@@ -739,7 +758,7 @@ class _Essai:
                     experts=experts, octets_carte=octets_carte, octets_ram=octets_ram, budget_carte=self.b_carte,
                     budget_ram=self.b_ram, octets_disque_par_jeton=int(disque_par_jeton), jetons_s=1.0 / t,
                     goulot=goulot, temps={k: round(v * 1000, 3) for k, v in temps.items()},
-                    rearrangement=rearranges > 0, octets_rearranges=rearranges)
+                    rearrangement=rearranges > 0, octets_rearranges=rearranges, mode_rearrangement=mode_rea)
 
     # -- les répartitions
 
@@ -783,7 +802,7 @@ class _Essai:
             passages = 2 if 0 < n < L else 1
             temps = {"carte": lus_carte / self.bw_c, "processeur": lus_cpu / self.bw_cpu,
                      "fixe": SURCOUT_JETON + passages * PASSAGE}
-            rea = (r.octets_rearrangeables + r.octets_experts_rearrangeables) * sur_cpu / L
+            rea = r.octets_rearrangeables * sur_cpu / L
             plan = self._plan("couches", arenes, temps, n, sortie_carte, rearranges=rea)
             if plan is not None and (meilleur is None or plan.jetons_s > meilleur.jetons_s):
                 meilleur = plan
@@ -872,11 +891,8 @@ class _Essai:
             octets_ram=places_r * taille, octets_ssd=(tous - places_c - places_r) * taille,
             reussite_carte=round(h_c, 4), reussite_ram=round(h_cr - h_c, 4), calcul_ram=calcul_ram,
             carte_fixe=True, octets_ssd_par_jeton=int(lus_ssd))
-        # réarrangés : les experts que le processeur calcule en RAM (pas ceux des arènes du SSD ni ceux copiés vers la
-        # carte), et la partie dense quand elle reste sur le processeur
+        # réarrangée : la partie dense quand elle reste sur le processeur (les experts, jamais)
         rea = 0 if sur_carte else r.octets_rearrangeables
-        if not ssd and calcul_ram == "processeur":
-            rea += r.octets_experts_rearrangeables * places_r / max(1, tous)
         return self._plan("ssd" if ssd else "experts_processeur", arenes, temps, L if sur_carte else 0, sur_carte,
                           rep, n_inst, octets_inst, lus_ssd, rearranges=rea)
 
@@ -924,7 +940,7 @@ class _Essai:
             arenes.append(Arene("experts", "cpu", r.octets_experts, self.nom_cpu, r.nb_experts * self.L))
         lus = self.L * self.lu_couche + self.lu_sortie + self.lu_kv
         return self._plan("processeur", arenes, {"processeur": lus / self.bw_cpu, "fixe": SURCOUT_JETON}, 0, False,
-                          rearranges=r.octets_rearrangeables + r.octets_experts_rearrangeables)
+                          rearranges=r.octets_rearrangeables)
 
     def tous(self) -> list[Plan]:
         return [p for p in (self.tout_carte(), self.couches(), self.experts(), self.processeur()) if p is not None]
@@ -1186,9 +1202,14 @@ def _expliquer(plan: Plan, r: ResumeModele, machine: Machine, carte: Puce | None
     else:
         phrases.append(f"Mode économe : {_gio(plan.octets_ram)} de RAM (visé : {_gio(budget_ram(machine, 'econome'))} "
                        f"au plus), pour laisser de la place aux autres applications ; {inst}.")
-    if plan.rearrangement:
+    if plan.mode_rearrangement == "hybride":
         phrases.append(f"Poids du processeur réarrangés pour ses noyaux ({_gio(plan.octets_rearranges)} copiés en RAM au "
-                       "chargement, à la place du fichier projeté) : lecture du prompt ≈ 2 fois plus rapide.")
+                       "chargement, en plus du fichier projeté, qui sert encore à l'écriture des réponses) : lecture du "
+                       "prompt ≈ 2 fois plus rapide.")
+    elif plan.rearrangement:
+        phrases.append(f"Poids du processeur réarrangés pour ses noyaux ({_gio(plan.octets_rearranges)} copiés en RAM au "
+                       "chargement, à la place du fichier projeté) : lecture du prompt ≈ 2 fois plus rapide, écriture "
+                       "des réponses un peu plus lente.")
     phrases.append(f"Vitesse estimée : ≈ {_vitesse(plan.jetons_s)} (à mesurer).")
     return " ".join(phrases)
 

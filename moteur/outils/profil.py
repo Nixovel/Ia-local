@@ -190,6 +190,15 @@ class Profil:
         return r
 
 
+def _architecture(chemin: str) -> str:
+    """general.architecture du modèle (en-tête seulement)."""
+    from lumen_moteur.gguf import ouvrir
+    try:
+        return str(ouvrir(Path(chemin).expanduser(), leger=True).meta.get("general.architecture", ""))
+    except (OSError, ValueError):
+        return ""
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--modele", default=MODELE)
@@ -203,6 +212,12 @@ def main() -> None:
     p.add_argument("--sans-prechauffage", action="store_true", help="ne pas préchauffer le cache d'experts")
     p.add_argument("--memoire", choices=("rapide", "econome"), default="rapide", help="réglage de mémoire du moteur")
     a = p.parse_args()
+    if a.calibrer and _architecture(a.modele) == "qwen35moe":
+        # Lot G1 : Qwen3.5 à experts (architecture F) : son propre outil, même profil (moteur/profils/<nom>.npy)
+        import subprocess
+        commande = [sys.executable, str(ICI / "outils" / "mesure_g1.py"), "--modele", str(Path(a.modele).expanduser()),
+                    "--memoire", a.memoire, "--calibrer", "48"] + ([] if a.budget is None else ["--budget", str(a.budget)])
+        raise SystemExit(subprocess.call(commande))
 
     t0 = time.perf_counter()
     kw = {"memoire": a.memoire} if a.budget is None else {"budget_experts_gio": a.budget, "memoire": a.memoire}

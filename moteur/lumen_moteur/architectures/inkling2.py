@@ -78,6 +78,10 @@ from .inkling2_ops import VIDE, attention_biais_indexe, indices_relatifs, moe_si
 PAS_CACHE = 256        # palier de capacité des caches K et V, en jetons
 MORCEAU = 512          # jetons par passe dans une lecture de prompt
 RELAIS_PUCE = 2        # génération sur F-mlx : F.calculer_async toutes les 2 visites de couche (voir Inkling2.charger)
+REJEU_PUCE = False     # jeton de génération par F.rejouable sur F-mlx puce (voir Inkling2.charger)
+# Visites d'un jeton à étapes fusionnées (lot O3b, F.noyau « inkling2_* » et « routeur_topk ») : ≈ 13 lancements par
+# visite (19 dans les tours de boucle) au lieu de plus de 90 sur F-mlx puce.
+FUSION = True
 NUMPY_MAX_OCTETS = 2_000_000_000   # au-delà, la référence numpy refuse le modèle
 TYPES_KV = ("f16", "f32", "q8_0")
 EPS_MELANGE = 1e-6     # rms des états mélangés et des entrées des contrôleurs (constante de llama.cpp)
@@ -297,11 +301,13 @@ class Inkling2(Architecture):
 
     morceau: int = MORCEAU
     relais: int = 0                # génération : F.calculer_async toutes les `relais` visites de couche (0 : jamais)
+    rejouer: bool = False          # jeton de génération par F.rejouable (_etape) : F-mlx puce
 
     def __init__(self):
         self.h: Hyper | None = None
         self.plan = Plan()
         self.couches: list[dict] = []
+        self._fusion = None
 
     # ---------- chargement
 
@@ -380,6 +386,20 @@ class Inkling2(Architecture):
             # 27/11/2026).
             F.calculer(*_tenseurs_derives([self.norme_emb, self.norme_sortie, self.q_sortie, self.couches]))
         self.glissante_case = [h.glissantes[h.physique(s)] for s in range(h.cases)]
+        # Jeton de génération rejoué (F.rejouable par mx.compile : ~4 500 opérations écrites une fois par signature,
+        # lot O2) : écrit et vérifié (tests/test_calcul_mlx), mais PAS pris par défaut (REJEU_PUCE) : la passe ordinaire
+        # avec relais reste plus rapide (créneau puce du 28/11/2026, A/B entrelacé : 20,6 jetons/s contre 19,4).
+        self._etape_rejouee = F.rejouable(self._etape)
+        self.rejouer = (REJEU_PUCE and getattr(F, "nom", "") == "mlx"
+                        and getattr(self._etape_rejouee, "actif", False))
+        # Visites d'un jeton à étapes fusionnées (lot O3b) : prises seulement si le backend fournit tous les noyaux
+        # (F-mlx puce, calcul/mlx/noyaux_fusion.py) ; sinon le chemin ordinaire, inchangé.
+        replis = {"inkling2_melange": self._melange_repli, "inkling2_controle": self._controle_repli,
+                  "inkling2_projections": self._projections_repli, "inkling2_qkv": self._qkv_repli,
+                  "inkling2_sortie": self._sortie_repli, "inkling2_experts_conv": self._experts_conv_repli,
+                  "routeur_topk": self._topk_repli}
+        fusion = {nom: F.noyau(nom, r) for nom, r in replis.items()}
+        self._fusion = fusion if FUSION and all(fusion[n] is not replis[n] for n in replis) else None
 
     # ---------- états
 
@@ -558,7 +578,7 @@ class Inkling2(Architecture):
         lignes = ctx["lignes_g"] if g else ctx["pos"]
         case["K"] = F.set_rows(case["K"], lignes, F.reshape(k, (T, Hkv * D)))
         case["V"] = F.set_rows(case["V"], lignes, F.reshape(v, (T, Hkv * D)))
-        if g:
+        if g or ctx["n"] is None:
             Kv, Vv = case["K"], case["V"]
         else:
             Kv, Vv = F.vue(case["K"], 0, 0, ctx["n"]), F.vue(case["V"], 0, 0, ctx["n"])
@@ -580,58 +600,83 @@ class Inkling2(Architecture):
         f = self._experts(F.rms_norm(f, c["ffn_norm"], eps=h.eps), c)
         return F.add(a, self._conv(f, c["ffn_post_conv"], None, case, "cF"))
 
-    def _contexte(self, etat: EtatCouches, p0: int, T: int) -> dict:
+    def _contexte(self, etat: EtatCouches, p0: int, T: int, rejeu: bool = False) -> dict:
         """Ce que toutes les couches d'un morceau partagent : positions, lignes et positions des caches circulaires,
-        indices de la table de biais relatifs, τ."""
+        indices de la table de biais relatifs, τ. rejeu (jeton rejoué) : les caches complets sont lus en entier
+        (n = None), leurs places pas encore écrites ayant la position VIDE (invisibles)."""
         F, h = self.F, self.h
         n = p0 + T
         pos = np.arange(p0, n, dtype=np.int64)
-        ctx = {"n": n, "pos": F.entree(pos.astype(np.int32)), "puits_nuls": F.zeros((h.tetes,))}
+        ctx = {"n": None if rejeu else n, "pos": F.entree(pos.astype(np.int32)), "puits_nuls": F.zeros((h.tetes,))}
         cap = self._capacite(etat, True)
         if cap:
             r = np.arange(cap)
             pos_k = np.where(r < n, r + cap * ((n - 1 - r) // cap), VIDE)
             ctx.update(lignes_g=F.entree((pos % cap).astype(np.int32)), pos_k_g=F.entree(pos_k.astype(np.int32)),
                        indices_g=F.entree(indices_relatifs(pos, pos_k, h.fenetre)))
-        if self._capacite(etat, False):
+        C = self._capacite(etat, False)
+        if C and rejeu:
+            r = np.arange(C)
+            pos_k = np.where(r < n, r, VIDE)
+            ctx.update(pos_k_c=F.entree(pos_k.astype(np.int32)), indices_c=F.entree(indices_relatifs(pos, pos_k, h.etendue)))
+        elif C:
             pos_k = np.arange(n)
             ctx.update(pos_k_c=F.entree(pos_k.astype(np.int32)), indices_c=F.entree(indices_relatifs(pos, pos_k, h.etendue)))
         tau = tau_np(pos, h.log_plancher, h.log_alpha)
         ctx["tau"] = None if np.all(tau == 1.0) else F.entree(tau.reshape(T, 1, 1).astype(np.float32))
         return ctx
 
+    def _etape(self, ids, ctx: dict, cases: list):
+        """Un jeton de génération en pur graphe pour F.rejouable (F-mlx : mx.compile, lot O2) : ids (1,) i32, ctx de
+        _contexte(…, rejeu=True), cases = états de chaque case (caches lus en entier). Rend (logits, cases)."""
+        F, h = self.F, self.h
+        cases = [dict(c) for c in cases]
+        x = F.rms_norm(F.get_rows(self.emb, ids), self.norme_emb, eps=h.eps)
+        x, blocs = self._visites(x, ctx, cases, 1, 0, fusion=False)
+        return self._logits(x, blocs, 1, False, fusion=False), cases
+
+    def _un_jeton(self, i: int, etat: EtatCouches):
+        F = self.F
+        ctx = self._contexte(etat, etat.longueur, 1, rejeu=True)
+        z, cases = self._etape_rejouee(F.entree(np.array([i], dtype=np.int32)), ctx, list(etat.couches))
+        for c, n in zip(etat.couches, cases):
+            c.update(n)
+        # Les états des convolutions ne sont pas des entrées des logits : calculés ici avec eux (sinon ils resteraient
+        # paresseux, attachés au flux MLX de ce fil, et la requête suivante, servie dans un autre fil, ne pourrait plus
+        # les calculer).
+        F.calculer(z, *[c[n] for c in etat.couches for n in ("K", "V") + CONVS])
+        etat.longueur += 1
+        etat.ids.append(i)
+        return F.vers_numpy(z)
+
+    def _logits(self, x, blocs: list, T: int, tous: bool, fusion: bool = True):
+        F, h = self.F, self.h
+        if not tous:
+            x, blocs = F.vue(x, 0, T - 1, T), [F.vue(b, 0, T - 1, T) for b in blocs]
+        if self._fusion is not None and fusion and (T == 1 or not tous):
+            y = self._fusion["inkling2_melange"](blocs, x, self.q_sortie, [self.norme_sortie], EPS_MELANGE, h.eps)[2][0]
+        else:
+            y = F.rms_norm(self._ligne(self._melanger(blocs, x, self.q_sortie), 0), self.norme_sortie, eps=h.eps)
+        z = F.lin(y, self.sortie)                                                    # (1 ou T, vocabulaire)
+        if h.plafond:
+            z = F.scale(F.tanh(F.scale(z, 1.0 / h.plafond)), h.plafond)
+        return z
+
     def _passe(self, ids: list[int], etat: EtatCouches, logits: bool, tous: bool):
         """Une passe sur `ids` (au plus `morceau` jetons) : met les caches et les états à jour, et rend les logits (du
         dernier jeton, ou de tous si `tous`) si `logits`, sinon None."""
         F, h = self.F, self.h
         T, p0 = len(ids), etat.longueur
+        if T == 1 and logits and not tous and self.rejouer:
+            return self._un_jeton(ids[0], etat)
         ctx = self._contexte(etat, p0, T)
         cases = etat.couches
         x = F.rms_norm(F.get_rows(self.emb, F.entree(np.asarray(ids, dtype=np.int32))), self.norme_emb, eps=h.eps)
-        blocs: list = []
-        prelude = blocs_prelude = banque = sortie_banque = None
-        for i, (case, ip, tour) in enumerate(h.visites()):
-            if T == 1 and self.relais and i and i % self.relais == 0:
-                F.calculer_async(x)                      # la puce calcule ces visites pendant que Python écrit la suite
-            if ip == h.debut and prelude is None:
-                prelude, blocs_prelude = x, list(blocs)
-            if ip == h.debut and tour > 0:
-                # nouveau tour : on repart du prélude ; la banque est le tour précédent (après le premier bloc du cœur)
-                banque, sortie_banque = blocs[len(blocs_prelude) + 1 :], x
-                x, blocs = prelude, list(blocs_prelude)
-            messages = None
-            if tour > 0:
-                messages = self._melanger(banque, sortie_banque, self.couches[ip]["q_messages"])     # (T, 4, E)
-            x = self._couche(ip, cases[case], x, blocs, ctx, messages)
+        x, blocs = self._visites(x, ctx, cases, T, self.relais if T == 1 else 0)
         etats = [c[n] for c in cases for n in ("K", "V") + CONVS]
         z = None
         if logits:
-            if not tous:
-                x, blocs = F.vue(x, 0, T - 1, T), [F.vue(b, 0, T - 1, T) for b in blocs]
-            y = F.rms_norm(self._ligne(self._melanger(blocs, x, self.q_sortie), 0), self.norme_sortie, eps=h.eps)
-            z = F.lin(y, self.sortie)                                                    # (1 ou T, vocabulaire)
-            if h.plafond:
-                z = F.scale(F.tanh(F.scale(z, 1.0 / h.plafond)), h.plafond)
+            z = self._logits(x, blocs, T, tous)
             F.calculer(z, *etats)
             z = F.vers_numpy(z)
         else:
@@ -640,7 +685,154 @@ class Inkling2(Architecture):
         etat.ids.extend(ids)
         return z
 
+    def _visites(self, x, ctx: dict, cases: list, T: int, relais: int, fusion: bool = True):
+        """Toutes les visites de couches (prélude, tours du cœur, fin) sur x ; met à jour les cases. Rend (x, blocs).
+        fusion (un jeton) : visites à étapes fusionnées (self._fusion), sauf dans une trace rejouée."""
+        F, h = self.F, self.h
+        fz = self._fusion if T == 1 and fusion else None
+        blocs: list = []
+        prelude = blocs_prelude = banque = sortie_banque = None
+        for i, (case, ip, tour) in enumerate(h.visites()):
+            if relais and i and i % relais == 0:
+                F.calculer_async(x)                      # la puce calcule ces visites pendant que Python écrit la suite
+            if ip == h.debut and prelude is None:
+                prelude, blocs_prelude = x, list(blocs)
+            if ip == h.debut and tour > 0:
+                # nouveau tour : on repart du prélude ; la banque est le tour précédent (après le premier bloc du cœur)
+                banque, sortie_banque = blocs[len(blocs_prelude) + 1 :], x
+                x, blocs = prelude, list(blocs_prelude)
+            messages = None
+            if fz is not None:
+                if tour > 0:
+                    messages = fz["inkling2_melange"](banque, sortie_banque, self.couches[ip]["q_messages"], None,
+                                                      EPS_MELANGE, h.eps)[0]                            # (1, 4, E)
+                x = self._couche_fusion(ip, cases[case], x, blocs, ctx, messages)
+                continue
+            if tour > 0:
+                messages = self._melanger(banque, sortie_banque, self.couches[ip]["q_messages"])     # (T, 4, E)
+            x = self._couche(ip, cases[case], x, blocs, ctx, messages)
+        return x, blocs
+
+    # ---------- visite d'un jeton à étapes fusionnées (lot O3b)
+
+    def _couche_fusion(self, ip: int, case: dict, x, blocs: list, ctx: dict, messages=None):
+        """Même calcul que _couche pour un jeton, avec les noyaux fusionnés de self._fusion."""
+        F, h, fz = self.F, self.h, self._fusion
+        c = self.couches[ip]
+        g = h.glissantes[ip]
+        H, Hkv, D = h.tetes, h.tetes_kv, h.dim_tete
+        nq = 1 if g else 3
+        m = rx = ns = None
+        if c["q_attn"] is not None:
+            normes = None if messages is not None else list(c["normes"][:nq])
+            m, rx, ns = fz["inkling2_melange"](blocs, x, c["q_attn"], normes, EPS_MELANGE, h.eps)
+        if messages is not None:
+            entrees = fz["inkling2_controle"](m, [0, 0, 0] if g else [0, 1, 2], messages, [0, 1, 2],
+                                              c["controles"][:3], EPS_MELANGE)
+            normes = list(c["normes"])
+        elif m is None:                                  # première couche : x lui-même, normé dans les projections
+            entrees, normes = ([x], [c["normes"][0]]) if g else ([x, x, x], list(c["normes"]))
+        else:
+            entrees, normes = ns, None
+        iq, ik, iv = (0, 0, 0) if len(entrees) == 1 else (0, 1, 2)
+        poids = [c["attn_q"], c["attn_k"], c["attn_v"], c["attn_rel"], c["attn_sink_proj"], c["attn_gate"]]
+        sources = [iq, ik, iv, iq, iq, iq]
+        if not g:
+            poids += list(c["prises"])
+            sources += [ik, iv]
+        ys = fz["inkling2_projections"](entrees, normes, poids, sources, h.eps)
+        pk, pv = (None, None) if g else (ys[6], ys[7])
+        q, k, v, table, case["cK"], case["cV"] = fz["inkling2_qkv"](
+            ys[0], ys[1], ys[2], ys[3], ys[4], pk, pv, c["attn_q_clip"], c["attn_rel_clip"], c["attn_k_conv"],
+            c["attn_v_conv"], case["cK"], case["cV"], None if g else ctx["tau"], c["table_rel"], H=H, Hkv=Hkv, D=D,
+            R=h.relatif, Kc=h.noyau, qk_clip=h.qk_clip, rel_clip=h.rel_clip, eps=h.eps, type_cache=self.plan.type_kv)
+        lignes = ctx["lignes_g"] if g else ctx["pos"]
+        case["K"] = F.set_rows(case["K"], lignes, k)
+        case["V"] = F.set_rows(case["V"], lignes, v)
+        if g or ctx["n"] is None:
+            Kv, Vv = case["K"], case["V"]
+        else:
+            Kv, Vv = F.vue(case["K"], 0, 0, ctx["n"]), F.vue(case["V"], 0, 0, ctx["n"])
+        n_k = F.forme(Kv)[0]
+        o = attention_biais_indexe(F, q, F.reshape(Kv, (n_k, Hkv, D)), F.reshape(Vv, (n_k, Hkv, D)), table,
+                                   ctx["indices_g" if g else "indices_c"], echelle=1.0 / math.sqrt(D),
+                                   fenetre=h.fenetre if g else None, puits=ctx["puits_nuls"], pos_q=ctx["pos"],
+                                   pos_k=ctx["pos_k_g" if g else "pos_k_c"])
+        debut_bloc = ip % h.bloc == 0
+        a, case["cA"] = fz["inkling2_sortie"](o, ys[5], c["attn_output"], c["attn_post_conv"], case["cA"],
+                                              None if debut_bloc else x, h.noyau)
+        if debut_bloc:
+            blocs.append(rx if rx is not None else F.rms_norm(x, eps=EPS_MELANGE))   # le flux achevé rejoint les blocs
+        if messages is not None:
+            mf = fz["inkling2_melange"](blocs, a, c["q_ffn"], None, EPS_MELANGE, h.eps)[0]
+            f = fz["inkling2_controle"](mf, [0], messages, [3], c["controles"][3:4], EPS_MELANGE)[0]
+            f = F.rms_norm(f, c["ffn_norm"], eps=h.eps)
+        else:
+            f = fz["inkling2_melange"](blocs, a, c["q_ffn"], [c["ffn_norm"]], EPS_MELANGE, h.eps)[2][0]
+        ids, w = fz["routeur_topk"](F.lin(f, c["ffn_gate_inp"]), h.experts_actifs, "sigmoide", c["biais_experts"],
+                                    h.echelle_experts)
+        x, case["cF"] = fz["inkling2_experts_conv"](f, c["ffn_gate_up_exps"], c["ffn_down_exps"], ids, w, h.situ_beta,
+                                                    h.situ_lineaire, c["ffn_post_conv"], case["cF"], a, h.noyau)
+        return x
+
+    # Replis des noyaux fusionnés : le calcul de _couche, opération par opération
+    def _melange_repli(self, blocs, x, requetes, normes, eps_m, eps):
+        F = self.F
+        m = self._melanger(blocs, x, requetes)
+        ns = None if normes is None else [F.rms_norm(self._ligne(m, j), w, eps=eps) for j, w in enumerate(normes)]
+        return m, F.rms_norm(x, eps=eps_m), ns
+
+    def _controle_repli(self, m, lignes_m, messages, lignes_msg, controles, eps_m):
+        return [self._controler(self._ligne(m, a), self._ligne(messages, b), ctrl)
+                for a, b, ctrl in zip(lignes_m, lignes_msg, controles)]
+
+    def _projections_repli(self, entrees, normes, poids, sources, eps):
+        F = self.F
+        xs = list(entrees) if normes is None else [F.rms_norm(e, w, eps=eps) for e, w in zip(entrees, normes)]
+        return [F.lin(xs[s], w) for w, s in zip(poids, sources)]
+
+    def _qkv_repli(self, yq, yk, yv, yr, ysink, pk, pv, qclip, rclip, wk, wv, etat_k, etat_v, tau, table_rel, *, H, Hkv,
+                   D, R, Kc, qk_clip, rel_clip, eps, type_cache):
+        F = self.F
+        T = F.forme(yq)[0]
+        case = {"cK": etat_k, "cV": etat_v}
+        q = self._ecreter(F.reshape(yq, (T, H, D)), qclip, qk_clip)
+        k = self._ecreter(F.reshape(self._conv(yk, wk, pk, case, "cK"), (T, Hkv, D)), None, qk_clip)
+        v = F.rms_norm(F.reshape(self._conv(yv, wv, pv, case, "cV"), (T, Hkv, D)), eps=eps)
+        r = self._ecreter(F.reshape(yr, (T, H, R)), rclip, rel_clip)
+        if tau is not None:
+            q, r = F.mul(q, tau), F.mul(r, tau)
+        table = F.sub(F.lin(r, table_rel), F.reshape(ysink, (T, H, 1)))
+        return q, F.reshape(k, (T, Hkv * D)), F.reshape(v, (T, Hkv * D)), table, case["cK"], case["cV"]
+
+    def _sortie_repli(self, o, porte, w, conv_w, etat, residu, Kc):
+        F = self.F
+        case = {"cA": etat}
+        a = self._conv(F.lin(F.mul(F.reshape(o, F.forme(porte)), F.sigmoid(porte)), w), conv_w, None, case, "cA")
+        return (a if residu is None else F.add(residu, a)), case["cA"]
+
+    def _experts_conv_repli(self, f, porte_haut, bas, ids, poids, beta, beta_l, conv_w, etat, residu, Kc):
+        F = self.F
+        case = {"cF": etat}
+        y = moe_situ(F, f, porte_haut, bas, ids, poids, beta, beta_l)
+        return F.add(residu, self._conv(y, conv_w, None, case, "cF")), case["cF"]
+
+    def _topk_repli(self, logits, k, mode, vecteur, echelle):
+        F = self.F
+        if mode != "sigmoide":
+            raise ValueError(f"inkling2_loop : routeur « {mode} » inconnu")
+        T = F.forme(logits)[0]
+        p = F.sigmoid(logits)
+        choix = F.top_k(p if vecteur is None else F.add(p, vecteur), k)
+        w = F.gather(p, choix)
+        w = F.div(w, F.add(F.reshape(F.sum(w), (T, 1)), 1e-20))
+        return choix, (w if echelle == 1.0 else F.scale(w, echelle))
+
     def fermer(self) -> None:
+        liberer = getattr(getattr(self, "_etape_rejouee", None), "liberer", None)
+        if liberer is not None:
+            liberer()
+        self._etape_rejouee = None
         self.couches, self.emb, self.sortie = [], None, None
 
 

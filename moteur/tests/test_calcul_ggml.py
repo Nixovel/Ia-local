@@ -267,6 +267,187 @@ class TestPoids(unittest.TestCase):
 
 
 @unittest.skipUnless(DISPONIBLE, RAISON)
+class TestRearrangement(unittest.TestCase):
+    """Poids réarrangés (graphe.Moteur.rearranger, tampon CPU_REPACK de ggml) : produits IDENTIQUES bit à bit à ceux des
+    octets tels quels (même arrondi : lin complète les lots jusqu'au noyau gemm), à un jeton comme en lot, rejoués ou
+    non ; experts empilés (mul_mat_id) jamais réarrangés ; get_rows et dense lisent toujours les octets d'origine ;
+    LUMEN_GGML_REARRANGER=0 coupe tout ; fils de lecture pour les graphes à lots."""
+
+    @classmethod
+    def setUpClass(cls):
+        from lumen_moteur.calcul.ggml.calcul import CalculGgml
+        cls.S = CalculGgml(fils=F.fils, rearranger=False)            # témoin : tout en mmap
+
+    @staticmethod
+    def _aligne(octets: bytes) -> np.ndarray:
+        """Les octets dans un tableau aligné sur 64 octets : poids_octets les garde sans copie (comme un mmap)."""
+        t = np.empty(len(octets) + 64, np.uint8)
+        debut = (-t.ctypes.data) % 64
+        v = t[debut:debut + len(octets)]
+        v[:] = np.frombuffer(octets, np.uint8)
+        return v
+
+    CANDIDATS = ("Q4_0", "Q4_K", "Q5_K", "Q6_K", "Q8_0", "IQ4_NL")
+
+    def _formats(self, identiques: bool = True):
+        """Formats que ggml sait réarranger sur CE processeur (sonde), parmi ceux des modèles courants ; identiques :
+        seulement ceux dont le produit réarrangé arrondit comme l'ancien chemin (les autres restent en mmap)."""
+        from lumen_moteur.calcul.ggml.graphe import CODES_GGUF
+        return [f for f in self.CANDIDATS if F.m.sonde_rearrangement(CODES_GGUF[f], (256, 64, 1, 1))
+                and bool(F._arrondi_identique(CODES_GGUF[f])) == identiques]
+
+    def test_produits_identiques(self):
+        if not F.rearranger_actif or not self._formats():
+            self.skipTest("pas de tampon CPU_REPACK pour ces formats sur ce processeur")
+        r = np.random.default_rng(7)
+        for fmt in self._formats():
+            with self.subTest(fmt):
+                brut = self._aligne(TP.octets_aleatoires(r, fmt, (64, 256)))
+                p, q = F.poids_octets(brut, fmt, (64, 256)), self.S.poids_octets(brut, fmt, (64, 256))
+                for T in (1, 2, 3, 4, 5, 40, 45):
+                    x = (r.standard_normal((T, 256)) * np.exp(r.standard_normal(256))).astype(np.float32)
+                    y = F.vers_numpy(F.lin(F.entree(x), p))
+                    self.assertIsNot(p.produit, False, "réarrangé au premier produit")
+                    self.assertEqual(F.G.ggml_backend_buffer_name(p.produit.stockage.tampon), b"CPU_REPACK")
+                    z = self.S.vers_numpy(self.S.lin(self.S.entree(x), q))
+                    self.assertTrue(np.array_equal(y, z), f"T={T} : même arrondi que l'ancien chemin, bit à bit "
+                                                          f"(écart {_ecart(y, z):.1e})")
+                    b = r.standard_normal(64).astype(np.float32)          # avec biais : pareil
+                    yb = F.vers_numpy(F.lin(F.entree(x), p, F.entree(b)))
+                    self.assertTrue(np.array_equal(yb, self.S.vers_numpy(self.S.lin(self.S.entree(x), q,
+                                                                                     self.S.entree(b)))))
+                    x = r.standard_normal((T, 256)).astype(np.float32)    # contre la référence f32 (sans queues)
+                    W = decoder(fmt, brut).reshape(64, 256)
+                    tol = TP.TOLERANCES_ACTIVATIONS[F.type_activations(fmt)] or 1e-5
+                    self.assertLess(_ecart(F.vers_numpy(F.lin(F.entree(x), p)), x.astype(np.float64) @ W.T), tol)
+                # get_rows et dense : les octets d'origine
+                self.assertTrue(np.array_equal(F.vers_numpy(F.dense(p)), decoder(fmt, brut).reshape(64, 256)))
+                rang = F.vers_numpy(F.get_rows(p, F.entree(np.array([3, 60], np.int32))))
+                self.assertTrue(np.array_equal(rang, decoder(fmt, brut).reshape(64, 256)[[3, 60]]))
+                # rejoué (poids capturés par la fonction) : la même chose
+                f = F.rejouable(lambda v, p=p: F.lin(v, p))
+                x = r.standard_normal((1, 256)).astype(np.float32)
+                a, b = F.vers_numpy(f(F.entree(x))), F.vers_numpy(f(F.entree(x)))
+                self.assertTrue(np.array_equal(a, b))
+                self.assertTrue(np.array_equal(a, F.vers_numpy(F.lin(F.entree(x), p))))
+
+    def test_hybride_et_complete(self):
+        """Mode rapide (la place le permet) : poids « hybride », les jetons seuls lisent les octets tels quels (l'ancien
+        chemin), les lots du prompt la copie. Mode econome : « complété », tout passe par la copie, lots complétés
+        jusqu'au noyau gemm. Les deux donnent exactement l'ancien résultat."""
+        if not F.rearranger_actif or "Q4_K" not in self._formats():
+            self.skipTest("Q4_K pas réarrangé sur ce processeur")
+        from lumen_moteur.calcul.ggml.calcul import LIGNES_GEMM, CalculGgml
+        E = CalculGgml(fils=F.fils)
+        E.regler_memoire("econome")
+        r = np.random.default_rng(12)
+        brut = self._aligne(TP.octets_aleatoires(r, "Q4_K", (64, 256)))
+        ph, pe, q = F.poids_octets(brut, "Q4_K", (64, 256)), E.poids_octets(brut, "Q4_K", (64, 256)), \
+            self.S.poids_octets(brut, "Q4_K", (64, 256))
+        for T in (1, 2, 5, 40):
+            x = (r.standard_normal((T, 256)) * np.exp(r.standard_normal(256))).astype(np.float32)
+            z = self.S.vers_numpy(self.S.lin(self.S.entree(x), q))
+            self.assertTrue(np.array_equal(F.vers_numpy(F.lin(F.entree(x), ph)), z), f"hybride T={T}")
+            self.assertTrue(np.array_equal(E.vers_numpy(E.lin(E.entree(x), pe)), z), f"complété T={T}")
+        self.assertTrue(ph.hybride)
+        self.assertFalse(pe.hybride)
+        self.assertIs(F._poids_ou_tenseur(ph, 1)[0], ph.noeud, "jeton seul : les octets tels quels")
+        self.assertIs(F._poids_ou_tenseur(ph, LIGNES_GEMM)[0], ph.produit, "lot : la copie")
+        self.assertIs(E._poids_ou_tenseur(pe, 1)[0], pe.produit, "econome : la copie, même pour un jeton")
+        self.assertGreater(F.rearrangement()["octets_hybrides"], 0)
+        self.assertEqual(E.rearrangement()["octets_hybrides"], 0)
+
+    def test_formats_a_l_arrondi_different_restent_en_mmap(self):
+        """Un format dont le produit réarrangé n'arrondit pas comme l'ancien chemin sur ce processeur (Apple M5 : Q4_0,
+        Q8_0, IQ4_NL, Q5_K) n'est pas réarrangé : lin donne exactement l'ancien résultat."""
+        autres = self._formats(identiques=False)
+        if not autres:
+            self.skipTest("tous les formats réarrangés arrondissent comme l'ancien chemin ici")
+        r = np.random.default_rng(11)
+        for fmt in autres:
+            with self.subTest(fmt):
+                brut = self._aligne(TP.octets_aleatoires(r, fmt, (64, 256)))
+                p, q = F.poids_octets(brut, fmt, (64, 256)), self.S.poids_octets(brut, fmt, (64, 256))
+                for T in (1, 3, 40):
+                    x = r.standard_normal((T, 256)).astype(np.float32)
+                    y = F.vers_numpy(F.lin(F.entree(x), p))
+                    self.assertIs(p.produit, False)
+                    self.assertTrue(np.array_equal(y, self.S.vers_numpy(self.S.lin(self.S.entree(x), q))))
+
+    def test_experts_pas_rearranges(self):
+        """mul_mat_id réarrangé ne passe que par le noyau gemv de repack.cpp, qui n'arrondit pas comme l'ancien chemin :
+        les experts empilés (3 axes) restent en mmap, et lin_id donne exactement l'ancien résultat."""
+        r = np.random.default_rng(8)
+        brut = self._aligne(TP.octets_aleatoires(r, "Q4_K", (4, 32, 256)))
+        p, q = F.poids_octets(brut, "Q4_K", (4, 32, 256)), self.S.poids_octets(brut, "Q4_K", (4, 32, 256))
+        for T in (1, 40):
+            x = r.standard_normal((T, 1, 256)).astype(np.float32)
+            ids = r.integers(0, 4, (T, 2)).astype(np.int32)
+            y = F.vers_numpy(F.lin_id(F.entree(x), p, F.entree(ids)))
+            z = self.S.vers_numpy(self.S.lin_id(self.S.entree(x), q, self.S.entree(ids)))
+            self.assertIs(p.produit, False)
+            self.assertTrue(np.array_equal(y, z), f"T={T}")
+
+    def test_gguf_au_chargement(self):
+        """F.poids réarrange au chargement (pas les tables de lignes) ; le nœud d'origine reste la projection."""
+        if not F.rearranger_actif or "Q4_K" not in self._formats():
+            self.skipTest("Q4_K pas réarrangé sur ce processeur")
+        import fabrique
+        with tempfile.TemporaryDirectory() as d:
+            g = gguf.ouvrir(fabrique.fabriquer("llama", "Q4_K", d))
+            avant = F.m.octets_rearranges
+            for nom, t in g.tenseurs.items():
+                if t.nom_type != "Q4_K" or len(t.dims) != 2:
+                    continue
+                p = F.poids(g, nom)
+                self.assertEqual(p.noeud.stockage.adresse, np.frombuffer(g.octets(nom), np.uint8).ctypes.data)
+                if "embd" in nom:
+                    self.assertIsNone(p.produit, "table de lignes : pas réarrangée au chargement")
+                elif F.m.sonde_rearrangement(p.noeud.type, p.noeud.ne):
+                    self.assertIsNot(p.produit, None)
+                    self.assertIsNot(p.produit, False)
+            self.assertGreater(F.m.octets_rearranges, avant)
+            F.synchroniser()
+
+    def test_coupe_par_la_variable(self):
+        from lumen_moteur.calcul.ggml.calcul import CalculGgml
+        with mock.patch.dict(os.environ, {"LUMEN_GGML_REARRANGER": "0"}):
+            X = CalculGgml(fils=1)
+        self.assertFalse(X.rearranger_actif)
+        p = X.poids_octets(self._aligne(TP.octets_aleatoires(np.random.default_rng(9), "Q4_0", (64, 256))), "Q4_0",
+                           (64, 256))
+        X.vers_numpy(X.lin(X.entree(np.ones((40, 256), np.float32)), p))
+        self.assertIs(p.produit, False)
+        self.assertEqual(X.rearrangement()["octets"], 0)
+
+    def test_fils_de_lecture(self):
+        """Un graphe à lots (≥ LOT_LECTURE lignes dans un produit) prend les fils de lecture, un jeton ceux de la
+        génération ; réglés dans le fil de calcul."""
+        from lumen_moteur.calcul.ggml.graphe import LOT_LECTURE
+        ancien = (F.fils, F.fils_lecture)
+        try:
+            F.regler_fils(1, 2)
+            w = F.entree(np.random.default_rng(10).standard_normal((16, 64)).astype(np.float32))
+            F.vers_numpy(F.lin(F.entree(np.ones((LOT_LECTURE, 64), np.float32)), w))
+            self.assertEqual(F.m._fils_actifs, 2)
+            F.vers_numpy(F.lin(F.entree(np.ones((1, 64), np.float32)), w))
+            self.assertEqual(F.m._fils_actifs, 1)
+        finally:
+            F.regler_fils(*ancien)
+
+    def test_fils_lecture_par_defaut(self):
+        from lumen_moteur.calcul.ggml import graphe as g
+        propre = {k: v for k, v in os.environ.items() if k not in ("LUMEN_GGML_FILS", "LUMEN_GGML_FILS_LECTURE")}
+        with mock.patch.dict(os.environ, propre, clear=True), mock.patch.object(g, "coeurs_physiques", return_value=10):
+            self.assertEqual(g.fils_lecture_par_defaut(4), 10)
+            self.assertEqual(g.fils_lecture_par_defaut(12), 12, "jamais moins que la génération")
+            with mock.patch.dict(os.environ, {"LUMEN_GGML_FILS": "3"}):
+                self.assertEqual(g.fils_lecture_par_defaut(3), 3, "LUMEN_GGML_FILS fixe aussi la lecture")
+            with mock.patch.dict(os.environ, {"LUMEN_GGML_FILS": "3", "LUMEN_GGML_FILS_LECTURE": "7"}):
+                self.assertEqual(g.fils_lecture_par_defaut(3), 7)
+
+
+@unittest.skipUnless(DISPONIBLE, RAISON)
 class TestTransposeesAxeUn(unittest.TestCase):
     """Non-régression (trouvé par le lot A5) : une transposée dont un axe vaut 1 (ne [1, n], nb [4n, 4]) paraît
     contiguë à ggml_is_contiguous, et ggml_mul_mat s'arrêtait (processus tué) sur !ggml_is_transposed(a). Chaque cas
@@ -464,6 +645,16 @@ class TestCoeurs(unittest.TestCase):
                 self.assertEqual(self.g.coeurs_performants(), 4)
 
     @unittest.skipUnless(sys.platform == "darwin", "Mac seulement")
+    def test_generation_sur_puce_apple(self):
+        """Puce Apple : cœurs performants plus autant d'économes, au plus tous les cœurs ; LUMEN_GGML_FILS d'abord."""
+        for perf, tous, attendu in ((4, 10, 8), (4, 6, 6), (8, 8, 8), (12, 16, 16)):
+            with mock.patch("platform.system", return_value="Darwin"), \
+                    mock.patch.object(self.g, "coeurs_performants", return_value=perf), \
+                    mock.patch.object(self.g, "coeurs_physiques", return_value=tous):
+                self.assertEqual(self.g.fils_par_defaut(), attendu, (perf, tous))
+                with mock.patch.dict(os.environ, {"LUMEN_GGML_FILS": "3"}):
+                    self.assertEqual(self.g.fils_par_defaut(), 3)
+
     def test_mac_inchange(self):
         import subprocess
         r = subprocess.run(["sysctl", "-n", "hw.perflevel0.physicalcpu"], capture_output=True, text=True)

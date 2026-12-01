@@ -729,6 +729,59 @@ sur F-mlx dans un créneau, où l'on mesure aussi la vitesse.
 **M1 · MTP (qwen35, puis gemma4)** · L · Puce : créneau · Dépend de : A2 (puis A3)
 - *Critère* : sortie **identique** avec et sans MTP en mode déterministe ; génération au moins 1,6 fois plus rapide
   sur texte (Ollama : 1,8 à 2) ; au moins 0,9 fois Ollama avec MTP.
+- *État au 28/11/2026 (qwen35 fait ; gemma4 reste)* :
+  - code : `architectures/qwen35_mtp.py` (tête : plongement d'abord, état caché après output_norm comme llama.cpp,
+    cache KV propre), `Qwen35.verifier` / `retenir` (vérification en une passe ; caches KV gardés, états GDN recalculés
+    depuis l'état d'avant et les projections de la passe), `speculation.py` (un tirage du modèle par jeton écrit : loi
+    exacte, et même sortie que sans MTP à graine égale ; n automatique de 1 à 4, ou jeton par jeton quand le brouillon
+    ne paie pas), `generateur.py`, `calcul/mlx/noyaux_multi.py` (passes de 2 à 5 jetons calculées ligne par ligne AU
+    BIT PRÈS comme un jeton seul : gemvn, porte-haut, attention ; tête de brouillon en 2 bits + 32 candidats exacts),
+    serveur (`--mtp non`, `draft_num_predict`, `/props` → `lumen_mtp`), mesures : `outils/mesure_mtp.py` ;
+  - justesse : même sortie avec et sans MTP (miniatures sur numpy, ggml-cpu, mlx-cpu et la puce, états compris ; vrais
+    9B et 27B sur la puce, 5 tests R0 chacun) ; textes du 9B identiques à R0 sur toute leur longueur ;
+  - 9B (`mesures/mtp-…Qwen3.8-9B…-20261128-143215.json`) : avec MTP 24,8 / 28,5 / 33,3 / 29,4 / 33,9 jetons/s (court,
+    histoire, code, long, suite), ×1,35 à ×1,82 sur notre moteur sans MTP, 1,35 / 1,21 / 1,06 / 0,99 / 1,05 fois Ollama
+    avec MTP remesuré le même jour ; acceptation 47 à 81 % ;
+  - 27B (`mesures/mtp-…Qwen3.8-27B…-20261128-142143.json`, la machine échangeait sur le disque) : avec MTP 10,8 / 8,4 /
+    10,4 / 8,7 / 10,3 jetons/s, ×1,33 à ×2,10 sur notre moteur sans MTP, 1,10 / 1,01 / 0,66 / 0,70 / 0,56 fois Ollama
+    avec MTP remesuré juste après (9,8 / 8,4 / 15,7 / 12,5 / 18,5) ;
+  - reste : vérifier 3 jetons et plus coûte trop (9B : 1,21 / 1,56 / 1,80 fois un jeton pour 3, 4, 5 ; 27B : 1,51 /
+    1,94 / 2,36) : chaque ligne doit reprendre l'arithmétique de gemv1 au bit près, et les parts de x relues à chaque
+    groupe de lignes, plus les décodages des formats K, saturent registres et calcul ; n reste donc à 1 ou 2, et les
+    textes à forte acceptation (code, reprise) restent sous Ollama sur le 27B. Le chemin d'un jeton de qwen35 que
+    prépare O2 (rejeu, norme dans le GEMV) devra garder sa variante de 2 à 5 jetons identique au bit près
+    (tests/test_mtp_puce.py le vérifie). Puis gemma4.
+- *Lot O3a (28/11/2026 au soir ; Qwen3.8 27B seulement, Phi-3.5 abandonné après la suppression du modèle)* :
+  - sans MTP : verifier_r0.vitesse, 3 processus neufs, Ollama remesuré juste après, aucun échange sur le disque
+    (`mesures/creneau-puce-20261128-o3a.json`). Cache f16 : 7,10 j/s ; cache q8_0 : 7,09 j/s. Ollama : 7,05 j/s,
+    soit 1,007 et 1,006 fois. Avec les noyaux d'avant le lot, dans le même créneau : 6,49 j/s (0,92 fois) ;
+  - avec MTP (`mesures/mtp-…27B…-20261128-220241.json`), en j/s (court, histoire, code, long, suite) :
+    - notre moteur : 12,42 / 11,85 / 15,22 / 12,74 / 14,99 ;
+    - Ollama avec MTP, remesuré juste après : 12,88 / 10,74 / 17,0 / 13,13 / 19,17 ;
+    - rapport : 0,96 / 1,10 / 0,90 / 0,97 / 0,78 ;
+    - la sortie est la même avec et sans MTP sur les cinq tests ;
+  - coût d'une vérification de 2, 3, 4 et 5 jetons : 1,04 / 1,16 / 1,57 / 2,07 fois un jeton (avant : 1,08 / 1,49 /
+    1,93 / 2,35). Le réglage choisit n = 2 presque toujours ;
+  - ce qui a compté :
+    - la réserve de tampons libres de MLX, bornée à 1 Go, et les poids câblés en mode Rapide
+      (`qwen35._regler_memoire`, extension « reserve_memoire »). Sans cela, la lecture d'un long prompt gardait 5 à
+      7 Go de tampons, et chaque série faisait échanger 4 à 5 Go sur le disque (3 à 5 j/s) ;
+    - attention1 sur cache q8_0 (blocs lus tels quels) : 143 ms par jeton au lieu de 154 ;
+    - la chauffe au chargement (`CHAUFFE_PUCE`, + 3 s de chargement) : avant, les noyaux étaient compilés pendant les
+      premiers jetons (1,8 s) ;
+    - pour les passes de 2 à 5 jetons, dans `noyaux_multi` :
+      - les ordres 4 à 6 (Q4_K, Q5_K, Q6_K : une part par quarts, x gardé pour un groupe de jetons, sommes de x
+        précalculées, x en mémoire partagée), réglés par `REGLAGES_K` ;
+      - `gemv_iq4xs` ;
+      - le porte-haut à formats mélangés, pour 1 à 2 jetons ;
+  - identité au bit près : la puce ne fusionne une multiplication et une addition (fma) qu'à l'intérieur d'une même
+    instruction. Une variante doit donc garder les expressions de `produit()` dans les mêmes instructions ;
+  - reste à faire :
+    - la vérification de 4 et 5 jetons (1,6 et 2,1 fois un jeton ; il faudrait environ 1,35 et 1,5 pour suivre
+      Ollama sur « suite » et « code ») : avec l'identité imposée, la lecture de x dans le cache de la puce et les
+      registres bornent ces passes ;
+    - l'attention à groupes de clés pour G = 1 ou 2 (`ATT1_KG_MAX`) est écrite et juste, mais coupée faute de modèle
+      à mesurer.
 
 **A3 · gemma4 (dense et MoE)** · XL · Puce : créneau · Dépend de : A1, T1 (`gemma4`)
 - *But* : fenêtre glissante de 1 024 et couches globales ; MoE à 128 experts ; spécificités des normes et du
@@ -824,6 +877,30 @@ Dépend de : C2, C3, S2
   - dans le labo Linux ARM64 (processeur seul, avec le fichier du Mac partagé) : Flash-Next juste (95/96 contre
     Strata), même lentement ;
   - sur Mac, F-mlx inchangé (95/96, au moins 15 jetons/s).
+
+**G1 · qwen35moe : Qwen3.5-397B-A17B heretic sur Mac, experts lus sur le SSD par l'interface F** · L · Puce :
+créneau (modèle seul sur la machine) · Dépend de : A2, C1, S2
+- *But* : faire tourner `Qwen3.5-397B-A17B-heretic-fixed.i1-IQ2_M.gguf` (mradermacher, 129,5 Go, sans recompression) avec
+  le moteur, le plus vite possible (au moins 5 mots/s), juste contre llama.cpp.
+- *Fichiers* : `lumen_moteur/experts_ssd.py` (cache d'experts LRU sur SSD pour toute architecture F : qwen3moe, gemma4 et
+  deepseek2 pourront s'en servir), `architectures/qwen35moe.py` (hérite de qwen35.py, ne remplace que le FFN),
+  `calcul/mlx/noyaux_experts.py` (extensions F-mlx), `outils/mesure_g1.py`, `outils/simuler_cache_experts.py`,
+  `tests/test_experts_ssd.py`, `tests/test_arch_qwen35moe.py`, miniature `qwen35moe` de `tests/fabrique.py` ; retouches :
+  `calcul/mlx/projections.py` (arène de plus de 2 Gio, tranches évaluées tout de suite), `calcul/mlx/calcul.py`
+  (branchement des extensions), `architectures/__init__.py`, `catalogue.py`, `outils/reference_llamacpp.py`
+  (`--sans-echauffement`, verrou « lot G1 »), `outils/profil.py` (calibrage renvoyé vers mesure_g1).
+- *Détail technique et mesures* : docs/mlx-et-ssd.md § 8.
+- *État au 28/11/2026* :
+  - justesse contre le llama-server d'Ollama sur le processeur (mmap ; le modèle ne tient pas sur la puce) : 94/96, écart
+    moyen 0,035 ; l'unique écart au-dessus de 0,3 (0,349) est dans la variation de llama.cpp lui-même (0,28 à 0,48 sur ce
+    mot avec et sans --no-repack) ; ajouté au catalogue Mac (ARCHITECTURES_F) ;
+  - vitesse : 5,1 à 5,5 mots/s en génération (référence : 1,0), arène de 14 Gio, sans échange ; leviers gardés :
+    recouvrement (+8 %) et anticipation de 4 experts de la couche suivante (+13 %, +24 % les deux) ; sans effet ou
+    perdants : arène de 17 Gio, lectures alignées, politique « mixte », anticipation de 8, seuil de probabilité ;
+  - pas de MTP : le fichier n'a pas de couche nextn ;
+  - reste : noyau GEMM des experts IQ2_S pour les longs prompts (aujourd'hui déquantifiés en float16 par groupes de 32),
+    LFU vieillissant (+1,6 point de cache simulé), version ggml de l'arène pour le PC (experts_ssd marche déjà sur
+    F-ggml : tests au bit près sur miniature), qwen3moe, gemma4 et deepseek2 sur experts_ssd.
 
 **P5 · HIP/ROCm (Linux) et SYCL (Intel)** · M chacun · optionnels, seulement si Vulkan est mesuré nettement plus lent
 sur ces cartes.

@@ -20,13 +20,16 @@ Mémoire
              les blocs à la mort de leur Stockage : deux appels successifs d'un graphe rejoué alternent entre deux blocs.
   Les tampons de calcul (activations intermédiaires) sont ceux de ggml_backend_sched, réutilisés d'un graphe à
   l'autre.
-  Poids réarrangés (Moteur.rearranger) : les poids lus par mul_mat et mul_mat_id dans un format que ggml sait
+  Poids réarrangés (Moteur.rearranger) : les matrices (2 axes) lues par mul_mat dans un format que ggml sait
   entrelacer sur CE processeur (Q4_0, Q4_K, Q5_K, Q6_K, Q8_0, IQ4_NL, MXFP4… : lignes par 4 ou 8 pour les noyaux
   i8mm, dotprod, AVX2, AVX-512) sont copiés dans le tampon « CPU_REPACK » de ggml (le type de tampon « extra » du
   backend processeur ; llama.cpp et Ollama le font par défaut) : la lecture d'un prompt va ≈ 2 fois plus vite, un
   jeton seul aussi vite. Une copie en RAM (≈ la taille du modèle), après quoi le mmap d'origine rend ses pages ;
   bornée à 85 % de la mémoire disponible ; LUMEN_GGML_REARRANGER=0 la coupe. Cette copie ne se lit que par mul_mat
-  et mul_mat_id (supports_op de ggml) : get_rows et dense gardent les octets d'origine (PoidsGgml.noeud).
+  (supports_op de ggml) : get_rows et dense gardent les octets d'origine (PoidsGgml.noeud). Même arrondi que
+  l'ancien chemin, bit à bit : calcul.lin complète chaque lot jusqu'à un multiple de 4 lignes (noyau gemm de
+  repack.cpp ; son noyau gemv arrondit autrement). Les experts empilés (3 axes, mul_mat_id) ne sont pas réarrangés :
+  mul_mat_id réarrangé n'a que le noyau gemv, qui n'arrondit pas comme l'ancien chemin.
 
 Calcul dans un fil à part
   Un seul fil de calcul (Travailleur) exécute les graphes dans l'ordre où on les lui donne (file FIFO) ; ctypes
@@ -47,7 +50,8 @@ bornée avant ggml_view_4d, et chaque nœud d'un graphe est vérifié par ggml_b
 
 Nombre de fils : LUMEN_GGML_FILS, sinon les cœurs performants que le processus peut occuper (coeurs_performants :
 affinité et quota cgroup sous Linux, classe d'efficacité des cœurs sous Windows ; fils_par_defaut), pour la
-génération (bornée par la mémoire) ; pour un graphe qui lit un lot de jetons (prompt ; Moteur.est_un_lot : un produit
+génération (bornée par la mémoire ; sur puce Apple, les cœurs performants plus autant d'économes :
+fils_generation_apple) ; pour un graphe qui lit un lot de jetons (prompt ; Moteur.est_un_lot : un produit
 d'au moins LOT_LECTURE lignes), LUMEN_GGML_FILS_LECTURE, sinon tous les cœurs physiques (fils_lecture_par_defaut : la
 lecture est bornée par le calcul). Moteur.regler_fils(n, lecture) règle UN réservoir de fils persistant de ggml, du
 plus grand des deux (aucune création de fil par graphe), et le fil de calcul donne à chaque graphe le nombre de son
@@ -93,6 +97,7 @@ RESERVE_MAX = 512 << 20               # octets gardés au plus dans la réserve 
 TAILLE_ORDONNANCEUR = 16384           # tenseurs par graphe dans l'ordonnanceur partagé (agrandi au besoin)
 LOT_LECTURE = 32                      # lignes d'activations d'un produit à partir desquelles un graphe « lit un lot »
 PART_BUDGET_REARRANGE = 0.85          # poids réarrangés : au plus 85 % de la mémoire disponible au premier poids
+MARGE_HYBRIDE = 2 << 30               # mode hybride : place laissée au cache KV, aux instantanés et aux tampons
 _TENSEUR_ = L.ggml_tensor
 
 
@@ -262,11 +267,23 @@ def coeurs_performants() -> int:
 
 
 def fils_par_defaut() -> int:
-    """LUMEN_GGML_FILS s'il est donné, sinon les cœurs performants (au plus 16)."""
+    """Fils de la génération : LUMEN_GGML_FILS s'il est donné, sinon les cœurs performants (au plus 16) ; sur une
+    puce Apple, fils_generation_apple."""
     env = os.environ.get("LUMEN_GGML_FILS", "").strip()
     if env.isdigit() and int(env) > 0:
         return int(env)
+    if platform.system() == "Darwin":
+        return min(16, fils_generation_apple())
     return min(16, coeurs_performants())
+
+
+def fils_generation_apple() -> int:
+    """Puce Apple : les cœurs performants plus autant de cœurs économes (au plus tous les cœurs). Les cœurs
+    performants seuls n'y saturent pas la mémoire (produit Q4_K 3584 × 18944 par un jeton : 108 Go/s à 4 fils, 149 à
+    8, sur les 153 de l'Apple M5), et au-delà les plus lents freinent les opérations à parts fixes. Mesuré sur Apple
+    M5 (4 + 6 cœurs), qwen2.5-coder 7B Q4_K_M, poids réarrangés, après 2 300 jetons, 3 tours entrelacés (médianes) :
+    4 fils 12,5 jetons/s, 6 : 12,8, 8 : 14,6, 10 : 13,8. Mac Intel (pas de niveaux de cœurs) : tous les cœurs."""
+    return max(1, min(coeurs_physiques(), 2 * coeurs_performants()))
 
 
 def coeurs_physiques() -> int:
@@ -322,17 +339,21 @@ def fils_lecture_par_defaut(fils_generation: int | None = None) -> int:
 # ---------------------------------------------------------------------------------------------------------------
 # Mémoire
 
-def budget_rearrangement() -> int:
+def budget_rearrangement(memoire: str = "rapide") -> int:
     """Octets de poids que F-ggml peut réarranger (copie en RAM, voir Moteur.rearranger) : LUMEN_GGML_REARRANGER=1 :
     sans limite ; sinon 85 % de la mémoire disponible (placement._ram : libre plus ce que le système rend à la
-    demande, dont les pages du fichier du modèle). Au-delà, les poids restent en mmap : un MoE plus gros que la
-    mémoire continue de lire ses experts froids sur le disque au lieu de faire échanger le système."""
+    demande, dont les pages du fichier du modèle) ; en mode econome, au plus aussi le budget econome du planificateur
+    (12 Gio et la moitié de la RAM). Au-delà, les poids restent en mmap : un MoE plus gros que la mémoire continue de
+    lire ses experts froids sur le disque, et le système peut reprendre leurs pages, au lieu d'échanger."""
     if os.environ.get("LUMEN_GGML_REARRANGER", "").strip().lower() in ("1", "oui", "vrai", "true", "yes"):
         return 1 << 62
     try:
-        from ...placement import _ram
-        _, _, disponible = _ram(platform.system().lower())
-        return int(PART_BUDGET_REARRANGE * disponible)
+        from ...placement import CIBLE_ECONOME, PART_RAM_ECONOME, _ram
+        totale, _, disponible = _ram(platform.system().lower())
+        budget = int(PART_BUDGET_REARRANGE * disponible)
+        if memoire == "econome":
+            budget = min(budget, CIBLE_ECONOME, int(PART_RAM_ECONOME * totale))
+        return budget
     except Exception:                                    # noqa: BLE001 (repli prudent : 4 Gio)
         return 4 << 30
 
@@ -741,6 +762,38 @@ class Construction:
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# Journal de ggml
+
+_MOTEURS: "weakref.WeakSet" = weakref.WeakSet()       # moteurs vivants : chacun garde les messages de ggml
+_JOURNAL = None                                       # LE rappel donné à ggml_log_set, gardé vivant tout le processus
+_JOURNAL_POSE: set[int] = set()                       # bibliothèques (id de Ggml) où il est posé
+
+
+def _noter(niveau, texte, _donnees):
+    """Rappel de journal de ggml (appelé depuis n'importe quel fil) : avertissements et erreurs sur stderr, et tous les
+    messages dans chaque moteur vivant. Un seul rappel pour tout le processus : ggml n'en garde qu'un, et le rappel
+    d'un moteur libéré (deux CalculGgml de suite, comme dans les tests) laissait à ggml un pointeur mort — le premier
+    message suivant (« repack: repack tensor … » d'un poids réarrangé, par exemple) arrêtait le processus."""
+    msg = (texte or b"").decode("utf-8", "replace")
+    for m in list(_MOTEURS):
+        if len(m.messages) < 1000:
+            m.messages.append(msg)
+    if niveau in (L.GGML_LOG_LEVEL_WARN, L.GGML_LOG_LEVEL_ERROR):
+        sys.stderr.write(f"[ggml] {msg}")
+
+
+def _brancher_journal(G, moteur) -> object:
+    global _JOURNAL
+    _MOTEURS.add(moteur)
+    if _JOURNAL is None:
+        _JOURNAL = L.RAPPELS["ggml_log_callback"](_noter)
+    if id(G) not in _JOURNAL_POSE:
+        G.ggml_log_set(_JOURNAL, None)
+        _JOURNAL_POSE.add(id(G))
+    return _JOURNAL
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # Le moteur
 
 class Moteur:
@@ -749,9 +802,8 @@ class Moteur:
     def __init__(self, fils: int | None = None):
         G = self.G = L.charger()
         G.backend("cpu")
-        self._journal = L.RAPPELS["ggml_log_callback"](self._noter)
-        G.ggml_log_set(self._journal, None)
         self.messages: list[str] = []
+        self._journal = _brancher_journal(G, self)
         dev = G.ggml_backend_dev_by_type(L.GGML_BACKEND_DEVICE_TYPE_CPU)
         self.be = G.ggml_backend_dev_init(dev, None)
         if not self.be:
@@ -780,18 +832,11 @@ class Moteur:
         self.type_rearrange = self._tampon_rearrange()
         self._sondes: dict[tuple, int] = {}
         self._sonde = None              # petit tampon CPU_REPACK : init_tensor dit si un format et une forme se prêtent
-        self.octets_rearranges = 0      # copie en RAM des poids réarrangés (le mmap ne sert plus pour eux)
+        self.octets_rearranges = 0      # copie en RAM des poids réarrangés
+        self.octets_hybrides = 0        # dont ceux dont le mmap sert encore (jetons de génération, voir CalculGgml)
         self.budget_rearrange: int | None = None     # octets au plus (None : fixé au premier poids, voir rearranger)
+        self.memoire = "rapide"         # mode de mémoire du moteur (CalculGgml.regler_memoire) : borne ce budget
         self.regler_fils(fils or fils_par_defaut())
-
-    # ---------- journal de ggml (appelé depuis n'importe quel fil)
-
-    def _noter(self, niveau, texte, _donnees):
-        msg = (texte or b"").decode("utf-8", "replace")
-        if len(self.messages) < 1000:
-            self.messages.append(msg)
-        if niveau in (L.GGML_LOG_LEVEL_WARN, L.GGML_LOG_LEVEL_ERROR):
-            sys.stderr.write(f"[ggml] {msg}")
 
     # ---------- fils
 
@@ -889,19 +934,35 @@ class Moteur:
                 G.ggml_free(ctx)
         return self._sondes[cle]
 
+    def place_hybride(self, octets: int) -> bool:
+        """Un poids de plus en mode hybride (sa copie réarrangée ET les pages du fichier en RAM : 2 × octets) tient-il
+        dans budget_rearrange moins MARGE_HYBRIDE (cache KV, instantanés, tampons de calcul, programme), avec ceux qui
+        le sont déjà ? Sinon, le poids sera « complété » (la copie seule). Décidé poids par poids, dans l'ordre du
+        chargement : sur une machine juste, les premières couches sont hybrides, les suivantes complétées. Mêmes choix
+        que le planificateur (placement.py, mode_rearrangement) sur les PC de 16 et 32 Go essayés."""
+        if self.budget_rearrange is None:
+            self.budget_rearrange = budget_rearrangement(self.memoire)
+        occupe = 2 * (self.octets_hybrides + octets) + (self.octets_rearranges - self.octets_hybrides)
+        if occupe > self.budget_rearrange - MARGE_HYBRIDE:
+            return False
+        self.octets_hybrides += octets
+        return True
+
     def rearranger(self, n: Noeud) -> Noeud | None:
         """
-        Copie d'un poids (feuille contiguë de 2 ou 3 axes, lue par mul_mat ou mul_mat_id) dans le tampon CPU_REPACK de
+        Copie d'une matrice de poids (feuille contiguë de 2 axes, lue par mul_mat) dans le tampon CPU_REPACK de
         ggml : ggml l'y réécrit dans un format entrelacé (lignes par 4, 8 ou 16) que ses noyaux i8mm, dotprod, AVX2 ou
         AVX-512 lisent bien plus vite pour un lot de jetons (lecture du prompt ≈ 2 fois plus rapide) ; un jeton seul
         va aussi vite. C'est ce que llama.cpp (et Ollama) font par défaut. Le résultat n'est lisible QUE par mul_mat
-        et mul_mat_id (ggml refuse toute autre opération dessus) : get_rows et dense gardent la feuille d'origine.
+        (ggml refuse toute autre opération dessus) : get_rows et dense gardent la feuille d'origine. Pas d'experts
+        empilés (3 axes) : mul_mat_id réarrangé ne passe que par le noyau gemv, dont l'arrondi diffère de l'ancien
+        chemin (voir calcul.lin, qui fait passer les matrices par le noyau gemm, lui identique bit à bit).
         Coûte une copie en RAM (les pages du mmap d'origine peuvent être rendues au système) : comptée dans
         octets_rearranges, bornée par budget_rearrange (au premier poids : 85 % de la mémoire disponible, sauf
         LUMEN_GGML_REARRANGER=1 qui n'en met pas). None si le format ou la forme ne s'y prête pas sur ce processeur,
         ou si le budget est atteint.
         """
-        if self.type_rearrange is None or n.stockage is None or len(n.forme) not in (2, 3) or not self.est_contigu(n):
+        if self.type_rearrange is None or n.stockage is None or len(n.forme) != 2 or not self.est_contigu(n):
             return None
         if n.type not in self.blocs or self.sonde_rearrangement(n.type, n.ne) == 0:
             return None
@@ -910,7 +971,7 @@ class Moteur:
             return None                                  # repack.cpp compte en int ; ne0 multiple de 8 (sinon -1)
         octets = self.octets(n.type, n.ne)
         if self.budget_rearrange is None:
-            self.budget_rearrange = budget_rearrangement()
+            self.budget_rearrange = budget_rearrangement(self.memoire)
         if self.octets_rearranges + octets > self.budget_rearrange:
             return None
         n.stockage.attendre()

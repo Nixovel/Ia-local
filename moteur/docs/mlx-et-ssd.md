@@ -744,3 +744,99 @@ Ils tournent avec le venv du même dossier, celui de `/opt/homebrew/bin/python3`
   second niveau (moins de 1 % des défauts avec 7 Go) : F_NOCACHE gardé.
 - **Plafond actuel** : 54 ms par jeton quand tous les experts sont en cache (≈ 45 ms de puce, proche du débit
   mémoire de nos formats : ≈ 4,5 Go lus par jeton), plus ≈ 0,4 ms par défaut de cache.
+
+---
+
+## 8. Lot G1 (28/11/2026) : Qwen3.5-397B-A17B heretic, experts lus sur le SSD par l'interface F
+
+Fichier : `~/modeles-geants/qwen3.5-397b-heretic-iq2_m/Qwen3.5-397B-A17B-heretic-fixed.i1-IQ2_M.gguf` (mradermacher,
+imatrix, 129,5 Go), `general.architecture = qwen35moe`. On garde ce fichier tel quel : aucune recompression.
+
+### 8.1 Le modèle (en-tête)
+
+- 60 couches : 45 GDN (16 têtes k, 64 têtes v de 128, convolution 4) et 15 attentions complètes à porte (32 têtes q,
+  2 têtes kv de 256, RoPE multi-sections sur 64 dimensions). Plongement 4 096, vocabulaire 248 320.
+- Bloc d'experts : 512 experts, 10 actifs (softmax, top-10, poids renormalisés), largeur 1 024, plus un expert
+  partagé de 1 024 sous porte sigmoïde (`ffn_gate_inp_shexp`). Pas de couche MTP (`nextn`) dans ce fichier.
+- Formats : experts gate et up en IQ2_S (1 343 488 o par expert et par matrice), down en IQ2_S sur les couches 4 à 59
+  et IQ3_S (1 802 240 o) sur les couches 0 à 3 ; un expert pèse donc 4,03 Mo (4,49 Mo sur les couches 0 à 3).
+  Experts : 124,75 Go. Partie dense : 4,73 Go (attn_qkv Q4_K, tête Q5_K 0,70 Go, routeurs F32 0,50 Go, plongements
+  IQ3_S 0,44 Go…). Lu par mot : ≈ 4,3 Go de partie dense et 600 experts (2,42 Go).
+- Les deux tailles de matrice font un nombre entier de pages de 16 Kio (82 et 110 pages), mais les tenseurs ne
+  commencent pas sur une page : les lectures « exactes » ne sont pas alignées (mode « decoupe » : partie alignée à part).
+
+### 8.2 Ce qui a été écrit
+
+- `lumen_moteur/experts_ssd.py` : `ExpertsSSD`, cache d'experts pour TOUTE architecture écrite contre F. Une arène de F
+  (`F.arene`), une classe par famille de couches aux mêmes formats (ici 2 : couches 0 à 3 et 4 à 59), une région par
+  projection et par classe, de forme (places, sorties, entrées), vue comme un Poids GGUF (`F.poids_arene`) : `F.moe`
+  et `F.lin_id` calculent avec ids = places. LRU par classe, places épinglées jusqu'au point d'attente suivant,
+  anticipations hors du LRU (annulées si leur couche est passée), insertion « froide » des experts d'un prompt sauf
+  ceux de ses derniers jetons (adoption), préchauffage par profil, changement de taille à chaud. Lectures : es.Lecteur
+  (preadv + F_NOCACHE), 16 fils, file urgente et file de fond (au plus la moitié des fils pour le fond).
+- `lumen_moteur/architectures/qwen35moe.py` : `Qwen35Moe`, qui hérite de `Qwen35` (GDN, attention à porte, états, retour
+  arrière) et ne remplace que le FFN. Routeur et porte de l'expert partagé en float32 exact ; un seul point d'attente par
+  couche (les k numéros d'experts), l'expert partagé calculé pendant cette attente ; recouvrement (experts présents
+  calculés pendant la lecture des absents) ; anticipation (routeur de la couche l + 1 appliqué au résidu de la couche l
+  normé avec les gains de l + 1 : rappel 66 % des vrais experts dans les 10 premiers prédits, contre 64 % avec l'entrée
+  du MoE de la couche l) ; lecture du prompt couche par couche (les experts d'une couche lus une seule fois), en groupes
+  si l'union des choix dépasse la capacité de la classe.
+- `lumen_moteur/calcul/mlx/noyaux_experts.py` (extensions F.noyau de F-mlx) : `moe_places` (prompt : noyaux de génération
+  sur les blocs GGUF jusqu'à 1 024 paires (jeton, expert), sinon seuls les experts utilisés déquantifiés en float16,
+  par groupes de 32), `lin_exact` (routeur en float32 sans TF32), `regler_memoire` (mémoire câblée), `vider_memoire`.
+- `calcul/mlx/projections.py` : une arène de plus de 2 Gio a deux dimensions (une dimension MLX ne dépasse pas 2³¹ − 1).
+
+### 8.3 Justesse (28/11/2026)
+
+- Référence : le llama-server livré avec Ollama (build 12651), sur le processeur, fichier en mmap, `--no-warmup`
+  (`mesures/llamacpp-qwen3.5-397b-a17b-heretic-iq2_m-20261128-223400.json`) ; il ne tient pas sur la puce.
+- Notre moteur sur la puce, experts par le cache SSD (`mesures/verif-r0-qwen3.5-397b-a17b-heretic-iq2_m-mlx-*.json`) :
+  court 32/32 (écart moyen 0,017), histoire 32/32 (0,066), code 30/32 (0,020) : **94/96, écart moyen 0,035**.
+  Un écart est une quasi-égalité (0,197) ; l'autre, « code » mot 3 (« fonction » contre « solution »), est de 0,349
+  chez la référence, juste au-dessus du seuil de 0,3.
+- Contrôles :
+  - prompt lu jeton par jeton (tous les produits en float32) : 93/96, le même mot 3 : l'écart ne vient pas de la
+    lecture du prompt en float16 ;
+  - llama.cpp contre lui-même (`--no-repack`) : « solution » −0,815 / −0,539 et « fonction » −1,164 / −1,645 à ce mot
+    (0,28 à 0,48 d'écart), 0,060 d'écart moyen sur 8 mots : plus que le nôtre contre lui (0,035). L'écart est dans la
+    variation de la référence elle-même (activations passées en 8 bits sur le processeur), comme Phi-3.5-mini (0,35).
+- Avant le fichier complet : 2 vraies couches (blk.0 GDN, blk.3 attention) contre llama.cpp : 64/72, tous les écarts
+  quasi-égaux, écart moyen 0,043 (distributions très plates) ; 5 vraies couches sur la puce contre NumPy : écarts 0,0000
+  à 0,0002, mêmes mots, mêmes routages (135/135).
+
+### 8.4 Vitesse (28/11/2026, M5 32 Go, aucun autre modèle chargé ; `mesures/g1-*.json`)
+
+Génération (mots/s, moyenne de court, histoire et code, 48 mots, 2 tours, A/B entrelacé, arène de 14 Gio = 3 700
+places, cache préchauffé par le profil) :
+
+| Réglage | Mots/s | Taux du cache | Lus / mot | Attente SSD / mot |
+|---|---|---|---|---|
+| base (aucun recouvrement) | 4,14 | 66 % | 202 experts (826 Mo) | 130 ms |
+| recouvrement (présents calculés pendant la lecture des absents) | 4,47 | 66 % | 202 | 127 ms |
+| anticipation de 4 experts de la couche suivante | 4,69 | 84 % | 94 + 223 anticipés | 77 ms |
+| **recouvrement + anticipation de 4** (réglage par défaut) | **5,13 à 5,31** | 83 à 85 % | 90 à 100 + 160 à 220 | 77 ms |
+| recouvrement + anticipation de 8 | 4,90 | 92 % | 49 + 354 anticipés | 82 ms |
+| seuil de probabilité 0,03 sur l'anticipation | 4,51 | 69 % | 188 + 17 | 124 ms |
+
+- Budget de l'arène (processus neufs) : 14 Gio 5,28 (exact) / 5,31 (découpé) ; 17 Gio 5,25 / 5,32 (taux 85 % au lieu
+  de 83 %) ; 12 Gio (après redimensionnement) 4,3 à 4,6. Au-delà de 14 Gio, plus rien : le SSD reste occupé par les
+  anticipations et la puce fixe le reste (≈ 100 ms par mot : 4,3 Go de partie dense, 2,4 Go d'experts, 60 points
+  d'attente). Gardé : 14 Gio en rapide (budget_par_defaut : 13,9 Gio), ≈ 6 Gio en econome.
+- Lectures exactes ou alignées sur 16 Kio (« decoupe ») : même vitesse ; le cache de fichiers de macOS ne grossit pas
+  avec les lectures exactes F_NOCACHE (2 à 5 % du fichier, restes de la référence en mmap). Gardé : exact.
+- Politique de remplacement (simulation sur la trace réelle, génération seule, 3 700 places) : LRU 65,2 %, « mixte »
+  (le moins demandé parmi les 8 / 32 / 64 plus anciens) 65,3 / 65,6 / 65,7 %, LFU vieillissant ≈ +1,6 point (trop cher
+  en Python à chaque remplacement). Gardé : LRU.
+- Préchauffage par le profil (`profils/Qwen3.5-397B-A17B-heretic-fixed.i1-IQ2_M.npy`, 12 questions de calibrage) :
+  cache froid 5,13 sans, 5,18 avec (sur 48 mots, le cache se remplit vite de toute façon).
+- Anticipation : rappel des vrais experts de la couche suivante dans les r premiers prédits (modèle entier, vrai
+  texte) : 37 % (r = 4), 66 % (8), 76 % (10), 89 % (16) ; 47 à 63 % des experts anticipés servent.
+- Lecture du prompt : 26 à 47 jetons en 5 à 6 s (6 à 7 jetons/s : chaque passe lit l'union des experts choisis, ≈ 200
+  par couche) ; long prompt de 2 299 jetons en 33 s (69 jetons/s), puis 5,16 mots/s.
+- Mémoire : MLX 18,4 Gio actifs (pic 18,9) avec l'arène de 14 Gio ; aucun échange sur le disque de toute la série
+  (vm_stat Swapouts constant, vm.swapusage stable à 3,4-3,7 Go, la valeur d'avant).
+- Référence llama.cpp (processeur, mmap, 8 fils) : génération 1,0 mot/s, lecture 1,3 à 1,4 jeton/s. **Notre moteur :
+  5,3 fois plus vite en génération, ≈ 5 fois en lecture des prompts courts, ≈ 50 fois sur le long prompt.**
+- Noyaux d'une couche (un jeton, vrais poids, appels enchaînés) : attn_qkv Q4_K 0,30 ms (93 Go/s), attn_gate IQ2_S 0,14
+  (78 Go/s), ssm_out IQ2_S 0,15 (73 Go/s), routeur F32 0,15 (57 Go/s ; gemv_f32 : ≈ 15 % de mieux), 10 experts IQ2_S
+  0,39 ms (103 Go/s).

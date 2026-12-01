@@ -1,0 +1,141 @@
+{
+ "modele": "hf.co/mradermacher/Qwen3.8-9B-Distill-uncensored-heretic-GGUF:Q6_K",
+ "gguf": "/Users/arthur/.ollama/models/blobs/sha256-49d470957cebe56aee450cda02f5d0c46b9c48a8212481a9338ec668a1938bbc",
+ "reference_r0": "ollama-hf.co_mradermacher_Qwen3.8-9B-Distill-uncensored-heretic-GGUF_Q6_K-20261126-205721.json",
+ "date": "2026-11-28T20:15:45",
+ "lot": "P-CPU (réarrangement des poids ggml processeur)",
+ "methode": "séries alternées dans le même créneau (verrou ~/.lumen/moteur/creneau-puce.verrou) : Ollama num_gpu 0, Lumen, Ollama, Lumen, puis Lumen avant le lot ; prompt « long » de R0 (≈ 2 300 jetons, document coupé comme R0 ; un repère unique en tête pour Ollama, dont le cache de prompt resservirait sinon le même texte) puis 64 mots ; Lumen : outils/verifier_r0.vitesse, cache KV f16 ; Ollama : compteurs prompt_eval et eval, réglages du plist (cache KV q8_0, attention flash)",
+ "note": "série du 28/11 en mode rapide (par défaut) : poids hybrides — lots du prompt sur la copie réarrangée (complétés jusqu'au noyau gemm, arrondi identique bit à bit), jetons de génération sur les octets tels quels (ancien chemin)",
+ "machine": [
+  "[machine] load averages: 5.44 5.71 5.59 | échange utilisé 3410.00M | System-wide memory free percentage: 90%",
+  "[machine] load averages: 5.69 5.67 5.58 | échange utilisé 3394.00M | System-wide memory free percentage: 89%",
+  "[machine] load averages: 10.31 7.17 6.16 | échange utilisé 3386.00M | System-wide memory free percentage: 89%",
+  "[machine] load averages: 5.27 6.26 5.96 | échange utilisé 3386.00M | System-wide memory free percentage: 89%",
+  "[machine] load averages: 13.47 8.67 6.91 | échange utilisé 3386.00M | System-wide memory free percentage: 88%",
+  "[machine] load averages: 6.25 7.43 6.74 | échange utilisé 3312.12M | System-wide memory free percentage: 89%"
+ ],
+ "serie": [
+  {
+   "ordre": 1,
+   "moteur": "ollama num_gpu 0",
+   "options": {
+    "num_ctx": 16384,
+    "num_gpu": 0
+   },
+   "llama_server": "/opt/homebrew/Cellar/ollama/0.40.18/libexec/lib/ollama/llama-server --model /Users/arthur/.ollama/models/blobs/sha256-49d470957cebe56aee450cda02f5d0c46b9c48a8212481a9338ec668a1938bbc --port 60868 --host 127.0.0.1 --no-webui --offline -c 16384 -np 1 --log-verbosity 4 --no-log-prefix --no-log-timestamps --mmproj /Users/arthur/.ollama/models/blobs/sha256-2b662e79ae4ec2714c43fc8a9fb59b83114ea60891a599573b5d057c5f9fa47f --no-mmproj-offload --load-mode none --cache-type-k q8_0 --cache-type-v q8_0 --flash-attn on -b 1024 -ub 1024 -ngl 0",
+   "jetons_prompt": 2309,
+   "jetons_reutilises": 0,
+   "jetons_lus": 2309,
+   "lecture_par_s": 14.88,
+   "jetons_sortie": 64,
+   "generation_par_s": 6.06,
+   "premier_mot_s": 155.192,
+   "charge_systeme_1min": 5.22
+  },
+  {
+   "ordre": 2,
+   "moteur": "lumen ggml-cpu (poids réarrangés)",
+   "fils": 8,
+   "fils_lecture": 10,
+   "octets_rearranges": 6709248000,
+   "octets_hybrides": 6709248000,
+   "lecture_par_s": 32.7,
+   "generation_par_s": 10.82,
+   "memoire_chargee": {
+    "rss_go": 13.62,
+    "empreinte_go": 6.9
+   },
+   "memoire_apres": {
+    "rss_go": 14.18,
+    "empreinte_go": 7.45
+   },
+   "mode": "hybride"
+  },
+  {
+   "ordre": 3,
+   "moteur": "ollama num_gpu 0",
+   "options": {
+    "num_ctx": 16384,
+    "num_gpu": 0
+   },
+   "llama_server": "/opt/homebrew/Cellar/ollama/0.40.18/libexec/lib/ollama/llama-server --model /Users/arthur/.ollama/models/blobs/sha256-49d470957cebe56aee450cda02f5d0c46b9c48a8212481a9338ec668a1938bbc --port 61135 --host 127.0.0.1 --no-webui --offline -c 16384 -np 1 --log-verbosity 4 --no-log-prefix --no-log-timestamps --mmproj /Users/arthur/.ollama/models/blobs/sha256-2b662e79ae4ec2714c43fc8a9fb59b83114ea60891a599573b5d057c5f9fa47f --no-mmproj-offload --load-mode none --cache-type-k q8_0 --cache-type-v q8_0 --flash-attn on -b 1024 -ub 1024 -ngl 0",
+   "jetons_prompt": 2309,
+   "jetons_reutilises": 0,
+   "jetons_lus": 2309,
+   "lecture_par_s": 15.03,
+   "jetons_sortie": 64,
+   "generation_par_s": 6.44,
+   "premier_mot_s": 153.655,
+   "charge_systeme_1min": 9.64
+  },
+  {
+   "ordre": 4,
+   "moteur": "lumen ggml-cpu (poids réarrangés)",
+   "fils": 8,
+   "fils_lecture": 10,
+   "octets_rearranges": 6709248000,
+   "octets_hybrides": 6709248000,
+   "lecture_par_s": 32.32,
+   "generation_par_s": 10.35,
+   "memoire_chargee": {
+    "rss_go": 13.62,
+    "empreinte_go": 6.9
+   },
+   "memoire_apres": {
+    "rss_go": 14.18,
+    "empreinte_go": 7.45
+   },
+   "mode": "hybride"
+  },
+  {
+   "ordre": 5,
+   "moteur": "lumen ggml-cpu avant le lot (mmap, 4 fils)",
+   "fils": 4,
+   "fils_lecture": 4,
+   "lecture_par_s": 12.61,
+   "generation_par_s": 8.68,
+   "memoire_chargee": {
+    "rss_go": 0.19,
+    "empreinte_go": 0.18
+   },
+   "memoire_apres": {
+    "rss_go": 7.3,
+    "empreinte_go": 0.73
+   }
+  }
+ ],
+ "meilleur": {
+  "ollama": {
+   "lecture_par_s": 15.03,
+   "generation_par_s": 6.44
+  },
+  "lumen": {
+   "lecture_par_s": 32.7,
+   "generation_par_s": 10.82
+  },
+  "lumen_avant": {
+   "lecture_par_s": 12.61,
+   "generation_par_s": 8.68
+  }
+ },
+ "rapports_ollama": {
+  "lumen": {
+   "lecture_par_s": 2.176,
+   "generation_par_s": 1.68
+  },
+  "lumen_avant": {
+   "lecture_par_s": 0.839,
+   "generation_par_s": 1.348
+  }
+ },
+ "ollama_r0_cpu": {
+  "generation_par_s": 9.69,
+  "generation_jetons": 200,
+  "lecture_par_s": 24.01,
+  "lecture_jetons": 2299,
+  "long_premier_mot_s": 95.778,
+  "reprise_jetons_lus": 27,
+  "reprise_jetons_reutilises": 2295,
+  "reprise_premier_mot_s": 1.382
+ }
+}

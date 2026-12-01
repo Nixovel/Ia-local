@@ -10,6 +10,11 @@ Serveur HTTP du moteur, compatible avec le sous-ensemble de l'API OpenAI qu'util
   POST /v1/embeddings (OpenAI), /api/embed et /lumen/api/embed (Ollama)   plongements : lumen_moteur/embeddings.py ;
        un processus de discussion y répond 503 (aucun modèle d'embeddings chargé)
 
+Prédiction multi-jetons (MTP, lot M1) : active par défaut si le modèle a une tête MTP (qwen35), coupée par
+« --mtp non » (ou LUMEN_MTP=non) au lancement. Une requête peut la couper ou la borner : « draft_num_predict » (option
+d'Ollama, à la racine ou dans « options » ; 0 : sans MTP) ou « speculative.n_max » (llama-server). /props l'annonce dans
+« lumen_mtp » : disponible, actif, couches, raison (si absente), n du brouillon, taux d'acceptation, temps mesurés.
+
 Un modèle d'embeddings (nomic-bert : drapeau Architecture.embeddings) a son propre processus, servi par
 ServeurEmbeddings : les routes d'embeddings, /v1/models et /props ("embeddings": true) ; /v1/chat/completions y
 répond 400 (« modèle d'embeddings : pas de discussion »), /lumen/memoire 501.

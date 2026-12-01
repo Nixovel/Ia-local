@@ -25,6 +25,8 @@ Récurrences (qwen35)
 """
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import mlx.core as mx
 
 from ... import noyaux
@@ -783,6 +785,64 @@ inline float produit(device const uchar* bl, uint p, thread const Morceau& m) {
 }
 """,
 }
+# Formats en cours de validation (lot O2) : lus par les bancs d'essai, pas encore par les GEMV de génération.
+_PARTS_V2_ESSAI = {
+    # IQ4_XS (lot O2) : bloc de 256 = d (half) | scales_h (u16) | scales_l[4] | qs[128], aligné sur 8 octets. Part p
+    # = sous-bloc p (32 poids) : quartets bas de qs[16p + j] = poids 32p + j, hauts = 32p + 16 + j (j < 16) ;
+    # w = d·(ls − 32)·T[quartet], ls = 4 bits de scales_l[p / 2] | 2 bits de scales_h << 4.
+    "IQ4_XS": """
+constant float T_IQ4[16] = {-127.0f, -104.0f, -83.0f, -65.0f, -49.0f, -35.0f, -22.0f, -10.0f,
+                            1.0f, 13.0f, 25.0f, 38.0f, 53.0f, 69.0f, 89.0f, 113.0f};
+constant constexpr uint OCTETS_B = 136, POIDS_B = 256, PARTS = 8;
+struct Morceau { float4 a[4]; float4 c[4]; };
+inline void charger_x(device const float* x, uint b, uint p, thread Morceau& m) {
+    device const float4* xl = (device const float4*)(x + b * 256 + 32 * p);
+    for (int i = 0; i < 4; i++) { m.a[i] = xl[i]; m.c[i] = xl[4 + i]; }
+}
+inline float produit(device const uchar* bl, uint p, thread const Morceau& m) {
+    const uint sh = uint(*(device const ushort*)(bl + 2));
+    const uint ls = ((uint(bl[4 + (p >> 1)]) >> (4 * (p & 1u))) & 0xFu) | (((sh >> (2 * p)) & 3u) << 4);
+    const float dl = float(*(device const half*)bl) * float(int(ls) - 32);
+    device const uint2* v = (device const uint2*)(bl + 8 + 16 * p);                     // aligné sur 8 octets
+    const uint2 v0 = v[0], v1 = v[1];
+    const uint qq[4] = {v0.x, v0.y, v1.x, v1.y};
+    float s = 0.0f;
+    for (int k = 0; k < 4; k++) {
+        const uint w = qq[k];
+        s += metal::dot(float4(T_IQ4[w & 0xFu], T_IQ4[(w >> 8) & 0xFu], T_IQ4[(w >> 16) & 0xFu],
+                               T_IQ4[(w >> 24) & 0xFu]), m.a[k])
+           + metal::dot(float4(T_IQ4[(w >> 4) & 0xFu], T_IQ4[(w >> 12) & 0xFu], T_IQ4[(w >> 20) & 0xFu],
+                               T_IQ4[w >> 28]), m.c[k]);
+    }
+    return dl * s;
+}
+""",
+    # IQ4_NL (lot O2) : bloc de 32 = d (half) | qs[16], aligné sur 2 octets ; part p (0, 1) = octets 8p … 8p + 7 :
+    # quartets bas = poids 8p + i, hauts = 16 + 8p + i ; w = d·T[quartet] (comme Q4_0, avec la table).
+    "IQ4_NL": """
+constant float T_IQ4[16] = {-127.0f, -104.0f, -83.0f, -65.0f, -49.0f, -35.0f, -22.0f, -10.0f,
+                            1.0f, 13.0f, 25.0f, 38.0f, 53.0f, 69.0f, 89.0f, 113.0f};
+constant constexpr uint OCTETS_B = 18, POIDS_B = 32, PARTS = 2;
+struct Morceau { float4 a[2]; float4 c[2]; };
+inline void charger_x(device const float* x, uint b, uint p, thread Morceau& m) {
+    device const float4* xl = (device const float4*)(x + b * 32 + 8 * p);
+    m.a[0] = xl[0]; m.a[1] = xl[1]; m.c[0] = xl[4]; m.c[1] = xl[5];
+}
+inline float produit(device const uchar* bl, uint p, thread const Morceau& m) {
+    device const ushort* qs = (device const ushort*)(bl + 2 + 8 * p);                  // aligné sur 2 octets
+    const uint w0 = uint(qs[0]) | (uint(qs[1]) << 16), w1 = uint(qs[2]) | (uint(qs[3]) << 16);
+    const float s = metal::dot(float4(T_IQ4[w0 & 0xFu], T_IQ4[(w0 >> 8) & 0xFu], T_IQ4[(w0 >> 16) & 0xFu],
+                                      T_IQ4[(w0 >> 24) & 0xFu]), m.a[0])
+                  + metal::dot(float4(T_IQ4[w1 & 0xFu], T_IQ4[(w1 >> 8) & 0xFu], T_IQ4[(w1 >> 16) & 0xFu],
+                                      T_IQ4[(w1 >> 24) & 0xFu]), m.a[1])
+                  + metal::dot(float4(T_IQ4[(w0 >> 4) & 0xFu], T_IQ4[(w0 >> 12) & 0xFu], T_IQ4[(w0 >> 20) & 0xFu],
+                                      T_IQ4[w0 >> 28]), m.c[0])
+                  + metal::dot(float4(T_IQ4[(w1 >> 4) & 0xFu], T_IQ4[(w1 >> 12) & 0xFu], T_IQ4[(w1 >> 20) & 0xFu],
+                                      T_IQ4[w1 >> 28]), m.c[1]);
+    return float(*(device const half*)bl) * s;
+}
+""",
+}
 FORMATS_V2 = tuple(_PARTS_V2)
 
 _ENTETE_V2 = """
@@ -867,8 +927,19 @@ def _vide() -> mx.array:
 
 
 def _reglage_v2(colonnes: int) -> int:
-    """Lignes par groupe SIMD : 2 pour les lignes courtes, 4 au-delà de 8 192 poids (mesuré, voir plus haut)."""
+    """Lignes par groupe SIMD : 2 pour les lignes courtes, 4 au-delà de 8 192 poids (mesuré, voir plus haut). Gardé
+    pour les petites passes de noyaux_multi.py (lot M1) ; un jeton : RL_UN_JETON."""
     return 4 if colonnes >= 8192 else 2
+
+
+# Un jeton (gemv1, gemv1_porte_haut) : UNE ligne par groupe SIMD, 4 groupes SIMD par groupe. Mesuré sur le M5 (lot O2,
+# 27/11/2026, matrices aléatoires aux formes réelles, 48 copies DISTINCTES lues à la suite pour que rien ne reste dans
+# le cache du système), Go/s avant → après : Q4_K 18 944 × 3 584 124,8 → 126,5 ; 3 584 × 3 584 108,5 → 114,1 ;
+# 3 584 × 18 944 115,7 → 122,1 ; Q6_K 3 584 × 18 944 119,5 → 124,8 ; 4 096 × 14 336 120,5 → 125,0 ; 152 064 × 3 584
+# (tête) 128,6 → 131,6 ; Q5_K 5 120 × 17 408 120,9 → 123,5 (plafond de lecture mesuré : 124 à 133 Go/s). Plus de
+# groupes SIMD en vol, donc plus de lectures en cours ; x est relu par chaque ligne, mais depuis le cache. Les sommes
+# de chaque ligne ne dépendent pas de RL (mêmes parts, même ordre, même simd_sum) : résultats identiques au bit près.
+RL_UN_JETON = 1
 
 
 def gemv1(nom_type: str, x: mx.array, poids: list[mx.array], sorties: list[int], colonnes: int,
@@ -882,7 +953,7 @@ def gemv1(nom_type: str, x: mx.array, poids: list[mx.array], sorties: list[int],
             name=f"lumen_f_gemv1_{nom_type.lower()}", input_names=["x", "w0", "w1", "w2", "b0", "b1", "b2"],
             output_names=["y"], header=_ENTETE_V2 + _PARTS_V2[nom_type], source=_SOURCE_GEMV1)
     nm = len(poids)
-    rl = _reglage_v2(colonnes)
+    rl = RL_UN_JETON
     groupes = [-(-s // rl) for s in sorties]
     ws = list(poids) + [poids[0]] * (3 - nm)
     avec_biais = biais is not None and all(b is not None for b in biais)
@@ -908,12 +979,164 @@ def gemv1_porte_haut(nom_type: str, x: mx.array, porte: mx.array, haut: mx.array
         _GEMV1[cle] = mx.fast.metal_kernel(
             name=f"lumen_f_porte_haut1_{nom_type.lower()}", input_names=["x", "wg", "wu"], output_names=["h"],
             header=_ENTETE_V2 + _PARTS_V2[nom_type] + _ACTIVATIONS, source=_SOURCE_PORTE_HAUT1)
-    rl = _reglage_v2(colonnes)
+    rl = RL_UN_JETON
     groupes = -(-sorties // rl)
     return _GEMV1[cle](
         inputs=[x.astype(mx.float32), porte, haut],
         template=[("K", colonnes), ("RL", rl), ("NSG", NSG_V2), ("S0", sorties), ("ACT", _CODES_ACT[activation])],
         grid=(32, -(-groupes // NSG_V2) * NSG_V2, 1), threadgroup=(32, NSG_V2, 1), output_shapes=[(1, sorties)],
+        output_dtypes=[mx.float32])[0]
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Un jeton, norme comprise (lot O2) : y = W·rms(x) en un lancement, pour les projections qui suivent une RMSNorm (q, k,
+# v ; porte et haut). Chaque groupe calcule la norme de x (une lecture de x depuis le cache), écrit x normé dans sa
+# mémoire partagée, puis fait le GEMV des parts v2 en y lisant x : la norme ne coûte plus un lancement (un seul groupe
+# sur toute la puce, quelques microsecondes) et x n'est plus relu dans la mémoire de l'appareil par chaque ligne.
+# Norme : x·(1/√(moyenne(x²) + ε))·w, en float32, comme mx.fast.rms_norm (somme dans un autre ordre : ~1e-7).
+# Largeur de x au plus XS_MAX (mémoire partagée de 32 Ko). Une ligne par groupe SIMD, NSG_XS groupes SIMD par groupe.
+
+XS_MAX = 8000
+NSG_XS = 8
+
+
+def _parts_partagees(nom_type: str) -> str:
+    """Les parts v2 de nom_type, avec un x lu dans la mémoire partagée du groupe (threadgroup) au lieu de l'appareil."""
+    s = _PARTS_V2[nom_type]
+    avant = s
+    s = s.replace("inline void charger_x(device const float* x,", "inline void charger_x(threadgroup const float* x,")
+    s = s.replace("device const float4* xl = (device const float4*)(x",
+                  "threadgroup const float4* xl = (threadgroup const float4*)(x")
+    s = s.replace("device const float* xb = x", "threadgroup const float* xb = x")
+    s = s.replace("*(device const float4*)(xb", "*(threadgroup const float4*)(xb")
+    if s == avant or "charger_x(threadgroup" not in s:
+        raise ValueError(f"parts {nom_type} : chargeur de x non reconnu")
+    return s
+
+
+_PROLOGUE_NORME = """
+    const uint fil = thread_index_in_simdgroup, sgi = simdgroup_index_in_threadgroup;
+    const uint tid = sgi * 32 + fil;
+    threadgroup float xs[K];
+    threadgroup float sommes[NSG];
+    float inv = 1.0f;
+    if (NORME) {
+        float ss = 0.0f;
+        for (uint i = tid; i < K / 4; i += NSG * 32) { const float4 v = ((device const float4*)x)[i]; ss += metal::dot(v, v); }
+        ss = simd_sum(ss);
+        if (fil == 0) sommes[sgi] = ss;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float tot = 0.0f;
+        for (uint i = 0; i < NSG; i++) tot += sommes[i];
+        inv = metal::rsqrt(tot / float(K) + EPS);
+    }
+    for (uint i = tid; i < K / 4; i += NSG * 32) {
+        float4 v = ((device const float4*)x)[i];
+        if (NORME) v = v * inv * ((device const float4*)wn)[i];
+        ((threadgroup float4*)xs)[i] = v;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+"""
+
+_SOURCE_GEMV1N = _PROLOGUE_NORME + """
+    const uint g = threadgroup_position_in_grid.y * NSG + sgi;
+    uint m = 0, l0 = g;
+    if (NM > 1 && g >= G0) {
+        m = 1; l0 = g - G0;
+        if (NM > 2 && g >= G0 + G1) { m = 2; l0 = g - G0 - G1; }
+    }
+    const uint Sm = m == 0 ? S0 : (m == 1 ? S1 : S2);
+    if (l0 >= Sm) return;
+    device const uchar* W = (m == 0 ? w0 : (m == 1 ? w1 : w2)) + size_t(l0) * ((K / POIDS_B) * OCTETS_B);
+    float acc = 0.0f;
+    for (uint u = fil; u < (K / POIDS_B) * PARTS; u += 32) {
+        const uint b = u / PARTS, p = u % PARTS;
+        Morceau mo;
+        charger_x(xs, b, p, mo);
+        acc += produit(W + b * OCTETS_B, p, mo);
+    }
+    float s = simd_sum(acc);
+    if (fil == 0) {
+        if (BIAIS) s += m == 0 ? b0[l0] : (m == 1 ? b1[l0] : b2[l0]);
+        y[(m == 0 ? 0u : (m == 1 ? S0 : S0 + S1)) + l0] = s;
+    }
+"""
+
+_SOURCE_PORTE_HAUT1N = _PROLOGUE_NORME + """
+    const uint l0 = threadgroup_position_in_grid.y * NSG + sgi;
+    if (l0 >= S0) return;
+    constexpr uint RB = (K / POIDS_B) * OCTETS_B;
+    float ag = 0.0f, au = 0.0f;
+    for (uint u = fil; u < (K / POIDS_B) * PARTS; u += 32) {
+        const uint b = u / PARTS, p = u % PARTS;
+        Morceau mo;
+        charger_x(xs, b, p, mo);
+        ag += produit(wg + size_t(l0) * RB + b * OCTETS_B, p, mo);
+        au += produit(wu + size_t(l0) * RB + b * OCTETS_B, p, mo);
+    }
+    const float g = simd_sum(ag), v = simd_sum(au);
+    if (fil == 0) h[l0] = activation_lm(g, ACT) * v;
+"""
+
+_POIDS_BLOC_V2 = {"Q4_K": 256, "Q5_K": 256, "Q6_K": 256, "IQ4_XS": 256}
+
+
+# Formats où la norme intégrée est prise (créneau puce du 28/11/2026, A/B entrelacé, 2 300 jetons) : Q8_0 (Qwen3 0,6B
+# 118,8 contre 117,3 jetons/s ; Gemma 3 270M 249,6 contre 244,9) et Q6_K (BaronLLM 18,82 contre 18,65) y gagnent ;
+# Q4_K y perd (Qwen2.5-Coder 7B 26,1 contre 26,4 ; Gemma 4 12B 14,9 contre 15,2 ; Ministral 3 46,5 contre 46,7).
+NORME_FORMATS = ("Q8_0", "Q6_K")
+
+
+def norme_possible(nom_type: str, colonnes: int) -> bool:
+    """Le GEMV à norme intégrée lit-il ce format pour cette largeur d'entrée (et y gagne-t-il) ?"""
+    return (nom_type in FORMATS_V2 and nom_type in NORME_FORMATS and colonnes % _POIDS_BLOC_V2.get(nom_type, 32) == 0
+            and colonnes <= XS_MAX)
+
+
+def _eps_source(source: str, eps: float) -> str:
+    return source.replace("EPS", f"{float(eps):.9e}f")
+
+
+def gemv1_norme(nom_type: str, x: mx.array, wn: mx.array | None, eps: float, poids: list[mx.array],
+                sorties: list[int], colonnes: int, biais: list[mx.array | None] | None = None) -> mx.array:
+    """gemv1 sur rms(x)·wn (wn None : x tel quel, lu par la mémoire partagée) ; même contrat que gemv1."""
+    norme = wn is not None
+    cle = ("gemv1n", nom_type, float(eps) if norme else 0.0)
+    if cle not in _GEMV1:
+        _GEMV1[cle] = mx.fast.metal_kernel(
+            name=f"lumen_f_gemv1n_{nom_type.lower()}", input_names=["x", "wn", "w0", "w1", "w2", "b0", "b1", "b2"],
+            output_names=["y"], header=_ENTETE_V2 + _parts_partagees(nom_type),
+            source=_eps_source(_SOURCE_GEMV1N, eps if norme else 0.0))
+    nm = len(poids)
+    ws = list(poids) + [poids[0]] * (3 - nm)
+    avec_biais = biais is not None and all(b is not None for b in biais)
+    vide = _vide()
+    bs = ([b.astype(mx.float32) for b in biais] if avec_biais else []) + [vide] * (3 - (nm if avec_biais else 0))
+    ss = list(sorties) + [0] * (3 - nm)
+    total = sum(sorties)
+    return _GEMV1[cle](
+        inputs=[x.astype(mx.float32), wn.astype(mx.float32) if norme else vide] + ws + bs,
+        template=[("K", colonnes), ("NSG", NSG_XS), ("NM", nm), ("S0", ss[0]), ("S1", ss[1]), ("S2", ss[2]),
+                  ("G0", ss[0]), ("G1", ss[1]), ("BIAIS", int(avec_biais)), ("NORME", int(norme))],
+        grid=(32, -(-total // NSG_XS) * NSG_XS, 1), threadgroup=(32, NSG_XS, 1), output_shapes=[(1, total)],
+        output_dtypes=[mx.float32])[0]
+
+
+def gemv1_porte_haut_norme(nom_type: str, x: mx.array, wn: mx.array | None, eps: float, porte: mx.array,
+                           haut: mx.array, sorties: int, colonnes: int, activation: str) -> mx.array:
+    """gemv1_porte_haut sur rms(x)·wn (wn None : x tel quel) ; même contrat que gemv1_porte_haut."""
+    norme = wn is not None
+    cle = ("porte_haut1n", nom_type, float(eps) if norme else 0.0)
+    if cle not in _GEMV1:
+        _GEMV1[cle] = mx.fast.metal_kernel(
+            name=f"lumen_f_porte_haut1n_{nom_type.lower()}", input_names=["x", "wn", "wg", "wu"], output_names=["h"],
+            header=_ENTETE_V2 + _parts_partagees(nom_type) + _ACTIVATIONS,
+            source=_eps_source(_SOURCE_PORTE_HAUT1N, eps if norme else 0.0))
+    return _GEMV1[cle](
+        inputs=[x.astype(mx.float32), wn.astype(mx.float32) if norme else _vide(), porte, haut],
+        template=[("K", colonnes), ("NSG", NSG_XS), ("S0", sorties), ("ACT", _CODES_ACT[activation]),
+                  ("NORME", int(norme))],
+        grid=(32, -(-sorties // NSG_XS) * NSG_XS, 1), threadgroup=(32, NSG_XS, 1), output_shapes=[(1, sorties)],
         output_dtypes=[mx.float32])[0]
 
 
@@ -975,13 +1198,16 @@ _SOURCE_MOE1_BAS = """
 """
 
 
-MOE1_RL_GU, MOE1_RL_BAS = 2, 0         # lignes par groupe SIMD (porte-haut ; bas : 0 = _reglage_v2)
+# Lignes par groupe SIMD (porte-haut ; bas : 0 = _reglage_v2). Une : créneau puce du 28/11/2026, Gemma 4 26B à
+# 2 300 jetons, A/B entrelacé : 36,1 jetons/s contre 35,8 (sommes de chaque ligne inchangées, au bit près).
+MOE1_RL_GU, MOE1_RL_BAS = 1, 1
 
 
 def moe1_possible(formats: tuple[str, str, str], D: int, F: int) -> bool:
     g, u, d = formats
+    blocs256 = ("Q4_K", "Q5_K", "Q6_K", "IQ4_XS")
     return g == u and g in FORMATS_V2 and d in FORMATS_V2 and D % 256 == 0 and F % 32 == 0 and (
-        d not in ("Q4_K", "Q5_K", "Q6_K") or F % 256 == 0) and (g not in ("Q4_K", "Q5_K", "Q6_K") or D % 256 == 0)
+        d not in blocs256 or F % 256 == 0) and (g not in blocs256 or D % 256 == 0)
 
 
 def moe1(x: mx.array, wg: mx.array, wu: mx.array, wd: mx.array, formats: tuple[str, str, str], ids: mx.array,
@@ -1145,10 +1371,14 @@ _SOURCE_ATTENTION1_P1 = """
     const int n = (PQ_DONNEE && !POSK) ? metal::min(nv[0], pq + 1) : nv[0];
     const float ech = ECHELLE;
     constexpr uint G = H / HKV, DPF = DV / 32;
+    // KG groupes de clés pour V (lot O3a) : KG > 1, les 32 fils font KG groupes de LPG fils ; le groupe kg prend les
+    // clés t ≡ kg (mod KG) d'une tranche, chaque fil DPK composantes de la sortie (KG lignes V lues à la fois).
+    constexpr uint LPG = 32 / KG, DPK = DV / LPG;
+    const uint kg = fil / LPG, li = fil % LPG;
     const uint h0 = hk * G + lot * GS;                       // première tête de requête du lot
     const int debut = int(blk * BK);
-    float m[GS], l[GS], o[GS][DPF];
-    for (int g = 0; g < GS; g++) { m[g] = -INFINITY; l[g] = 0.0f; for (uint d = 0; d < DPF; d++) o[g][d] = 0.0f; }
+    float m[GS], l[GS], o[GS][DPK];
+    for (int g = 0; g < GS; g++) { m[g] = -INFINITY; l[g] = 0.0f; for (uint d = 0; d < DPK; d++) o[g][d] = 0.0f; }
     for (int c = debut + int(sg) * 32; c < min(n, debut + int(BK)); c += int(NSG) * 32) {
         const int j = c + int(fil);
         float s[GS];
@@ -1157,8 +1387,37 @@ _SOURCE_ATTENTION1_P1 = """
             const int pk = POSK ? posk[j] : j;
             visible = pk <= pq && (W == 0 || pq - pk < W);
         }
+        // Tranche sans aucune clé visible (hors fenêtre, places pas encore écrites d'un cache circulaire) : rien à
+        // ajouter ; la sauter évite de lire ses lignes V (les sommes sont les mêmes au bit près : p = 0 partout).
+        if (!simd_any(visible)) continue;
         for (int g = 0; g < GS; g++) s[g] = 0.0f;
-        if (visible) {
+        if (COOP) {
+            // Lignes K lues à 8 fils par clé, 4 clés à la fois (32 octets contigus par fil) au lieu d'un fil par clé
+            // (chaque lecture du groupe SIMD touchait alors 32 lignes différentes) ; produits partiels sommés entre
+            // les 8 fils, puis le score de la clé c + f rendu au fil f.
+            const uint tx = fil / 8, ty = fil % 8;
+            for (uint cc = 0; cc < 8; cc++) {
+                const int jj = c + int(4 * cc + tx);
+                float part[GS];
+                for (int g = 0; g < GS; g++) part[g] = 0.0f;
+                if (jj < n) {
+                    device const half4* kr = (device const half4*)(k + (size_t(jj) * HKV + hk) * D) + ty * (D / 32);
+                    device const float4* qr = (device const float4*)(q + h0 * D) + ty * (D / 32);
+                    for (uint d4 = 0; d4 < D / 32; d4++) {
+                        const float4 kv = float4(kr[d4]);
+                        for (int g = 0; g < GS; g++) part[g] += metal::dot(kv, qr[g * (D / 4) + d4]);
+                    }
+                }
+                for (int g = 0; g < GS; g++) {
+                    float t = part[g];
+                    t += simd_shuffle_xor(t, ushort(1));
+                    t += simd_shuffle_xor(t, ushort(2));
+                    t += simd_shuffle_xor(t, ushort(4));
+                    const float u = simd_shuffle(t, ushort(8 * (fil % 4)));
+                    if (fil / 4 == cc) s[g] = u;
+                }
+            }
+        } else if (visible) {
             device const half4* kr = (device const half4*)(k + (size_t(j) * HKV + hk) * D);
             for (uint d4 = 0; d4 < D / 4; d4++) {
                 const float4 kv = float4(kr[d4]);
@@ -1175,17 +1434,56 @@ _SOURCE_ATTENTION1_P1 = """
             const float p = visible ? metal::exp(sc - mn) : 0.0f;
             l[g] = l[g] * a + simd_sum(p);
             m[g] = mn;
-            for (uint d = 0; d < DPF; d++) o[g][d] *= a;
+            for (uint d = 0; d < DPK; d++) o[g][d] *= a;
             s[g] = p;
         }
         const int nc = min(32, n - c);
-        for (int t = 0; t < nc; t++) {
-            device const half* vr = v + (size_t(c + t) * HKV + hk) * DV + fil * DPF;
-            float vv[DPF];
-            for (uint d = 0; d < DPF; d++) vv[d] = float(vr[d]);
-            for (int g = 0; g < GS; g++) {
-                const float p = simd_shuffle(s[g], ushort(t));
-                for (uint d = 0; d < DPF; d++) o[g][d] = metal::fma(p, vv[d], o[g][d]);
+        if (KG > 1) {
+            // KG lignes V à la fois (une par groupe), lues par demi-vecteurs de 4 ; au-delà de nc, p = 0 et la ligne
+            // lue est la dernière valide : fma(0, v, o) = o.
+            for (int t0 = 0; t0 < nc; t0 += int(KG)) {
+                const int t = t0 + int(kg);
+                device const half4* vr = (device const half4*)(v + (size_t(c + metal::min(t, nc - 1)) * HKV + hk) * DV
+                                                               + li * DPK);
+                float4 vv[DPK >= 4 ? DPK / 4 : 1];
+                for (uint d4 = 0; d4 < DPK / 4; d4++) vv[d4] = float4(vr[d4]);
+                for (int g = 0; g < GS; g++) {
+                    const float pr = simd_shuffle(s[g], ushort(metal::min(t, 31)));
+                    const float p = t < nc ? pr : 0.0f;
+                    for (uint d4 = 0; d4 < DPK / 4; d4++) {
+                        o[g][4 * d4] = metal::fma(p, vv[d4].x, o[g][4 * d4]);
+                        o[g][4 * d4 + 1] = metal::fma(p, vv[d4].y, o[g][4 * d4 + 1]);
+                        o[g][4 * d4 + 2] = metal::fma(p, vv[d4].z, o[g][4 * d4 + 2]);
+                        o[g][4 * d4 + 3] = metal::fma(p, vv[d4].w, o[g][4 * d4 + 3]);
+                    }
+                }
+            }
+        } else if (VB > 1) {
+            // Lignes V lues par paquets de VB avant de s'en servir (boucle de longueur fixe : les lectures partent
+            // ensemble au lieu d'attendre chacune la précédente). Au-delà de nc, la ligne lue est la dernière valide
+            // et p = 0 : fma(0, v, o) = o, les sommes sont celles de la boucle simple au bit près.
+            for (int t0 = 0; t0 < nc; t0 += VB) {
+                float vv[VB][DPF];
+                for (int u = 0; u < VB; u++) {
+                    device const half* vr = v + (size_t(c + metal::min(t0 + u, nc - 1)) * HKV + hk) * DV + fil * DPF;
+                    for (uint d = 0; d < DPF; d++) vv[u][d] = float(vr[d]);
+                }
+                for (int u = 0; u < VB; u++) {
+                    for (int g = 0; g < GS; g++) {
+                        const float p = t0 + u < nc ? simd_shuffle(s[g], ushort(t0 + u)) : 0.0f;
+                        for (uint d = 0; d < DPF; d++) o[g][d] = metal::fma(p, vv[u][d], o[g][d]);
+                    }
+                }
+            }
+        } else {
+            for (int t = 0; t < nc; t++) {
+                device const half* vr = v + (size_t(c + t) * HKV + hk) * DV + fil * DPF;
+                float vv[DPF];
+                for (uint d = 0; d < DPF; d++) vv[d] = float(vr[d]);
+                for (int g = 0; g < GS; g++) {
+                    const float p = simd_shuffle(s[g], ushort(t));
+                    for (uint d = 0; d < DPF; d++) o[g][d] = metal::fma(p, vv[d], o[g][d]);
+                }
             }
         }
     }
@@ -1194,7 +1492,15 @@ _SOURCE_ATTENTION1_P1 = """
     threadgroup float to[NSG][GS][DV];
     for (int g = 0; g < GS; g++) {
         if (fil == 0) { tm[sg][g] = m[g]; tl[sg][g] = l[g]; }
-        for (uint d = 0; d < DPF; d++) to[sg][g][fil * DPF + d] = o[g][d];
+        if (KG > 1) {
+            for (uint d = 0; d < DPK; d++) {                 // somme des KG groupes de clés, puis rangée par dimension
+                float t_ = o[g][d];
+                for (uint m_ = LPG; m_ < 32; m_ <<= 1) t_ += simd_shuffle_xor(t_, ushort(m_));
+                if (kg == 0) to[sg][g][li * DPK + d] = t_;
+            }
+        } else {
+            for (uint d = 0; d < DPF; d++) to[sg][g][fil * DPF + d] = o[g][d];
+        }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (sg == 0) {
@@ -1241,24 +1547,50 @@ def attention1_possible(H: int, Hkv: int, D: int, Dv: int) -> bool:
     return H % Hkv == 0 and D % 32 == 0 and Dv % 32 == 0 and D <= 512 and Dv <= 512
 
 
-def attention1(q: mx.array, k: mx.array, v: mx.array, echelle: float, fenetre: int | None = None,
-               pos_q: mx.array | None = None, pos_k: mx.array | None = None) -> mx.array:
-    """q (1, H, D) float32 ; k (n, Hkv, D) et v (n, Hkv, Dv) float16 (lignes du cache) ; pos_q (1,) int32 (défaut :
-    n − 1) ; pos_k (n,) int32 (défaut : j) → (1, H, Dv) float32, attention causale (et fenêtre glissante)."""
-    _, H, D = q.shape
-    n, Hkv, _ = k.shape
-    Dv = v.shape[2]
+class CacheQ8(NamedTuple):
+    """Lignes d'un cache KV q8_0 pour attention1 (lot O3a) : codes int8 et échelles float16 (une par bloc de 32) à plat,
+    premier élément (multiple de 32), forme logique (n, têtes kv, D)."""
+    q: mx.array
+    d: mx.array
+    debut: int
+    forme: tuple
+
+
+def config_attention1(n: int, H: int, Hkv: int, Dv: int) -> tuple[int, int, int, int]:
+    """(groupes SIMD, clés par groupe, têtes de requête par lot, lots) de attention1 pour n clés ; repris tel quel
+    par noyaux_multi.attention_lignes (mêmes blocs, donc les mêmes sommes au bit près)."""
     G = H // Hkv
     nsg, bk = ATT1_LONG if n > 1024 else ATT1_COURT
-    gs = G
+    gs = min(G, ATT1_GS_MAX) if ATT1_GS_MAX else G
     while gs > 1 and (gs * Dv // 32 > 64 or nsg * gs * Dv * 4 > 24576 or G % gs):
         gs -= 1                                     # registres (GS·DV/32 ≤ 64) et mémoire partagée (≤ 24 Ko)
-    nlots = G // gs
+    return nsg, bk, gs, G // gs
+
+
+def groupes_cles_attention1(gs: int, Dv: int) -> int:
+    """KG de _SOURCE_ATTENTION1_P1 : le plus grand de 4, 2, 1 (au plus ATT1_KG_MAX) qui garde GS·DV·KG/32 ≤ 32
+    registres de sortie par fil et des parts de 4 composantes (lot O3a : têtes de requête seules ou par 2)."""
+    for kg in (4, 2):
+        if kg <= ATT1_KG_MAX and gs * Dv * kg <= 32 * 32 and Dv % (4 * (32 // kg)) == 0:
+            return kg
+    return 1
+
+
+def attention1(q: mx.array, k, v, echelle: float, fenetre: int | None = None,
+               pos_q: mx.array | None = None, pos_k: mx.array | None = None) -> mx.array:
+    """q (1, H, D) float32 ; k (n, Hkv, D) et v (n, Hkv, Dv) float16 (lignes du cache), ou cache q8_0 : k et v des
+    CacheQ8 (codes, échelles, premier élément, forme (n, Hkv, D)) ; pos_q (1,) int32 (défaut : n − 1) ; pos_k (n,)
+    int32 (défaut : j) → (1, H, Dv) float32, attention causale (et fenêtre glissante)."""
+    _, H, D = q.shape
+    q8 = isinstance(k, CacheQ8)
+    n, Hkv, _ = k.forme if q8 else k.shape
+    Dv = (v.forme if q8 else v.shape)[2]
+    nsg, bk, gs, nlots = config_attention1(n, H, Hkv, Dv)
     nb = max(1, -(-n // bk))
     # Rien n'est calculé sur la puce pour préparer l'appel (un petit calcul de plus, mx.concatenate par exemple,
     # était un lancement de plus dans la chaîne d'un jeton) : le nombre de clés est un tableau feuille, l'échelle
     # une constante de la source (une par modèle).
-    p1 = _noyau_attention1_p1(float(echelle))
+    p1 = _noyau_attention1_p1(float(echelle), q8)
     if "p2" not in _ATTENTION1:
         _ATTENTION1["p2"] = mx.fast.metal_kernel(name="lumen_f_attention1_p2", input_names=["parts", "nv", "posq"],
                                                  output_names=["y"], source=_SOURCE_ATTENTION1_P2)
@@ -1266,10 +1598,12 @@ def attention1(q: mx.array, k: mx.array, v: mx.array, echelle: float, fenetre: i
     nv = mx.array([n], dtype=mx.int32)
     posq = pos_q.reshape(-1) if pos_q is not None else nv
     posk = pos_k.reshape(-1) if pos_k is not None else nv
-    parts = p1(inputs=[q, k, v, nv, posq, posk],
+    entrees = ([q, k.q, k.d, v.q, v.d] if q8 else [q, k, v]) + [nv, posq, posk]
+    parts = p1(inputs=entrees,
                template=[("H", H), ("HKV", Hkv), ("D", D), ("DV", Dv), ("GS", gs), ("NLOTS", nlots), ("NSG", nsg),
                          ("BK", bk), ("W", int(fenetre or 0)), ("POSK", int(pos_k is not None)),
-                         ("PQ_DONNEE", int(pos_q is not None))],
+                         ("PQ_DONNEE", int(pos_q is not None)), ("COOP", int(ATT1_COOP)), ("VB", int(ATT1_VB)),
+                         ("KG", groupes_cles_attention1(gs, Dv))] + ([("DEBK", k.debut), ("DEBV", v.debut)] if q8 else []),
                grid=(32 * nsg, nb, Hkv * nlots), threadgroup=(32 * nsg, 1, 1),
                output_shapes=[(H * nb * (Dv + 2),)], output_dtypes=[mx.float32])[0]
     tx = min(Dv, 256)
@@ -1281,9 +1615,63 @@ def attention1(q: mx.array, k: mx.array, v: mx.array, echelle: float, fenetre: i
 # (groupes SIMD, clés par groupe) : mesuré dans Qwen2.5-Coder 7B (27/11/2026, A/B entrelacé, par jeton) : à 2 300
 # clés, 4 × 128 : 43,6 ms (sdpa 45,1 ; 2 × 64 : 43,9) ; à 400 clés, 2 × 64 : 41,1 ms (sdpa 41,8 ; 4 × 128 : 41,5).
 ATT1_LONG, ATT1_COURT = (4, 128), (2, 64)
+# Lignes K lues à 8 fils par clé (voir _SOURCE_ATTENTION1_P1) : créneau puce du 28/11/2026, 2 300 clés, couches
+# enchaînées, 8 tours entrelacés : 67,7 µs par couche au lieu de 69,9 (H 28, Hkv 4), 103 au lieu de 111 (H 32, Hkv 8),
+# 101 au lieu de 108 (H 16, Hkv 8) ; BaronLLM 18,93 jetons/s contre 18,82.
+ATT1_COOP = True
+ATT1_GS_MAX = 0                # têtes de requête par groupe au plus (0 : tout le groupe GQA) : en essai (lot O2)
+ATT1_VB = 1                    # lignes V lues par paquet (1 : une à une) : en essai (lot O2)
+ATT1_KG_MAX = 1                # groupes de clés pour V (groupes_cles_attention1, lot O3a : G = 1 ou 2) ; 1 : coupé, faute
+                               # de modèle G ≤ 2 sur la machine pour en vérifier la justesse et la vitesse (Phi-3.5, Gemma 4)
 
 
-def _noyau_attention1_p1(echelle: float):
+# Cache q8_0 (lot O3a) : la même passe 1, les lignes K et V lues dans les blocs de ggml (codes int8 kq, vq ; une
+# échelle float16 par bloc de 32 valeurs kd, vd ; premier élément du cache à DEBK, DEBV, multiples de 32) : la valeur
+# est q·d en float32, comme TenseurQ8.valeurs et ggml (dequantize_row_q8_0). Deux fois moins d'octets lus qu'en
+# float16, et plus de décodage de tout le cache à chaque jeton. Source TRANSFORMÉE ici (jamais recopiée) : le reste
+# de la passe est celui du cache float16, et noyaux_multi.attention_lignes la reprend telle quelle.
+_LECTURES_Q8 = (
+    ("device const half4* kr = (device const half4*)(k + (size_t(jj) * HKV + hk) * D) + ty * (D / 32);",
+     "const size_t kr = DEBK + (size_t(jj) * HKV + hk) * D + ty * (D / 8);"),
+    ("device const half4* kr = (device const half4*)(k + (size_t(j) * HKV + hk) * D);",
+     "const size_t kr = DEBK + (size_t(j) * HKV + hk) * D;"),
+    ("const float4 kv = float4(kr[d4]);",
+     "const float4 kv = float4(*(device const char4*)(kq + kr + 4 * d4)) * float(kd[(kr + 4 * d4) / 32]);"),
+    ("device const half4* vr = (device const half4*)(v + (size_t(c + metal::min(t, nc - 1)) * HKV + hk) * DV\n"
+     "                                                               + li * DPK);",
+     "const size_t vr = DEBV + (size_t(c + metal::min(t, nc - 1)) * HKV + hk) * DV + li * DPK;"),
+    ("vv[d4] = float4(vr[d4]);", "vv[d4] = float4(*(device const char4*)(vq + vr + 4 * d4)) * float(vd[(vr + 4 * d4) / 32]);"),
+    ("device const half* vr = v + (size_t(c + metal::min(t0 + u, nc - 1)) * HKV + hk) * DV + fil * DPF;",
+     "const size_t vr = DEBV + (size_t(c + metal::min(t0 + u, nc - 1)) * HKV + hk) * DV + fil * DPF;"),
+    ("vv[u][d] = float(vr[d]);", "vv[u][d] = float(vq[vr + d]) * float(vd[(vr + d) / 32]);"),
+    ("device const half* vr = v + (size_t(c + t) * HKV + hk) * DV + fil * DPF;",
+     "const size_t vr = DEBV + (size_t(c + t) * HKV + hk) * DV + fil * DPF;"),
+    ("vv[d] = float(vr[d]);", "vv[d] = float(vq[vr + d]) * float(vd[(vr + d) / 32]);"),
+)
+ENTREES_Q8 = ["q", "kq", "kd", "vq", "vd", "nv", "posq", "posk"]
+
+
+def source_q8(source: str) -> str:
+    """La passe 1 d'attention1 (ou sa forme pour T lignes) lisant un cache q8_0 (voir _LECTURES_Q8)."""
+    for avant, apres in _LECTURES_Q8:
+        if avant not in source:
+            raise RuntimeError(f"attention1 q8_0 : « {avant[:60]} » absent de la source")
+        source = source.replace(avant, apres)
+    return source
+
+
+def _noyau_attention1_p1(echelle: float, q8: bool = False):
+    if q8:
+        cle = ("p1q8", float(echelle))
+        if cle not in _ATTENTION1:
+            _ATTENTION1[cle] = mx.fast.metal_kernel(
+                name="lumen_f_attention1_p1_q8", input_names=ENTREES_Q8, output_names=["parts"],
+                source=source_q8(_SOURCE_ATTENTION1_P1).replace("ECHELLE", f"{float(echelle):.9e}f"))
+        return _ATTENTION1[cle]
+    return _noyau_attention1_p1_f16(echelle)
+
+
+def _noyau_attention1_p1_f16(echelle: float):
     cle = ("p1", float(echelle))
     if cle not in _ATTENTION1:
         _ATTENTION1[cle] = mx.fast.metal_kernel(

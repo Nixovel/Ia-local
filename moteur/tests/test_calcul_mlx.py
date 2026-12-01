@@ -345,6 +345,61 @@ class TestPuce(unittest.TestCase):
                                      **({"fenetre": opts["fenetre"]} if "fenetre" in opts else {}))
                 self.proche(F.vers_numpy(obtenu), attendu, TOLERANCES["f16"])
 
+    def test_attention_cache_q8_0(self):
+        """Cache KV q8_0 lu tel quel par attention1 et attention_lignes (lot O3a, calcul.ATTENTION_Q8) : contre
+        numpy_ref sur les valeurs décodées du cache, et contre le chemin général (cache décodé en float16, puis sdpa).
+        G = 1, 2, 4, 8 ; D = 64 à 512 ; fenêtre glissante ; puits (chemin général) ; 1 à 4 000 clés ; 1 à 5 requêtes.
+        Les formes que F.attention n'envoie pas à attention1 hors rejeu (G < 4, D = 512) passent par le noyau direct."""
+        from unittest import mock
+        from lumen_moteur.calcul.mlx import calcul as C, noyaux_gpu as NG, noyaux_multi as NM
+        F, r = self.F, np.random.default_rng(GRAINE)
+
+        def cache(valeurs):
+            n, L = valeurs.shape[0], valeurs.shape[1] * valeurs.shape[2]
+            c = F.set_rows(F.cache_kv(n + 7, L, "q8_0"), F.entree(np.arange(n, dtype=np.int32)),
+                           F.entree(valeurs.reshape(n, L)))
+            return F.reshape(F.vue(c, 0, 0, n), valeurs.shape)
+
+        cas = [(G_, D, n, Tq, o) for G_, D in ((4, 64), (4, 128), (8, 128), (4, 256), (8, 256))
+               for n, Tq, o in ((1, 1, {}), (37, 1, {}), (1100, 1, {}), (4000, 1, {}), (300, 1, {"fenetre": 128}),
+                                (1100, 3, {}), (2300, 5, {}), (30, 4, {"puits": True}))]
+        cas += [(G_, D, n, 1, {"direct": True}) for G_, D in ((1, 64), (1, 128), (2, 256), (8, 512), (2, 512))
+                for n in (1, 700, 4000)]
+        for G_, D, n, Tq, opts in cas:
+            with self.subTest(G=G_, D=D, n=n, Tq=Tq, opts=sorted(opts)):
+                Hkv = 2
+                H = G_ * Hkv
+                q, kf, vf = _f(r, Tq, H, D), _f(r, n, Hkv, D), _f(r, n, Hkv, D)
+                K, V = cache(kf), cache(vf)
+                kdec, vdec = (np.asarray(F.vers_numpy(F.convertir(c, "f32"))) for c in (K, V))
+                fen = opts.get("fenetre")
+                puits = _f(r, H) if opts.get("puits") else None
+                attendu = REF.attention(q, kdec, vdec, echelle=D ** -0.5, fenetre=fen,
+                                        **({"puits": puits} if puits is not None else {}))
+                if opts.get("direct"):
+                    obtenu = NG.attention1(F.entree(q), NG.CacheQ8(K.q, K.d, K.debut, K.forme),
+                                           NG.CacheQ8(V.q, V.d, V.debut, V.forme), D ** -0.5)
+                    self.proche(np.asarray(obtenu), attendu, TOLERANCES["f16"], "noyau direct")
+                    continue
+                arguments = dict(echelle=D ** -0.5, causale=True, fenetre=fen,
+                                 **({"puits": F.entree(puits)} if puits is not None else {}))
+                garde = C.ATTENTION_Q8
+                try:
+                    C.ATTENTION_Q8 = False
+                    general = np.asarray(F.vers_numpy(F.attention(F.entree(q), K, V, **arguments)))
+                    C.ATTENTION_Q8 = True
+                    with mock.patch.object(NG, "attention1", wraps=NG.attention1) as a1, \
+                            mock.patch.object(NM, "attention_lignes", wraps=NM.attention_lignes) as al:
+                        obtenu = np.asarray(F.vers_numpy(F.attention(F.entree(q), K, V, **arguments)))
+                    if puits is None:                     # le noyau q8_0 a bien servi (puits : chemin général)
+                        appel = a1.call_args if Tq == 1 else al.call_args
+                        self.assertIsNotNone(appel)
+                        self.assertIsInstance(appel.args[1], NG.CacheQ8)
+                finally:
+                    C.ATTENTION_Q8 = garde
+                self.proche(obtenu, attendu, TOLERANCES["f16"], "numpy_ref")
+                self.proche(obtenu, general, TOLERANCES["f16"], "chemin général")
+
     # ---------- jeton rejoué (F.rejouable par mx.compile, lot O2)
 
     def test_rope_qkv_angles_sur_la_puce(self):
@@ -378,6 +433,31 @@ class TestPuce(unittest.TestCase):
                 obtenu = np.array(P.lignes_puce(w, F.entree(ids)))
                 self.assertTrue(np.array_equal(obtenu, attendu), fmt)
 
+    def test_norme_et_projections(self):
+        """Extensions « norme_lin_groupe » et « norme_porte_haut » (un jeton : RMSNorm calculée dans le GEMV) contre la
+        norme puis les projections, pour les formats des GEMV de génération, avec et sans biais."""
+        F, r = self.F, np.random.default_rng(GRAINE)
+        for fmt in ("Q4_K", "Q6_K", "Q8_0", "Q5_K", "Q4_0", "Q5_0"):
+            with self.subTest(fmt=fmt):
+                K = 512
+                x = F.entree((_f(r, 1, K) * 7.0).astype(np.float32))
+                wn = F.entree(r.uniform(0.5, 1.5, K).astype(np.float32))
+                ws = [F.poids_octets(octets_aleatoires(r, fmt, (n, K)), fmt, (n, K)) for n in (64, 32, 32)]
+                bs = [F.entree(_f(r, n)) for n in (64, 32, 32)]
+                for biais in ((None, None, None), tuple(bs)):
+                    repli = lambda x_, wn_, eps, poids, b_: [F.lin(F.rms_norm(x_, wn_, eps=eps), w, bb)
+                                                            for w, bb in zip(poids, b_)]
+                    obtenu = F.noyau("norme_lin_groupe", repli)(x, wn, 1e-5, ws, biais)
+                    attendu = repli(x, wn, 1e-5, ws, biais)
+                    for o, a in zip(obtenu, attendu):
+                        self.proche(F.vers_numpy(o), F.vers_numpy(a), 2e-5, "norme_lin_groupe")
+                p, h = (F.poids_octets(octets_aleatoires(r, fmt, (96, K)), fmt, (96, K)) for _ in range(2))
+                repli = lambda x_, wn_, eps, porte, haut, act: F.swiglu(F.lin(F.rms_norm(x_, wn_, eps=eps), porte),
+                                                                       F.lin(F.rms_norm(x_, wn_, eps=eps), haut))
+                obtenu = F.noyau("norme_porte_haut", repli)(x, wn, 1e-6, p, h, "silu")
+                self.proche(F.vers_numpy(obtenu), F.vers_numpy(repli(x, wn, 1e-6, p, h, "silu")), 2e-5,
+                            "norme_porte_haut")
+
     def test_jeton_rejoue_architectures(self):
         """Un jeton de génération rejoué (mx.compile de _etape : caches de capacité fixe, positions en tenseurs) donne
         les logits de la passe ordinaire, à travers des agrandissements de cache (une trace par capacité), pour les
@@ -385,7 +465,8 @@ class TestPuce(unittest.TestCase):
         import tempfile
         from unittest import mock
         from lumen_moteur import architectures as A
-        from lumen_moteur.architectures import gemma3 as G3, llama as L, qwen3 as Q3, transformeur_kv as TK
+        from lumen_moteur.architectures import gemma3 as G3, inkling2 as I2, llama as L, qwen3 as Q3
+        from lumen_moteur.architectures import transformeur_kv as TK
         from lumen_moteur.gguf import ouvrir
         try:
             from tests import fabrique, fabrique_a7
@@ -398,26 +479,79 @@ class TestPuce(unittest.TestCase):
                    ("llama", fabrique.fabriquer("llama", ("Q6_K", "Q4_K"), d, gabarit="maison")),
                    ("qwen3", fabrique.fabriquer("qwen3", ("Q8_0", "Q4_K"), d, gabarit="maison")),
                    ("gemma3", fabrique.fabriquer("gemma3", ("Q8_0", "Q4_K"), d, gabarit="maison")),
+                   ("gemma4", fabrique.fabriquer("gemma4", ("Q8_0", "Q4_K"), d, gabarit="maison")),
+                   ("inkling2_loop", fabrique.fabriquer("inkling2_loop", ("Q8_0", "Q4_K"), d, gabarit="maison")),
                    ("phi3", fabrique_a7.fabriquer("phi3", d, "Q8_0")),
                    ("mistral3", fabrique_a7.fabriquer("mistral3", d, "Q4_K"))]
             for nom, chemin in cas:
                 with self.subTest(architecture=nom), mock.patch.object(L, "PAS_CACHE", 8), \
                         mock.patch.object(Q3, "PAS_CACHE", 8), mock.patch.object(G3, "PAS_CACHE", 8), \
-                        mock.patch.object(TK, "PAS_CACHE", 8):
+                        mock.patch.object(TK, "PAS_CACHE", 8), mock.patch.object(I2, "PAS_CACHE", 8):
                     g = ouvrir(chemin)
                     a = A.ouvrir(g, F, A.Plan(type_kv="f16", contexte=256))
                     b = A.ouvrir(g, F, A.Plan(type_kv="f16", contexte=256))
+                    # le rejeu n'est pris par défaut que par gemma3 (F.rejeu_generation, REJEU_PUCE) : on l'impose ici
+                    self.assertEqual(a.rejouer, nom == "gemma3")
+                    a.rejouer = a._etape_rejouee.actif
                     self.assertTrue(a.rejouer)
                     b.rejouer = False
+                    if nom in ("gemma4", "inkling2_loop"):       # caches à fenêtre circulaires dès quelques jetons
+                        a.morceau = b.morceau = 4
                     ids = np.random.default_rng(7).integers(0, a.vocabulaire, 30).tolist()
                     ea, eb = a.etat_neuf(), b.etat_neuf()
                     a.avancer(ids[:3], ea), b.avancer(ids[:3], eb)
                     for i in ids[3:]:
-                        self.proche(np.asarray(a.avancer([i], ea)), np.asarray(b.avancer([i], eb)), 3e-3, nom)
+                        # attention d'un jeton rejoué : noyau attention1 (q en float32) ; passe ordinaire : sdpa (q
+                        # arrondi en float16) pour une GQA de moins de 4 têtes : écarts de cache float16, propagés
+                        self.proche(np.asarray(a.avancer([i], ea)), np.asarray(b.avancer([i], eb)), 1e-2, nom)
                     rejeu = a._etape_rejouee
                     self.assertTrue(rejeu.actif, rejeu.raison)
-                    self.assertGreaterEqual(rejeu.traces, 2)                  # capacité 8, puis 16, 24…
+                    self.assertGreaterEqual(rejeu.traces, 1 if nom.startswith(("gemma4", "inkling")) else 2)
                     self.assertLessEqual(rejeu.traces, 4)
+                    anticipe = nom in ("qwen2", "llama", "qwen3", "phi3", "mistral3", "gemma4")   # sans récurrence
+                    if anticipe:
+                        self.assertEqual(a._anticipation.paris, 0)             # mots au hasard : aucun pari
+                    # Choix glouton : le jeton suivant est lancé d'avance (anticipation.py), avec les mêmes logits ;
+                    # puis un mot qui n'est pas le plus probable (pari perdu) : toujours les mêmes logits.
+                    # Juge : la référence NumPy (float64, même cache float16). Le rejeu doit en être au moins aussi près
+                    # que la passe ordinaire de F-mlx (à un facteur 2 près, ou à 5e-3) : les deux s'écartent d'elle
+                    # par leurs arrondis float16, chacun à sa façon (miniatures à poids aléatoires, écarts propagés).
+                    r = A.ouvrir(g, REF, A.Plan(type_kv="f16", contexte=256))
+                    if nom in ("gemma4", "inkling2_loop"):
+                        r.morceau = 4
+                    ea, eb, er = a.etat_neuf(), b.etat_neuf(), r.etat_neuf()
+                    za, zb, zr = a.avancer(ids[:3], ea), b.avancer(ids[:3], eb), r.avancer(ids[:3], er)
+                    pire = 0.0
+                    for k in range(80):                          # gemma4 : au-delà de Cf = W + 3 = 67 (circulaire)
+                        j = int(np.argmax(np.asarray(zr)[-1]))
+                        if k == 30:
+                            j = (j + 1) % a.vocabulaire
+                        za, zb, zr = a.avancer([j], ea), b.avancer([j], eb), r.avancer([j], er)
+                        ea_r, eb_r = _ecart(np.asarray(za), np.asarray(zr)), _ecart(np.asarray(zb), np.asarray(zr))
+                        pire = max(pire, ea_r)
+                        self.assertLessEqual(ea_r, max(2 * eb_r, 5e-3),
+                                             f"{nom} glouton, jeton {k} : rejeu {ea_r:.2e}, passe ordinaire {eb_r:.2e}")
+                    if anticipe:
+                        self.assertGreater(a._anticipation.reussis, 10)
+                    self.assertEqual((ea.longueur, ea.ids), (eb.longueur, eb.ids))
+                    # Le serveur sert chaque requête dans un fil neuf : le rejeu y est retracé (une trace garde le flux
+                    # MLX de son fil), et les jetons suivants restent justes.
+                    import threading
+                    sorties = {}
+
+                    def ailleurs():
+                        try:
+                            sorties["a"] = [np.asarray(a.avancer([j], ea)) for j in ids[3:7]]
+                        except Exception as e:                   # noqa: BLE001
+                            sorties["erreur"] = e
+                    t = threading.Thread(target=ailleurs)
+                    t.start(), t.join()
+                    self.assertNotIn("erreur", sorties, sorties.get("erreur"))
+                    for za, j in zip(sorties["a"], ids[3:7]):
+                        zb, zr = np.asarray(b.avancer([j], eb)), np.asarray(r.avancer([j], er))
+                        ea_r, eb_r = _ecart(za, zr), _ecart(zb, zr)
+                        self.assertLessEqual(ea_r, max(2 * eb_r, 5e-3), f"{nom} autre fil : rejeu {ea_r:.2e}, "
+                                                                         f"passe ordinaire {eb_r:.2e}")
                     a.fermer(), b.fermer()
 
 

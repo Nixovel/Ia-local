@@ -270,9 +270,11 @@ class TestDiagnostic(unittest.TestCase):
         """Lot E1 : nomic-bert est accepté et marqué embeddings (en accord avec le drapeau du registre). Créneaux puce
         du 27/11/2026 : llama, puis qwen2, qwen35, gemma4 et inkling2_loop (architectures écrites contre F, justes et
         au moins 0,9 fois Ollama) acceptées en plus, jugées par la lecture d'en-tête de leur module ; mistral3 (lot A7,
-        Ministral 3 contre llama-server sur la puce)."""
+        Ministral 3 contre llama-server sur la puce) ; qwen3, gemma3 et phi3 (lot O2, créneau puce du 28/11/2026) ;
+        qwen35moe (lot G1, Qwen3.5-397B, experts lus sur le SSD, créneau puce du 28/11/2026)."""
         from lumen_moteur import architectures
-        self.assertEqual(catalogue.ARCHITECTURES_F, ("llama", "qwen2", "qwen35", "gemma4", "inkling2_loop", "mistral3"))
+        self.assertEqual(catalogue.ARCHITECTURES_F, ("llama", "qwen2", "qwen35", "gemma4", "inkling2_loop", "mistral3",
+                                                     "qwen3", "gemma3", "phi3", "qwen35moe"))
         self.assertEqual(catalogue.ARCHITECTURES, ("qwen4exp", "nomic-bert") + catalogue.ARCHITECTURES_F)
         for nom in catalogue.ARCHITECTURES_F:
             self.assertFalse(architectures.classe(nom).embeddings, nom)
@@ -328,7 +330,7 @@ class TestRegleParSysteme(unittest.TestCase):
         import fabrique_a7                                   # miniatures du lot A7 (mistral3, gpt-oss…)
         cls._tmp = tempfile.TemporaryDirectory(prefix="lumen-regle-")
         cls.d = Path(cls._tmp.name)
-        for arch in catalogue.ARCHITECTURES_GGML + ("nomic-bert", "qwen4exp"):
+        for arch in dict.fromkeys(catalogue.ARCHITECTURES_GGML + catalogue.ARCHITECTURES_F + ("nomic-bert", "qwen4exp")):
             if arch in fabrique_a7.DEFAUTS:
                 fabrique_a7.fabriquer(arch, cls.d / arch)
                 continue

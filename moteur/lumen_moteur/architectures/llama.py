@@ -34,9 +34,9 @@ conversation est courte. Les longs prompts sont lus par morceaux de `morceau` je
 chaque passe déquantifie les matrices en float16 : MORCEAU_PUCE) : mémoire bornée, mêmes logits aux arrondis près. Un
 jeton de génération passe par F.rejouable (_etape) : l'attention lit tout le cache, de capacité fixe, avec pos_q = la
 position du jeton (les places pas encore écrites sont cachées par la causalité) ; le graphe ne se retrace que quand la
-capacité change (F-ggml : 0,2 ms par jeton au lieu de 4 à 9). Seulement sur un backend qui rejoue vraiment (il
-redéfinit F.rejouable) : ailleurs (F-mlx, numpy), le jeton passe par la passe ordinaire, qui ne lit que les n places
-écrites, sans masque construit à chaque couche.
+capacité change (F-ggml : 0,2 ms par jeton au lieu de 4 à 9 ; F-mlx : mx.compile, calcul/mlx/rejeu.py, et le jeton
+suivant le plus probable lancé d'avance, anticipation.py). Seulement sur un backend qui rejoue vraiment (il redéfinit
+F.rejouable) : ailleurs (numpy, mlx-cpu), le jeton passe par la passe ordinaire, qui ne lit que les n places écrites.
 """
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ import numpy as np
 from ..calcul.interface import InterfaceCalcul
 from ..catalogue import ModeleNonPrisEnCharge
 from ..quants import DECODEURS
-from . import Architecture, ArchitectureInconnue, EtatCouches, Plan, inscrire
+from . import Architecture, ArchitectureInconnue, EtatCouches, Plan, anticipation, inscrire
 
 PAS_CACHE = 256        # palier de capacité des caches K et V, en jetons
 MORCEAU = 512          # jetons par passe dans une lecture de prompt (comme le n_ubatch de llama.cpp)
@@ -279,11 +279,16 @@ class Llama(Architecture):
         self._lin_groupe = F.noyau("lin_groupe", lambda x, poids, biais: [F.lin(x, w, b) for w, b in zip(poids, biais)])
         self._porte_haut = F.noyau("porte_haut", lambda x, porte, haut, act: F.swiglu(F.lin(x, porte), F.lin(x, haut)))
         self._rope_qkv = F.noyau("rope_qkv", self._rope_qkv_generique)
+        # RMSNorm et projections en un lancement (F-mlx, en génération) ; repli : la norme, puis les extensions
+        self._norme_lin_groupe = F.noyau("norme_lin_groupe", lambda x, wn, eps, poids, biais: self._lin_groupe(
+            F.rms_norm(x, wn, eps=eps), poids, biais))
+        self._norme_porte_haut = F.noyau("norme_porte_haut", lambda x, wn, eps, porte, haut, act: self._porte_haut(
+            F.rms_norm(x, wn, eps=eps), porte, haut, act))
         self._etape_rejouee = F.rejouable(self._etape)
-        # Graphe de capacité fixe seulement si F rejoue vraiment (F-ggml). F-mlx garde la fonction telle quelle : le
-        # masque refait à chaque couche et la lecture de tout le cache y coûtaient 3 à 4 % de la génération après
-        # 2 300 jetons (créneau puce du 27/11/2026, Qwen2.5-Coder 7B : 44,1 ms par jeton au lieu de 45,6).
-        self.rejouer = type(F).rejouable is not InterfaceCalcul.rejouable
+        # Graphe de capacité fixe seulement si F rejoue vraiment (F-ggml ; F-mlx sur la puce : mx.compile, lot O2, où
+        # l'attention d'un jeton ne lit que les pos_q + 1 premières places).
+        self.rejouer = (type(F).rejouable is not InterfaceCalcul.rejouable
+                        and getattr(F, "rejeu_generation", True))
         if getattr(F, "nom", "") == "mlx":
             self.morceau = MORCEAU_PUCE
             conseil = getattr(F, "morceau_prompt", None)      # F-mlx : passes plus longues si l'essentiel des
@@ -402,8 +407,8 @@ class Llama(Architecture):
         for l, c in enumerate(self.couches):
             if relais and l and l % relais == 0:
                 F.calculer_async(x)                     # la puce calcule ces couches pendant que Python écrit la suite
-            a = F.rms_norm(x, c["norme_attn"], eps=h.eps)
-            q, k, v = self._lin_groupe(a, (c["q"], c["k"], c["v"]), (c["bq"], c["bk"], c["bv"]))
+            q, k, v = self._norme_lin_groupe(x, c["norme_attn"], h.eps, (c["q"], c["k"], c["v"]),
+                                             (c["bq"], c["bk"], c["bv"]))
             q, k, v = self._rope_qkv(q, k, v, pos, caches[2 * l], H=H, Hkv=Hkv, D=Dk, Dv=Dv, dims=h.rope_dims,
                                      mode=h.rope_mode, base=h.rope_base, echelle=h.rope_echelle, facteurs=self.facteurs)
             caches[2 * l] = K = F.set_rows(caches[2 * l], pos, k)
@@ -412,10 +417,10 @@ class Llama(Architecture):
             V = F.reshape(F.vue(V, 0, 0, vue), (vue, Hkv, Dv))
             o = F.attention(q, K, V, echelle=h.echelle_attention, causale=True, pos_q=pos_q)   # (T, H, Dv)
             x = self._residu(x, F.reshape(o, (T, H * Dv)), c["o"], c["bo"], T)
-            a = F.rms_norm(x, c["norme_ffn"], eps=h.eps)
             if c["bporte"] is None and c["bhaut"] is None:
-                f = self._porte_haut(a, c["porte"], c["haut"], "silu")
+                f = self._norme_porte_haut(x, c["norme_ffn"], h.eps, c["porte"], c["haut"], "silu")
             else:
+                a = F.rms_norm(x, c["norme_ffn"], eps=h.eps)
                 f = F.swiglu(F.lin(a, c["porte"], c["bporte"]), F.lin(a, c["haut"], c["bhaut"]))
             x = self._residu(x, f, c["bas"], c["bbas"], T)
         return x
@@ -439,6 +444,17 @@ class Llama(Architecture):
 
     def _un_jeton(self, i: int, etat: EtatCouches):
         F = self.F
+        if getattr(F, "anticipation", False) and getattr(self._etape_rejouee, "actif", False):
+            # F-mlx, étape rejouée : le jeton suivant (le plus probable) est lancé d'avance (anticipation.py)
+            def lancer(ids, p, caches):
+                return self._etape_rejouee(ids, F.entree(np.array([p], dtype=np.int32)), caches)
+
+            def ranger(e, caches):
+                for l, c in enumerate(e.couches):
+                    c["K"], c["V"] = caches[2 * l], caches[2 * l + 1]
+            return anticipation.un_jeton(self, i, etat, lancer,
+                                         lambda e: [c[nom] for c in e.couches for nom in ("K", "V")], ranger,
+                                         self.capacite(etat))
         caches = [c[nom] for c in etat.couches for nom in ("K", "V")]
         z, caches = self._etape_rejouee(F.entree(np.array([i], dtype=np.int32)),
                                         F.entree(np.array([etat.longueur], dtype=np.int32)), caches)

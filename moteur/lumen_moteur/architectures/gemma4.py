@@ -71,7 +71,7 @@ from typing import Any, Sequence
 import numpy as np
 
 from ..catalogue import ModeleNonPrisEnCharge
-from . import Architecture, EtatCouches, Plan, inscrire
+from . import Architecture, EtatCouches, Plan, anticipation, inscrire
 
 ARCH = "gemma4"
 MORCEAU = 512                 # jetons lus par passe : borne la mémoire de la lecture du prompt et les caches à fenêtre
@@ -85,6 +85,19 @@ MORCEAU_PUCE = 1024
 # 849 jetons/s par 1 024, 988 en une passe (le 12B dense, lui : 464 par 1 024, 422 en une passe).
 MORCEAU_PUCE_EXPERTS = 2048
 RELAIS_PUCE = 6
+REJEU_PUCE = False            # jeton de génération par F.rejouable sur F-mlx puce (voir Gemma4.charger)
+# Jeton de génération à étapes fusionnées (lot O3b, F.noyau « gemma4_qkv », « gemma4_apres_attention », « gemma4_fin »,
+# « routeur_topk ») : ≈ 16 lancements par couche au lieu de ≈ 42 sur F-mlx puce. Les noyaux calculent chaque ligne
+# comme un jeton seul ; FUSION_LIGNES = 1 tant que le MTP de Gemma 4 (lot M1) n'existe pas : pour lui, passer à 5 et
+# vérifier la ligne t de T jetons = un jeton, au bit près (tests/test_mtp_puce.py).
+FUSION = True
+FUSION_LIGNES = 1
+# Jeton à étapes fusionnées, cache linéaire : attention appelée sans positions quand les clés lues sont exactement les
+# visibles (gemma4._attention_cache) ; sur F-mlx, sdpa « causal » au lieu d'un masque booléen construit par couche.
+ATTENTION_SIMPLE = True
+# Jeton à étapes fusionnées, à experts : FFN dense et experts dans les mêmes lancements (F.noyau « gemma4_ffn » : porte
+# et haut ensemble, puis bas ensemble ; chaque ligne au bit près comme les lancements séparés).
+FFN_FUSIONNE = True
 MOTIF_PAR_DEFAUT = 6          # une couche globale toutes les 6 (5 à fenêtre), si l'en-tête ne donne pas le motif
 FAMILLES_IGNOREES = (("v.", "vision"), ("mm.", "vision"), ("a.", "audio"), ("mtp.", "mtp"))
 _OBLIGATOIRE = object()
@@ -349,6 +362,7 @@ class Gemma4(Architecture):
 
     morceau: int = MORCEAU
     relais: int = 0               # génération : F.calculer_async toutes les `relais` couches (0 : jamais)
+    rejouer: bool = False         # jeton de génération par F.rejouable (_etape) : F-mlx puce
 
     def __init__(self):
         self.config: Config | None = None
@@ -358,6 +372,7 @@ class Gemma4(Architecture):
         self.memoire = "rapide"
         self.instantanes = 4
         self.capacite = 0
+        self._fusion = None
 
     # ---------- chargement
 
@@ -433,6 +448,23 @@ class Gemma4(Architecture):
         self._lin_groupe = F.noyau("lin_groupe", lambda x, poids, biais: [F.lin(x, w, b) for w, b in zip(poids, biais)])
         self._porte_haut = F.noyau("porte_haut",
                                    lambda x, porte, haut, act: F.geglu(F.lin(x, porte), F.lin(x, haut), "tanh"))
+        # RMSNorm et projections en un lancement (F-mlx, en génération) ; repli : la norme, puis les extensions
+        self._norme_lin_groupe = F.noyau("norme_lin_groupe", lambda x, wn, eps, poids, biais: self._lin_groupe(
+            F.rms_norm(x, wn, eps=eps), poids, biais))
+        self._norme_porte_haut = F.noyau("norme_porte_haut", lambda x, wn, eps, porte, haut, act: self._porte_haut(
+            F.rms_norm(x, wn, eps=eps), porte, haut, act))
+        # Jeton de génération rejoué (F.rejouable par mx.compile, lot O2) : écrit et vérifié (tests/test_calcul_mlx),
+        # mais PAS pris par défaut (REJEU_PUCE) : la passe ordinaire avec relais reste plus rapide (créneau puce du
+        # 28/11/2026, A/B entrelacé, 2 300 jetons : 12B 15,09 jetons/s contre 14,89 ; 26B 36,9 contre 35,8).
+        self._etape_rejouee = F.rejouable(self._etape)
+        self.rejouer = (REJEU_PUCE and getattr(F, "nom", "") == "mlx"
+                        and getattr(self._etape_rejouee, "actif", False))
+        # Jeton de génération à étapes fusionnées (lot O3b) : pris seulement si le backend fournit les quatre noyaux
+        # (F-mlx puce, calcul/mlx/noyaux_fusion.py) ; sinon le chemin ordinaire, inchangé.
+        replis = {"gemma4_qkv": self._qkv_repli, "gemma4_apres_attention": self._apres_repli,
+                  "gemma4_fin": self._fin_repli, "routeur_topk": self._topk_repli, "gemma4_ffn": self._ffn_repli}
+        fusion = {nom: F.noyau(nom, r) for nom, r in replis.items()}
+        self._fusion = fusion if FUSION and all(fusion[n] is not replis[n] for n in replis) else None
 
     # ---------- état
 
@@ -496,6 +528,8 @@ class Gemma4(Architecture):
             raise ValueError(f"gemma4 : identifiant de jeton hors du vocabulaire de {self.vocabulaire}")
         if etat.longueur + len(ids) > self.capacite:
             raise ValueError(f"gemma4 : {etat.longueur + len(ids)} jetons pour un contexte de {self.capacite}")
+        if len(ids) == 1 and not tous_les_logits and self.rejouer:
+            return self._un_jeton(ids[0], etat)
         pas = self._pas(etat)
         sorties = []
         for a in range(0, len(ids), pas):
@@ -511,6 +545,8 @@ class Gemma4(Architecture):
         intermédiaire du prompt : seuls les caches sont calculés)."""
         F, cfg = self.F, self.config
         T, p0 = len(ids), etat.longueur
+        if self._fusion is not None and T <= FUSION_LIGNES and sortie is not None:
+            return self._passe_fusion(ids, etat, sortie)
         pos_np = np.arange(p0, p0 + T, dtype=np.int32)
         pos = F.entree(pos_np)
         x = F.scale(F.get_rows(self.plongements, F.entree(np.asarray(ids, np.int32))), self.echelle_plongements)
@@ -532,20 +568,185 @@ class Gemma4(Architecture):
             logits = F.scale(F.tanh(F.scale(logits, 1.0 / cfg.softcap_final)), cfg.softcap_final)
         return F.vers_numpy(logits)
 
-    def _couche(self, c: _Couche, kv: dict, x, pos, pos_np: np.ndarray, circulaires: dict):
+    # ---------- jeton de génération à étapes fusionnées (lot O3b)
+
+    def _passe_fusion(self, ids: list[int], etat, sortie: str):
+        """Même calcul que _passe pour T ≤ FUSION_LIGNES jetons, avec les noyaux fusionnés de self._fusion : l'entrée
+        normée de chaque couche vient de la fin de la précédente (gemma4_fin)."""
         F, cfg = self.F, self.config
+        T, p0 = len(ids), etat.longueur
+        pos_np = np.arange(p0, p0 + T, dtype=np.int32)
+        pos = F.entree(pos_np)
+        x = F.scale(F.get_rows(self.plongements, F.entree(np.asarray(ids, np.int32))), self.echelle_plongements)
+        h = F.rms_norm(x, self.couches[0].attn_norm, eps=cfg.eps)
+        circulaires: dict[Any, Any] = {}
+        n = len(self.couches)
+        for l, (c, kv) in enumerate(zip(self.couches, etat.couches)):
+            if self.relais and l and l % self.relais == 0:
+                F.calculer_async(x, h)                   # la puce calcule ces couches pendant que Python écrit la suite
+            suivante = self.couches[l + 1].attn_norm if l + 1 < n else self.norme_finale
+            x, h = self._couche_fusion(c, kv, x, h, pos, pos_np, circulaires, suivante)
+        etat.longueur += T
+        etat.ids.extend(ids)
+        if sortie == "dernier" and T > 1:
+            h = F.vue(h, 0, T - 1, T)
+        logits = F.lin(h, self.sortie)
+        if cfg.softcap_final:
+            logits = F.scale(F.tanh(F.scale(logits, 1.0 / cfg.softcap_final)), cfg.softcap_final)
+        return F.vers_numpy(logits)
+
+    def _couche_fusion(self, c: _Couche, kv: dict, x, h, pos, pos_np: np.ndarray, circulaires: dict, suivante):
+        """Une couche sur x (résidu) et h = rms(x)·attn_norm ; rend (x, rms(x)·suivante) de la couche suivante."""
+        F, cfg, fz = self.F, self.config, self._fusion
         eps, H, Hkv, D, Dv = cfg.eps, cfg.tetes, c.tetes_kv, c.dim, c.dim_v
         T = int(pos_np.size)
-        n = int(pos_np[-1]) + 1                          # positions écrites après cette passe
+        projections = (c.attn_q, c.attn_k) + (() if c.attn_v is None else (c.attn_v,))
+        s = self._lin_groupe(h, projections, (None,) * len(projections))
+        q, k, v = fz["gemma4_qkv"](s[0], s[1], None if c.attn_v is None else s[2], c.attn_q_norm, c.attn_k_norm, eps,
+                                   pos, pos_np, c.rope, self.plan.type_kv, H=H, Hkv=Hkv, D=D, Dv=Dv)
+        o = self._attention_cache(c, kv, q, k, v, pos, pos_np, circulaires, simple=ATTENTION_SIMPLE)
+        y = F.lin(F.reshape(o, (T, H * Dv)), c.attn_output)
+        m = c.experts
+        normes = [c.ffn_norm] + ([m.gain_routeur, m.pre_2] if m is not None else [])
+        r, hf, *autres = fz["gemma4_apres_attention"](y, x, c.post_attention_norm, normes, eps)
+        ye = None
+        if m is not None:
+            hr, he = autres
+            ids, w = fz["routeur_topk"](F.lin(hr, m.routeur), cfg.experts_actifs, "softmax", m.echelles, 1.0)
+            if m.porte_haut is not None and FFN_FUSIONNE:
+                yd, ye = fz["gemma4_ffn"](hf, c.ffn_gate, c.ffn_up, c.ffn_down, he, m.porte_haut, m.bas, ids, w)
+            else:
+                yd = F.lin(self._porte_haut(hf, c.ffn_gate, c.ffn_up, "gelu"), c.ffn_down)
+                ye = (self._moe_porte_haut(he, m.porte_haut, m.bas, ids, w) if m.porte_haut is not None else
+                      F.moe(he, (m.porte, m.haut, m.bas), ids, w, activation="gelu"))
+        else:
+            yd = F.lin(self._porte_haut(hf, c.ffn_gate, c.ffn_up, "gelu"), c.ffn_down)
+        return fz["gemma4_fin"](r, yd, ye, None if m is None else m.post_1, None if m is None else m.post_2,
+                                c.post_ffw_norm, c.echelle, suivante, eps)
+
+    # Replis des noyaux fusionnés : le calcul de _couche, opération par opération
+    def _qkv_repli(self, q, k, v, qn, kn, eps, pos, pos_np, rope, type_cache, *, H, Hkv, D, Dv):
+        F = self.F
+        T = F.forme(q)[0]
+        qq = F.rope(F.rms_norm(F.reshape(q, (T, H, D)), qn, eps=eps), pos, **rope)
+        k_brut = F.reshape(k, (T, Hkv, D))
+        kk = F.rope(F.rms_norm(k_brut, kn, eps=eps), pos, **rope)
+        vv = F.rms_norm(k_brut if v is None else F.reshape(v, (T, Hkv, Dv)), None, eps=eps)
+        return qq, F.reshape(kk, (T, Hkv * D)), F.reshape(vv, (T, Hkv * Dv))
+
+    def _apres_repli(self, y, x, wa, poids, eps):
+        F = self.F
+        r = F.add(x, F.rms_norm(y, wa, eps=eps))
+        return [r] + [F.rms_norm(r, w, eps=eps) for w in poids]
+
+    def _fin_repli(self, r, yd, ye, p1, p2, pf, echelle, wn, eps):
+        F = self.F
+        y = yd if ye is None else F.add(F.rms_norm(yd, p1, eps=eps), F.rms_norm(ye, p2, eps=eps))
+        x = F.add(r, F.rms_norm(y, pf, eps=eps))
+        x = x if echelle == 1.0 else F.scale(x, echelle)
+        return x, (None if wn is None else F.rms_norm(x, wn, eps=eps))
+
+    def _ffn_repli(self, hf, porte, haut, bas, he, porte_haut_exps, bas_exps, ids, w):
+        F = self.F
+        return (F.lin(self._porte_haut(hf, porte, haut, "gelu"), bas),
+                self._moe_porte_haut(he, porte_haut_exps, bas_exps, ids, w))
+
+    def _topk_repli(self, logits, k, mode, vecteur, echelle):
+        F = self.F
+        if mode != "softmax":
+            raise ValueError(f"gemma4 : routeur « {mode} » inconnu")
+        T = F.forme(logits)[0]
+        p = F.softmax(logits)
+        ids = F.top_k(p, k)
+        w = F.gather(p, ids)
+        we = w if vecteur is None else F.gather(F.mul(p, vecteur), ids)
+        w = F.div(we, F.reshape(F.sum(w, axe=-1), (T, 1)))
+        return ids, (w if echelle == 1.0 else F.scale(w, echelle))
+
+    # ---------- jeton de génération rejoué (F-mlx, lot O2)
+
+    def _etape(self, ids, pos, fenetre: list, caches: list):
+        """Un jeton de génération en pur graphe pour F.rejouable : ids et pos (1,) i32 ; fenetre = [places (1,),
+        positions des places (Cf,)] des caches à fenêtre circulaires ([] s'ils ont la capacité des globaux) ; tous les
+        caches lus en entier, de capacité fixe (l'attention ne lit que les clés visibles de pos). Rend (logits,
+        caches)."""
+        F, cfg = self.F, self.config
+        caches = list(caches)
+        x = F.scale(F.get_rows(self.plongements, ids), self.echelle_plongements)
+        for l, c in enumerate(self.couches):
+            kv = {"K": caches[2 * l], "V": caches[2 * l + 1]}
+            x = self._couche(c, kv, x, pos, None, {}, rejeu=fenetre)
+            caches[2 * l], caches[2 * l + 1] = kv["K"], kv["V"]
+        logits = F.lin(F.rms_norm(x, self.norme_finale, eps=cfg.eps), self.sortie)
+        if cfg.softcap_final:
+            logits = F.scale(F.tanh(F.scale(logits, 1.0 / cfg.softcap_final)), cfg.softcap_final)
+        return logits, caches
+
+    def _fenetre_rejeu(self, p: int) -> list:
+        """[places (1,), positions des places (Cf,)] des caches à fenêtre circulaires pour le jeton à la position p ([]
+        s'ils ont la capacité des caches globaux)."""
+        F, n, cf = self.F, p + 1, self.capacite_fenetre()
+        if cf >= self.capacite or not any(c.a_fenetre for c in self.couches):
+            return []
+        positions = positions_circulaires(cf, n) if n > cf else np.arange(cf, dtype=np.int32)
+        return [F.entree(np.array([p % cf], dtype=np.int32)), F.entree(positions)]   # places au-delà de n : invisibles
+
+    def _un_jeton(self, i: int, etat):
+        F = self.F
+
+        def lancer(ids, p, caches):
+            return self._etape_rejouee(ids, F.entree(np.array([p], dtype=np.int32)), self._fenetre_rejeu(p), caches)
+
+        def ranger(e, caches):
+            for l, kv in enumerate(e.couches):
+                kv["K"], kv["V"] = caches[2 * l], caches[2 * l + 1]
+        caches_de = lambda e: [t for kv in e.couches for t in (kv["K"], kv["V"])]     # noqa: E731
+        if getattr(F, "anticipation", False):
+            # le jeton suivant (le plus probable) lancé d'avance (anticipation.py), sauf au premier tour des caches
+            # circulaires (la place 0 tient encore la position 0)
+            cf = self.capacite_fenetre()
+            return anticipation.un_jeton(self, i, etat, lancer, caches_de, ranger, self.capacite,
+                                         pari_possible=lambda p: p + 1 != cf)
+        z, caches = lancer(F.entree(np.array([i], dtype=np.int32)), etat.longueur, caches_de(etat))
+        ranger(etat, caches)
+        etat.longueur += 1
+        etat.ids.append(i)
+        return F.vers_numpy(z)
+
+    def _couche(self, c: _Couche, kv: dict, x, pos, pos_np: np.ndarray | None, circulaires: dict, rejeu=None):
+        """Une couche. rejeu (jeton rejoué, pos_np inconnu de l'hôte) : [places, positions] des caches à fenêtre
+        circulaires, ou [] ; les autres caches sont écrits à pos et lus en entier (pos_q = pos)."""
+        F, cfg = self.F, self.config
+        eps, H, Hkv, D, Dv = cfg.eps, cfg.tetes, c.tetes_kv, c.dim, c.dim_v
+        T = 1 if pos_np is None else int(pos_np.size)
 
         # ---- attention
-        h = F.rms_norm(x, c.attn_norm, eps=eps)
         projections = (c.attn_q, c.attn_k) + (() if c.attn_v is None else (c.attn_v,))
-        sorties = self._lin_groupe(h, projections, (None,) * len(projections))
+        sorties = self._norme_lin_groupe(x, c.attn_norm, eps, projections, (None,) * len(projections))
         q = F.rope(F.rms_norm(F.reshape(sorties[0], (T, H, D)), c.attn_q_norm, eps=eps), pos, **c.rope)
         k_brut = F.reshape(sorties[1], (T, Hkv, D))
         k = F.rope(F.rms_norm(k_brut, c.attn_k_norm, eps=eps), pos, **c.rope)
         v = F.rms_norm(k_brut if c.attn_v is None else F.reshape(sorties[2], (T, Hkv, Dv)), None, eps=eps)
+        cap = F.forme(kv["K"])[0]
+        if rejeu is not None:
+            places, pos_k = (rejeu[0], rejeu[1]) if c.a_fenetre and rejeu and cap < self.capacite else (pos, None)
+            kv["K"] = F.set_rows(kv["K"], places, F.reshape(k, (T, Hkv * D)))
+            kv["V"] = F.set_rows(kv["V"], places, F.reshape(v, (T, Hkv * Dv)))
+            K, V = F.reshape(kv["K"], (cap, Hkv, D)), F.reshape(kv["V"], (cap, Hkv, Dv))
+            o = F.attention(q, K, V, echelle=1.0, causale=True, fenetre=cfg.fenetre if c.a_fenetre else None,
+                            softcap=cfg.softcap_attention, pos_q=pos, pos_k=pos_k)
+            return self._apres_attention(c, x, o, T)
+        return self._apres_attention(c, x, self._attention_cache(c, kv, q, k, v, pos, pos_np, circulaires), T)
+
+    def _attention_cache(self, c: _Couche, kv: dict, q, k, v, pos, pos_np: np.ndarray, circulaires: dict,
+                         simple: bool = False):
+        """k et v écrits dans les caches de la couche (aux positions pos_np), puis l'attention de q sur les clés
+        visibles → (T, H, Dv). simple (un jeton) : quand les clés lues sont exactement les visibles (cache linéaire),
+        l'attention est appelée sans positions (masque « causal » de F, sans masque construit)."""
+        F, cfg = self.F, self.config
+        Hkv, D, Dv = c.tetes_kv, c.dim, c.dim_v
+        T = int(pos_np.size)
+        n = int(pos_np[-1]) + 1                          # positions écrites après cette passe
         cap = F.forme(kv["K"])[0]
         if n <= cap:                                     # cache encore linéaire (toujours, pour les couches globales)
             places, pos_k = pos, None
@@ -571,15 +772,25 @@ class Gemma4(Architecture):
             V = F.reshape(F.vue(kv["V"], 0, 0, n), (n, Hkv, Dv))
         else:
             K, V = F.reshape(kv["K"], (cap, Hkv, D)), F.reshape(kv["V"], (cap, Hkv, Dv))
-        o = F.attention(q, K, V, echelle=1.0, causale=True, fenetre=cfg.fenetre if c.a_fenetre else None,
-                        softcap=cfg.softcap_attention, pos_q=pos, pos_k=pos_k)
+        fenetre = cfg.fenetre if c.a_fenetre else None
+        if simple and T == 1 and (pos_k is None or debut > 0):
+            # Cache linéaire : les clés lues (debut … n − 1) sont exactement celles que voit la requête (position
+            # n − 1 ; dans la fenêtre, car n − 1 − debut < W) : positions par défaut de F (la dernière clé est celle
+            # de la requête), sans fenêtre ni masque construit.
+            return F.attention(q, K, V, echelle=1.0, causale=True, fenetre=None, softcap=cfg.softcap_attention)
+        return F.attention(q, K, V, echelle=1.0, causale=True, fenetre=fenetre, softcap=cfg.softcap_attention,
+                           pos_q=pos, pos_k=pos_k)
+
+    def _apres_attention(self, c: _Couche, x, o, T: int):
+        """Sortie de l'attention, FFN dense (et experts), échelle de la couche."""
+        F, cfg = self.F, self.config
+        eps, H, Dv = cfg.eps, cfg.tetes, c.dim_v
         y = F.lin(F.reshape(o, (T, H * Dv)), c.attn_output)
         x = F.add(x, F.rms_norm(y, c.post_attention_norm, eps=eps))
 
         # ---- FFN dense (+ experts)
         r = x
-        h = F.rms_norm(r, c.ffn_norm, eps=eps)
-        y = F.lin(self._porte_haut(h, c.ffn_gate, c.ffn_up, "gelu"), c.ffn_down)
+        y = F.lin(self._norme_porte_haut(r, c.ffn_norm, eps, c.ffn_gate, c.ffn_up, "gelu"), c.ffn_down)
         if c.experts is not None:
             y = F.add(F.rms_norm(y, c.experts.post_1, eps=eps), self._experts(c.experts, r, T))
         x = F.add(r, F.rms_norm(y, c.post_ffw_norm, eps=eps))
@@ -601,6 +812,10 @@ class Gemma4(Architecture):
         return F.rms_norm(y, m.post_2, eps=cfg.eps)
 
     def fermer(self) -> None:
+        liberer = getattr(getattr(self, "_etape_rejouee", None), "liberer", None)
+        if liberer is not None:
+            liberer()
+        self._etape_rejouee = None
         self.couches, self.plongements, self.sortie = [], None, None
 
 

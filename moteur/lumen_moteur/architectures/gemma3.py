@@ -44,8 +44,8 @@ comme dans llama.py (un instantané de conversation ne copie que ce qui est écr
                     donc rien d'utile n'est écrasé ; pos_k (position de chaque place) se déduit de la longueur.
 Un jeton de génération passe par F.rejouable (_etape) quand le backend rejoue vraiment (F-ggml) : tous les caches lus
 en entier (les places pas encore écrites sont cachées par la causalité), places et positions des caches à fenêtre
-données en tenseurs ; le graphe ne se retrace que quand une capacité change. Ailleurs (F-mlx, numpy) : la passe
-ordinaire. tronquable : toujours, sauf un cache à fenêtre devenu circulaire, où il faut n − c ≤ Cf − W.
+données en tenseurs ; le graphe ne se retrace que quand une capacité change (F-mlx puce : mx.compile, lot O2).
+Ailleurs (numpy, mlx-cpu) : la passe ordinaire. tronquable : toujours, sauf un cache à fenêtre devenu circulaire, où il faut n − c ≤ Cf − W.
 
 Extensions de backend (F.noyau), avec leur repli générique : « lin_groupe », « rope_qkv » (contrat de llama.py,
 appelé sur q et k déjà normés), « porte_haut » (GeGLU tanh).
@@ -330,6 +330,11 @@ class Gemma3(Architecture):
         self._porte_haut = F.noyau("porte_haut",
                                    lambda x, porte, haut, act: F.geglu(F.lin(x, porte), F.lin(x, haut), "tanh"))
         self._rope_qkv = F.noyau("rope_qkv", self._rope_qkv_generique)
+        # RMSNorm et projections en un lancement (F-mlx, en génération) ; repli : la norme, puis les extensions
+        self._norme_lin_groupe = F.noyau("norme_lin_groupe", lambda x, wn, eps, poids, biais: self._lin_groupe(
+            F.rms_norm(x, wn, eps=eps), poids, biais))
+        self._norme_porte_haut = F.noyau("norme_porte_haut", lambda x, wn, eps, porte, haut, act: self._porte_haut(
+            F.rms_norm(x, wn, eps=eps), porte, haut, act))
         self._etape_rejouee = F.rejouable(self._etape)
         self.rejouer = type(F).rejouable is not InterfaceCalcul.rejouable
 
@@ -460,8 +465,8 @@ class Gemma3(Architecture):
                 F.calculer_async(x)                     # la puce calcule ces couches pendant que Python écrit la suite
             fen = c["a_fenetre"]
             places, vue, pos_k = acces[fen]
-            h = F.rms_norm(x, c["attn_norm"], eps=eps)
-            q, k, v = self._lin_groupe(h, (c["attn_q"], c["attn_k"], c["attn_v"]), (None, None, None))
+            q, k, v = self._norme_lin_groupe(x, c["attn_norm"], eps, (c["attn_q"], c["attn_k"], c["attn_v"]),
+                                             (None, None, None))
             q = F.reshape(F.rms_norm(F.reshape(q, (T, H, D)), c["attn_q_norm"], eps=eps), (T, H * D))
             k = F.reshape(F.rms_norm(F.reshape(k, (T, Hkv, D)), c["attn_k_norm"], eps=eps), (T, Hkv * D))
             q, k, v = self._rope_qkv(q, k, v, pos, caches[2 * l], H=H, Hkv=Hkv, D=D, Dv=Dv, dims=cfg.rope_dims,
@@ -475,8 +480,7 @@ class Gemma3(Architecture):
                             pos_k=pos_k)                                                    # (T, H, Dv)
             y = F.lin(F.reshape(o, (T, H * Dv)), c["attn_output"])
             x = F.add(x, F.rms_norm(y, c["post_attention_norm"], eps=eps))
-            h = F.rms_norm(x, c["ffn_norm"], eps=eps)
-            y = F.lin(self._porte_haut(h, c["ffn_gate"], c["ffn_up"], "gelu"), c["ffn_down"])
+            y = F.lin(self._norme_porte_haut(x, c["ffn_norm"], eps, c["ffn_gate"], c["ffn_up"], "gelu"), c["ffn_down"])
             x = F.add(x, F.rms_norm(y, c["post_ffw_norm"], eps=eps))
         return x
 

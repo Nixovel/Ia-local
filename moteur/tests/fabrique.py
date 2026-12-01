@@ -899,6 +899,83 @@ def _qwen35(t: dict) -> tuple[_Cles, _Carte]:
     return c, carte
 
 
+def _qwen35moe(t: dict) -> tuple[_Cles, _Carte]:
+    """qwen35moe (Qwen3.5-397B-A17B, lot G1) : le mélangeur de qwen35 (GDN sur 3 couches sur 4, attention complète à
+    porte sur la 4e), et à la place du FFN un bloc d'experts (routeur F32, experts ffn_*_exps, expert partagé
+    ffn_*_shexp sous porte sigmoïde ffn_gate_inp_shexp). Les experts ont les formats du vrai modèle (formats_experts :
+    porte, haut, bas ; bas en IQ3_S sur les couches de couches_bas_iq3, comme 4 couches sur 60 du vrai) : il faut alors
+    plongement et ff_expert multiples de 256."""
+    E, H, Hkv, D = t["plongement"], t["tetes"], t["tetes_kv"], t["dim_tete"]
+    S, G, R, K, intervalle = t["etat"], t["groupes"], t["rangs"], t["noyau"], t["intervalle"]
+    I = t["interieur"] or R * S
+    L, N, k, Fe, Fs = t["couches"], t["experts"], t["experts_actifs"], t["ff_expert"], t["ff_partage"]
+    fg, fu, fd = t["formats_experts"]
+    vocab = vocab_gpt2(QWEN35_SPECIAUX, t["fusions"], inutilises=3)
+    c = _Cles()
+    _general(c, "qwen35moe", echantillonnage={"top_k": (I32, 20), "top_p": (F32, 0.95), "temp": (F32, 0.6)})
+    c.texte("general.size_label", "")
+    a = "qwen35moe."
+    c.u32(a + "block_count", L)
+    c.u32(a + "context_length", t["contexte"])
+    c.u32(a + "embedding_length", E)
+    c.u32(a + "attention.head_count", H)
+    c.u32(a + "attention.head_count_kv", Hkv)
+    c.tab(a + "rope.dimension_sections", I32, _sections_rope(D // 4))
+    c.f32(a + "rope.freq_base", 10000000.0)
+    c.f32(a + "attention.layer_norm_rms_epsilon", 1e-6)
+    c.u32(a + "expert_count", N)
+    c.u32(a + "expert_used_count", k)
+    c.u32(a + "attention.key_length", D)
+    c.u32(a + "attention.value_length", D)
+    c.u32(a + "expert_feed_forward_length", Fe)
+    c.u32(a + "expert_shared_feed_forward_length", Fs)
+    c.u32(a + "ssm.conv_kernel", K)
+    c.u32(a + "ssm.state_size", S)
+    c.u32(a + "ssm.group_count", G)
+    c.u32(a + "ssm.time_step_rank", R)
+    c.u32(a + "ssm.inner_size", I)
+    c.u32(a + "full_attention_interval", intervalle)
+    c.u32(a + "rope.dimension_count", D // 4)
+    _tokeniseur_gpt2(c, vocab, "qwen35", {"eos": "<|im_end|>", "padding": "<|vision_pad|>", "bos": "<|endoftext|>"})
+    _fin(c)
+    c.gabarit("qwen35")
+    V = len(vocab.jetons)
+    carte = _Carte()
+    carte.q("output.weight", E, V)
+    carte.f("output_norm.weight", E)
+    carte.q("token_embd.weight", E, V)
+    for l in range(L):
+        b = f"blk.{l}."
+        carte.f(b + "attn_norm.weight", E)
+        if (l + 1) % intervalle:                               # GDN (gated delta net)
+            carte.q(b + "attn_gate.weight", E, I)
+            carte.q(b + "attn_qkv.weight", E, 2 * G * S + I)
+            carte.f(b + "ssm_a", R)
+            carte.q(b + "ssm_alpha.weight", E, R)
+            carte.q(b + "ssm_beta.weight", E, R)
+            carte.f(b + "ssm_conv1d.weight", K, 2 * G * S + I)
+            carte.f(b + "ssm_dt.bias", R)
+            carte.f(b + "ssm_norm.weight", S)
+            carte.q(b + "ssm_out.weight", I, E)
+        else:                                                  # attention complète : requête et porte, normes q/k
+            carte.q(b + "attn_k.weight", E, Hkv * D)
+            carte.f(b + "attn_k_norm.weight", D)
+            carte.q(b + "attn_output.weight", H * D, E)
+            carte.q(b + "attn_q.weight", E, 2 * H * D)
+            carte.f(b + "attn_q_norm.weight", D)
+            carte.q(b + "attn_v.weight", E, Hkv * D)
+        carte.f(b + "ffn_down_exps.weight", Fe, E, N, format="IQ3_S" if l in t["couches_bas_iq3"] else fd)
+        carte.q(b + "ffn_down_shexp.weight", Fs, E)
+        carte.f(b + "ffn_gate_exps.weight", E, Fe, N, format=fg)
+        carte.f(b + "ffn_gate_inp.weight", E, N)
+        carte.f(b + "ffn_gate_inp_shexp.weight", E)
+        carte.q(b + "ffn_gate_shexp.weight", E, Fs)
+        carte.f(b + "ffn_up_exps.weight", E, Fe, N, format=fu)
+        carte.q(b + "ffn_up_shexp.weight", E, Fs)
+        carte.f(b + "post_attention_norm.weight", E)
+    return c, carte
+
+
 def _gemma4(t: dict) -> tuple[_Cles, _Carte]:
     """gemma4, dense (12B) ou à experts (26B-A4B, experts > 0) : 5 couches à fenêtre glissante pour 1 globale ; les
     couches globales ont des têtes plus larges et pas de attn_v (les valeurs sont les clés) ; sortie liée aux
@@ -1374,6 +1451,9 @@ DEFAUTS: dict[str, dict] = {
     "qwen3": dict(_TRANSFORMEUR),
     "qwen3moe": dict(_TRANSFORMEUR, **_EXPERTS),
     "qwen35": dict(_TRANSFORMEUR, couches=4, mtp=1, intervalle=4, etat=64, groupes=2, rangs=4, interieur=0, noyau=4),
+    "qwen35moe": dict(_TRANSFORMEUR, couches=8, intervalle=4, etat=64, groupes=2, rangs=4, interieur=0, noyau=4,
+                      experts=8, experts_actifs=3, ff_expert=256, ff_partage=128,
+                      formats_experts=("IQ2_S", "IQ2_S", "IQ2_S"), couches_bas_iq3=(0,)),
     "gemma4": dict(_TRANSFORMEUR, couches=6, motif=6, tetes=2, tetes_kv=2, tetes_kv_global=1, dim_tete=256,
                    dim_tete_swa=128, fenetre=64, **dict(_EXPERTS, experts=0)),
     "gemma3": dict(_TRANSFORMEUR, couches=7, dim_tete=96, fenetre=32, echelle_rope=0),
@@ -1395,7 +1475,7 @@ DEFAUTS: dict[str, dict] = {
 }
 _CONSTRUCTEURS = {"llama": lambda t: _transformeur("llama", t), "qwen2": lambda t: _transformeur("qwen2", t),
                   "qwen3": lambda t: _transformeur("qwen3", t), "qwen3moe": lambda t: _transformeur("qwen3moe", t),
-                  "qwen35": _qwen35, "gemma4": _gemma4, "gemma3": _gemma3, "inkling2_loop": _inkling2_loop,
+                  "qwen35": _qwen35, "qwen35moe": _qwen35moe, "gemma4": _gemma4, "gemma3": _gemma3, "inkling2_loop": _inkling2_loop,
                   "qwen4exp": _qwen4exp,
                   "nomic-bert": _nomic_bert, "clip": _clip}
 ARCHITECTURES = tuple(_CONSTRUCTEURS)

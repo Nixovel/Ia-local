@@ -1,0 +1,26 @@
+llama-server : /opt/homebrew/Cellar/ollama/0.40.18/libexec/lib/ollama/llama-server (version: 1.0.0-dev (build 12651, commit f5e6915c2) ; built with AppleClang 21.0.0.21000401 for Darwin arm64)
+qwen35moe-2couches.gguf chargé en 1.55 s (cpu, 8 fils, cache KV f16) : http://127.0.0.1:64657
+court     prompt 26 jetons (llama-server /apply-template) | lecture 263.9 jetons/s | génération 64.3 jetons/s | '秫PIPschauPIPirket合成的schau楔chera homogeneous楔 Purtschau homog'
+histoire  prompt 35 jetons (llama-server /apply-template) | lecture 261.7 jetons/s | génération 63.7 jetons/s | '秫_requires acost homogeneous楔SEPschauPIPschauPIPschau楔SEPsch'
+code      prompt 47 jetons (llama-server /apply-template) | lecture 297.5 jetons/s | génération 64.1 jetons/s | '秫SEPPIPPIPPIPPIPPIPPIPPELL homogeneous楔SEPSEPSEPSEPSEPSEPSEP'
+→ /private/tmp/claude-501/-Users-arthur-Documents-projet-interface-ia/64b4ac7f-bda7-480b-8d52-9f1ab06b7266/scratchpad/g1/mini2c/ref-llamacpp-2couches.json
+qwen35moe-2couches.gguf chargé en 0.7 s (mlx, cache KV f16)
+référence : ref-llamacpp-2couches.json (qwen35moe-2couches)
+court     prompt 26 jetons lu en 0.1 s | 19/24 mots identiques | écart moyen de log-probabilité 0.0395 | 72.98 jetons/s
+   mot 2 : nous 'irket' (-5.341) | Ollama 'schau' (-5.287) | écart chez Ollama 0.13674 → quasi-égalité | notre top [('irket', -5.341), ('schau', -5.355), ('PIP', -5.47)] | top Ollama [('schau', -5.287), ('irket', -5.424), ('PIP', -5.425)]
+   mot 6 : nous 'PIP' (-4.802) | Ollama 'schau' (-4.850) | écart chez Ollama 0.07499 → quasi-égalité | notre top [('PIP', -4.802), ('schau', -4.881), (' homogeneous', -5.481)] | top Ollama [('schau', -4.85), ('PIP', -4.925), (' homogeneous', -5.464)]
+   mot 10 : nous 'schau' (-5.778) | Ollama '楔' (-5.747) | écart chez Ollama 0.13457 → quasi-égalité | notre top [('schau', -5.778), ('楔', -5.781), ('你呢', -6.117)] | top Ollama [('楔', -5.747), ('schau', -5.882), ('你呢', -6.073)]
+   mot 15 : nous '楔' (-5.440) | Ollama 'PIP' (-5.466) | écart chez Ollama 0.08139 → quasi-égalité | notre top [('楔', -5.44), ('PIP', -5.443), (' homogeneous', -5.844)] | top Ollama [('PIP', -5.466), ('楔', -5.547), (' homogeneous', -5.776)]
+   mot 22 : nous ' synthes' (-5.245) | Ollama '用过' (-5.262) | écart chez Ollama 0.00297 → quasi-égalité | notre top [(' synthes', -5.245), ('用过', -5.255), ('allee', -5.782)] | top Ollama [('用过', -5.262), (' synthes', -5.265), ('allee', -5.852)]
+   nous   : '秫PIPirketPIPirket合成的PIP楔chera homogeneousschau Purtschau homogeneousschau楔irket合成的PIPghan楔 Purt synthesPIP'
+   Ollama : '秫PIPschauPIPirket合成的schau楔chera homogeneous楔 Purtschau homogeneousschauPIPirket合成的PIPghan楔 Purt用过PIP'
+histoire  prompt 35 jetons lu en 0.1 s | 22/24 mots identiques | écart moyen de log-probabilité 0.0548 | 93.21 jetons/s
+   mot 13 : nous 'SEP' (-4.948) | Ollama 'schau' (-4.924) | écart chez Ollama 0.02919 → quasi-égalité | notre top [('SEP', -4.948), ('schau', -4.989), ('_BP', -6.175)] | top Ollama [('schau', -4.924), ('SEP', -4.954), ('_BP', -6.176)]
+   mot 15 : nous 'SEP' (-5.845) | Ollama ' Purt' (-5.812) | écart chez Ollama 0.01972 → quasi-égalité | notre top [('SEP', -5.845), (' Purt', -5.89), (' sep', -6.159)] | top Ollama [(' Purt', -5.812), ('SEP', -5.832), (' sep', -6.223)]
+   nous   : '秫_requires acost homogeneous楔SEPschauPIPschauPIPschau楔SEPSEP楔SEP用过schau楔 Purt用过irket synthes楔'
+   Ollama : '秫_requires acost homogeneous楔SEPschauPIPschauPIPschau楔SEPschau楔 Purt用过schau楔 Purt用过irket synthes楔'
+code      prompt 47 jetons lu en 0.1 s | 23/24 mots identiques | écart moyen de log-probabilité 0.0353 | 99.97 jetons/s
+   mot 8 : nous 'PIP' (-6.356) | Ollama 'PELL' (-6.385) | écart chez Ollama 0.0028 → quasi-égalité | notre top [('PIP', -6.356), ('pte', -6.407), ('Debugger', -6.425)] | top Ollama [('PELL', -6.385), ('PIP', -6.388), ('pte', -6.411)]
+   nous   : '秫SEPPIPPIPPIPPIPPIPPIPPIP homogeneous楔SEPSEPSEPSEPSEPSEPSEPSEPSEPSEP_BPpteschau'
+   Ollama : '秫SEPPIPPIPPIPPIPPIPPIPPELL homogeneous楔SEPSEPSEPSEPSEPSEPSEPSEPSEPSEP_BPpteschau'
+BILAN qwen35moe-2couches (mlx, cache KV f16) : 64/72 mots identiques, écarts tous quasi-égaux, écart moyen 0.0433 → PAS JUSTE

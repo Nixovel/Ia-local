@@ -129,14 +129,18 @@ def fils_par_defaut() -> int:
         return max(1, (os.cpu_count() or 2) // 2)
 
 
-def commande(binaire: Path, gguf: Path, port: int, *, puce: bool, kv: str, fils: int, contexte: int) -> list[str]:
+def commande(binaire: Path, gguf: Path, port: int, *, puce: bool, kv: str, fils: int, contexte: int,
+             echauffement: bool = True) -> list[str]:
     """Ligne de commande du llama-server : un seul fil de requêtes, cache de prompt coupé par requête ;
-    processeur : aucune puce (--device none, -ngl 0) ; puce : toutes les couches dessus."""
+    processeur : aucune puce (--device none, -ngl 0) ; puce : toutes les couches dessus. echauffement=False :
+    --no-warmup (lot G1 : sur un modèle plus gros que la RAM, l'échauffement lit tous les experts par le mmap)."""
     c = [str(binaire), "-m", str(gguf), "--host", "127.0.0.1", "--port", str(port), "-c", str(contexte), "-np", "1",
          "-t", str(fils), "--cache-type-k", kv, "--cache-type-v", kv, "--seed", str(GRAINE), "--no-webui"]
     c += ["-ngl", "999"] if puce else ["--device", "none", "-ngl", "0"]
     if kv != "f16":
         c += ["-fa", "on"]                             # cache V quantifié : llama.cpp exige l'attention flash
+    if not echauffement:
+        c += ["--no-warmup"]
     return c
 
 
@@ -167,10 +171,11 @@ class Serveur:
     """Un llama-server lancé pour un GGUF, arrêté à la sortie du bloc with (même en cas d'erreur)."""
 
     def __init__(self, binaire: Path, gguf: Path, *, puce: bool, kv: str, fils: int, contexte: int = CONTEXTE,
-                 journal: Path | None = None, delai: float = 900):
+                 journal: Path | None = None, delai: float = 900, echauffement: bool = True):
         self.port = port_libre()
         self.url = f"http://127.0.0.1:{self.port}"
-        self.cmd = commande(binaire, gguf, self.port, puce=puce, kv=kv, fils=fils, contexte=contexte)
+        self.cmd = commande(binaire, gguf, self.port, puce=puce, kv=kv, fils=fils, contexte=contexte,
+                            echauffement=echauffement)
         self.gguf, self.delai = gguf, delai
         self.journal = journal or Path(tempfile.mkstemp(prefix="llama-server-", suffix=".log")[1])
         self.proc: subprocess.Popen | None = None
@@ -397,7 +402,7 @@ def _court(nom: str) -> str:
 
 def relever(gguf: Path, *, nom: str, puce: bool, kv: str, fils: int, tests=TESTS_R0, mots: int = MOTS,
             binaire: Path | None = None, cible_long: int = CIBLE_LONG, contexte: int = CONTEXTE,
-            journal=print) -> dict:
+            journal=print, echauffement: bool = True) -> dict:
     """Lance llama-server sur `gguf`, relève les tests, l'arrête ; rend le dictionnaire au format R0."""
     binaire = binaire or trouver_serveur()
     meta = _meta(gguf)
@@ -405,7 +410,7 @@ def relever(gguf: Path, *, nom: str, puce: bool, kv: str, fils: int, tests=TESTS
     octets = octets_des_jetons(meta)
     config = "gpu" if puce else "cpu"
     journal(f"llama-server : {binaire} ({version_serveur(binaire)})")
-    with Serveur(binaire, gguf, puce=puce, kv=kv, fils=fils, contexte=contexte) as s:
+    with Serveur(binaire, gguf, puce=puce, kv=kv, fils=fils, contexte=contexte, echauffement=echauffement) as s:
         journal(f"{gguf.name} chargé en {s.charge_s} s ({config}, {fils} fils, cache KV {kv}) : {s.url}")
         relever_test(s.url, "echauffement", _test("court")["messages"], meta, bos, 8, octets)
         resultats = []
@@ -442,6 +447,7 @@ def relever(gguf: Path, *, nom: str, puce: bool, kv: str, fils: int, tests=TESTS
 # Verrou de créneau puce
 
 MARQUE_TENU = "lot A4"          # texte qui signe un verrou posé par nous (créneau tenu pour plusieurs mesures)
+MARQUES_TENU = (MARQUE_TENU, "lot G1")   # lot G1 (Qwen3.5-397B) : son verrou vaut aussi
 
 
 @contextlib.contextmanager
@@ -452,7 +458,7 @@ def creneau(puce: bool, ignorer: bool, quoi: str, tenu: bool = False):
     (référence, puis notre moteur) : on s'en sert sans le poser ni le retirer ; un verrou d'un autre est refusé."""
     if tenu:
         contenu = VERROU.read_text(errors="replace") if VERROU.exists() else ""
-        if MARQUE_TENU not in contenu:
+        if not any(m in contenu for m in MARQUES_TENU):
             raise SystemExit(f"--creneau-tenu : le verrou {VERROU} n'est pas le nôtre ({contenu.strip()!r})")
         yield
         return
@@ -516,6 +522,8 @@ def main(arguments=None) -> int:
     p.add_argument("--creneau-tenu", action="store_true", help=f"le verrou est déjà posé par nous (texte « "
                    f"{MARQUE_TENU} ») pour une série de mesures : ne pas le poser ni le retirer")
     p.add_argument("--a-blanc", action="store_true", help="essai sur une miniature qwen3, sans téléchargement")
+    p.add_argument("--sans-echauffement", action="store_true", help="llama-server --no-warmup (modèle plus gros que "
+                   "la RAM : l'échauffement y lirait tous les experts)")
     a = p.parse_args(arguments)
     binaire = trouver_serveur(a.serveur_binaire)
     fils = a.fils or fils_par_defaut()
@@ -529,7 +537,8 @@ def main(arguments=None) -> int:
         raise SystemExit(f"{gguf} introuvable")
     nom = a.nom or re.sub(r"\.gguf$", "", gguf.name)
     with creneau(a.puce, a.ignorer_verrou, nom, tenu=a.creneau_tenu):
-        ref = relever(gguf, nom=nom, puce=a.puce, kv=a.kv, fils=fils, tests=a.tests, mots=a.mots, binaire=binaire)
+        ref = relever(gguf, nom=nom, puce=a.puce, kv=a.kv, fils=fils, tests=a.tests, mots=a.mots, binaire=binaire,
+                      echauffement=not a.sans_echauffement)
     if a.completer:
         chemin = Path(a.completer)
         ancien = json.loads(chemin.read_text(encoding="utf-8"))

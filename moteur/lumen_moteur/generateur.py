@@ -20,10 +20,12 @@ Générateur : relie le modèle au serveur (protocole Generateur de serveur.py).
   - Choix du mot suivant : le plus probable si température 0, sinon tirage avec température, top-k et top-p.
   - Décodage spéculatif (lot M1) si le modèle a une tête MTP (Architecture.mtp) et qu'elle n'est pas coupée (mtp="non"
     au générateur, ou ech.brouillon = 0 pour une requête) : à chaque tour, la tête propose n jetons après le jeton
-    choisi (n automatique de 2 à 4, speculation.Reglage, au plus ech.brouillon), le modèle les vérifie en UNE passe
+    choisi (n automatique de 1 à 4, ou 0 si le brouillon ne paie pas : speculation.Reglage ; au plus ech.brouillon),
+    le modèle les vérifie en UNE passe
     (Architecture.verifier : n + 1 jetons), on garde le plus long préfixe accepté (speculation.accepter) puis le jeton
-    du modèle qui le suit, et l'état revient à celui du dernier jeton gardé (Architecture.retenir). En mode
-    déterministe, la sortie est celle du décodage jeton par jeton ; avec échantillonnage, elle en suit exactement la loi.
+    du modèle qui le suit, et l'état revient à celui du dernier jeton gardé (Architecture.retenir). Un seul choix
+    (choisir) est fait par jeton écrit, comme sans MTP : la sortie est la même avec et sans MTP, en mode déterministe
+    comme avec échantillonnage (même graine).
 """
 from __future__ import annotations
 
@@ -34,7 +36,8 @@ import numpy as np
 
 from .architectures import Architecture, Etat
 from .serveur import Echantillonnage
-from .speculation import Reglage, accepter, distribution
+from .speculation import Reglage, accepter
+from .speculation import choisir as choisir_jeton
 
 MORCEAU = 16384        # jetons lus par appel pendant la lecture du prompt (le modèle découpe lui-même : couche
                        # par couche, par morceaux de 512 jetons, chaque couche d'experts lue une seule fois)
@@ -42,11 +45,7 @@ INSTANTANES = 4        # instantanés gardés en mémoire : jusqu'à ~250 Mo cha
                        # (états DeltaNet 112 Mo + caches d'attention), à garder sous contrôle sur un Mac de 32 Go
 
 
-def choisir(logits: np.ndarray, ech: Echantillonnage, rng: np.random.Generator) -> int:
-    if ech.temperature <= 0:
-        return int(np.argmax(logits))
-    candidats, p = distribution(logits, ech)
-    return int(rng.choice(candidats, p=p))
+choisir = choisir_jeton          # le jeton suivant (speculation.choisir) : le même calcul avec et sans MTP
 
 
 def signature_images(images: list, n: int) -> tuple:
@@ -100,7 +99,7 @@ class GenerateurLumen:
         return {"disponible": tete is not None, "actif": tete is not None and self.mtp_actif,
                 "couches": int(getattr(tete, "nb_couches", 0) or 0) if tete is not None else 0,
                 "raison": "" if tete is not None else str(getattr(self.modele, "mtp_raison", "") or "pas de tête MTP"),
-                "brouillon": f"automatique, {self.reglage.n_min} à {self.reglage.n_max} jetons",
+                "brouillon": f"automatique, {self.reglage.n_min} à {self.reglage.n_max} jetons (0 s'il ne paie pas)",
                 **self.reglage.resume()}
 
     # ---------- reprise
@@ -217,8 +216,11 @@ class GenerateurLumen:
                         yield t
                         if t in arret or n >= max_jetons:
                             return
-                if np.isfinite(z).all():                  # jeton par jeton (pas de tête, ou plus de place)
+                if np.isfinite(z).all():                  # jeton par jeton (pas de tête, plus de place, ou n = 0)
+                    td = time.perf_counter()
                     z = np.array(self.modele.avancer([suivant], etat)[-1])
+                    if tete is not None:
+                        reg.noter_pas(time.perf_counter() - td)
         finally:
             dt = time.perf_counter() - t1
             if n > 1 and dt > 0:

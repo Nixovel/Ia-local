@@ -8,9 +8,10 @@ puce attendait. Ici, l'étape `_etape` des architectures (caches de capacité fi
 l'hôte) est tracée UNE fois par signature, puis rejouée par MLX sans réexécuter le Python : le graphe d'un jeton vient
 en quelques dizaines de microsecondes.
 
-  Signature     structure des arguments (listes, tuples, dictionnaires), valeurs des arguments qui ne sont pas des
-                tenseurs, et forme et type de chaque tenseur. Une signature neuve (capacité des caches agrandie) se
-                trace une fois ; on en garde MAX_SIGNATURES.
+  Signature     flux MLX du fil appelant (une trace garde son flux, et chaque fil a le sien : le serveur sert
+                chaque requête dans un fil neuf), structure des arguments (listes, tuples, dictionnaires), valeurs des
+                arguments qui ne sont pas des tenseurs, et forme et type de chaque tenseur. Une signature neuve
+                (capacité des caches agrandie, nouveau fil) se trace une fois ; on en garde MAX_SIGNATURES.
   Tenseurs      les mx.array passent tels quels ; un TenseurQ8 (cache q8_0) passe par ses deux tableaux (codes,
                 échelles), son début et sa forme entrant dans la signature.
   Écritures     set_rows dans un cache argument : MLX l'écrit sur place (le tableau d'origine n'a plus d'autre
@@ -29,6 +30,7 @@ from collections import OrderedDict
 import mlx.core as mx
 
 MAX_SIGNATURES = 4
+EN_TRACE = [0]                 # > 0 pendant une trace (projections._preparer n'y calcule rien : mx.eval y est interdit)
 
 
 class NonRejouable(RuntimeError):
@@ -101,7 +103,10 @@ class Rejeu:
         if not self.actif:
             return self.fonction(*args)
         tableaux: list = []
-        signature = _aplatir(args, tableaux, self.classe_q8)
+        structure = _aplatir(args, tableaux, self.classe_q8)
+        # Le flux MLX fait partie de la signature : chaque fil a le sien (le serveur sert chaque requête dans un fil
+        # neuf), et une trace garde le flux du fil qui l'a faite (« There is no Stream(gpu, n) in current thread »).
+        signature = (str(mx.default_stream(self.F.appareil)), structure)
         entree = self._signatures.get(signature)
         if entree is None:
             objets: dict = {}
@@ -109,13 +114,15 @@ class Rejeu:
             entree = [None, None]
 
             def tracee(*ts):
-                args2 = _reconstruire(signature, list(ts), [0], objets, self.classe_q8)
+                args2 = _reconstruire(structure, list(ts), [0], objets, self.classe_q8)
                 self.F.en_rejeu += 1
+                EN_TRACE[0] += 1
                 self.traces += 1
                 try:
                     sortie = self.fonction(*args2)
                 finally:
                     self.F.en_rejeu -= 1
+                    EN_TRACE[0] -= 1
                 plats: list = []
                 entree[1] = _aplatir(sortie, plats, self.classe_q8)
                 return plats

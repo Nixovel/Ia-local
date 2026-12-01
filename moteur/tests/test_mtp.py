@@ -11,11 +11,12 @@ référence NumPy ; jamais un vrai modèle.
                      l'état
   TestVerification   verifier puis retenir(n), pour chaque n : état (GDN, caches KV, tête) IDENTIQUE à celui de la
                      lecture des n jetons, logits suivants identiques ; le repli générique d'Architecture aussi
-  TestGenerateur     même sortie avec et sans MTP (température 0), avec la vraie tête et avec une tête « oracle »
+  TestGenerateur     même sortie avec et sans MTP (température 0, et avec échantillonnage à graine égale), avec la vraie
+                     tête et avec une tête « oracle »
                      qui propose la bonne suite avec des erreurs (préfixes acceptés de toutes longueurs) ; arrêt et
                      max_tokens exacts ; reprise de conversation ; brouillon coupé ou limité par requête
   TestSpeculation    acceptation déterministe ; avec échantillonnage, loi exacte (chaîne de Markov, tirages comparés à
-                     la loi calculée) ; réglage automatique de n
+                     la loi calculée) ; réglage automatique de n (1 à 4, ou sans brouillon quand il ne paie pas)
   TestServeur        /props annonce le MTP ; draft_num_predict lu dans la requête
 
 Lancer : cd moteur && .venv/bin/python -m unittest tests.test_mtp -v
@@ -68,7 +69,8 @@ class _Miniature(unittest.TestCase):
     def arch(self, **plan) -> qwen35.Qwen35:
         plan.setdefault("contexte", 256)
         plan.setdefault("type_kv", "f32")
-        return A.ouvrir(self.g, REF, A.Plan(**plan))
+        self._derniere_arch = A.ouvrir(self.g, REF, A.Plan(**plan))
+        return self._derniere_arch
 
     def ids(self, n: int, graine: int = 3, arch=None) -> list[int]:
         return np.random.default_rng(graine).integers(0, (arch or self.arch()).vocabulaire, n).tolist()
@@ -87,6 +89,10 @@ class _Miniature(unittest.TestCase):
         ha, hb = a.extra.get(qwen35_mtp.CLE_H), b.extra.get(qwen35_mtp.CLE_H)
         self.assertEqual(ha is None, hb is None, msg)
         if ha is not None:
+            tete = getattr(getattr(self, "_derniere_arch", None), "mtp", None)
+            for e in (a, b):                          # lignes de la tête encore en attente (lot O3a) : écrites
+                if tete is not None:
+                    tete.ecrire_attente(e)
             np.testing.assert_array_equal(_np(ha), _np(hb), f"{msg} h de la tête")
             for cle in ("K", "V"):
                 np.testing.assert_array_equal(_np(a.extra[qwen35_mtp.CLE_KV][cle])[: n - 1],
@@ -203,6 +209,8 @@ class TestTete(_Miniature):
         pas = arch.etat_neuf()
         for i in ids:
             arch.avancer([i], pas)
+        for e in (un, morceaux, pas):
+            arch.mtp.ecrire_attente(e)                # lignes de la tête encore en attente (lot O3a)
         for autre in (morceaux, pas):
             np.testing.assert_allclose(_np(autre.extra[qwen35_mtp.CLE_H]), _np(un.extra[qwen35_mtp.CLE_H]),
                                        rtol=1e-5, atol=1e-6)
@@ -393,14 +401,20 @@ class TestGenerateur(_Miniature):
             neuf = GenerateurLumen(arch, "mini", 256, debut_reponse=debut, mtp=mtp, **SILENCE)
             self.assertEqual(list(neuf.generer(p2, 8, ech, set())), r2, mtp)
 
-    def test_echantillonnage_reproductible(self):
-        """Avec échantillonnage et une graine, deux générations avec MTP donnent la même sortie."""
+    def test_echantillonnage_meme_sortie(self):
+        """Avec échantillonnage et une graine : même sortie avec et sans MTP (un tirage par jeton écrit, dans l'ordre),
+        avec la vraie tête et avec la tête oracle (brouillons acceptés), et d'une génération à l'autre."""
         arch = self.arch()
         ids = self.ids(9, graine=5, arch=arch)
-        ech = Echantillonnage(temperature=0.8, top_k=40, top_p=0.95, graine=11)
-        a, _ = self._generer(arch, ids, 25, ech=ech)
-        b, _ = self._generer(arch, ids, 25, ech=ech)
-        self.assertEqual(a, b)
+        for graine in (11, 12):
+            ech = Echantillonnage(temperature=0.8, top_k=40, top_p=0.95, graine=graine)
+            sans, _ = self._generer(arch, ids, 25, ech=ech, mtp="non")
+            avec, _ = self._generer(arch, ids, 25, ech=ech)
+            self.assertEqual(avec, sans)
+            oracle = TeteOracle(sans, len(ids), {4, 9}, arch.vocabulaire)
+            par_oracle, gen = self._generer(arch, ids, 25, ech=ech, tete=oracle)
+            self.assertEqual(par_oracle, sans)
+            self.assertGreater(gen.reglage.acceptes, 5)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -498,27 +512,43 @@ class TestSpeculation(unittest.TestCase):
         self.assertGreater(np.abs(np.argmax(P, 1) - np.argmax(Q, 1)).sum(), 0)
 
     def test_reglage(self):
+        """Premiers tours : un jeton seul, puis chaque taille ; ensuite le n le plus rentable d'après les temps mesurés
+        et l'acceptation ; sans brouillon quand il ne paie pas, avec un essai tous les REESSAI tours."""
+        def tour(r, n, accepte, t_un=0.1, t_b=0.01, pente=0.01):
+            if n == 0:
+                r.noter_pas(t_un)
+            else:
+                r.noter(n, min(accepte, n), t_b * n, t_un + pente * n)
+
         r = speculation.Reglage()
         vus = []
-        for _ in range(6):                                       # premiers tours : chaque taille essayée
-            n = r.choisir()
-            vus.append(n)
-            r.noter(n, n, 0.01 * n, 0.1 + 0.01 * n)
-        self.assertEqual(sorted(vus), [2, 2, 3, 3, 4, 4])
+        for _ in range(10):
+            vus.append(r.choisir())
+            tour(r, vus[-1], 4)
+        self.assertEqual(sorted(vus), [0, 0, 1, 1, 2, 2, 3, 3, 4, 4])
         for _ in range(40):                                       # tout accepté, brouillon bon marché : le plus long
-            r.noter(4, 4, 0.04, 0.14)
+            tour(r, 4, 4)
         self.assertEqual(r.choisir(), 4)
-        lent = speculation.Reglage()
-        for n in (2, 2, 3, 3, 4, 4):
-            lent.noter(n, 0, 0.05 * n, 0.1 + 0.03 * n)
-        for _ in range(60):                                       # tout refusé : le plus court
-            lent.noter(2, 0, 0.1, 0.16)
-        self.assertEqual(lent.choisir(), 2)
-        self.assertEqual((lent.choisir(0), lent.choisir(1)), (0, 1))
+        self.assertEqual((r.choisir(0), r.choisir(1), r.choisir(2)), (0, 1, 2))
+        cher = speculation.Reglage()                              # 3 jetons et plus : vérification hors de prix
+        for n in (0, 0, 1, 1, 2, 2, 3, 3, 4, 4):
+            cher.noter_pas(0.1) if n == 0 else cher.noter(n, 1, 0.005 * n, 0.118 if n == 1 else 0.24 + 0.1 * n)
+        for _ in range(30):
+            cher.noter(1, 1, 0.005, 0.118)
+        self.assertEqual(cher.choisir(), 1)
+        lent = speculation.Reglage()                              # tout refusé : jeton par jeton, sauf les réessais
+        for n in (0, 0, 1, 1, 2, 2, 3, 3, 4, 4):
+            tour(lent, n, 0)
+        for _ in range(60):
+            tour(lent, 1, 0)
+        choix = [lent.choisir() for _ in range(2 * speculation.REESSAI)]
+        self.assertEqual(choix.count(0), 2 * speculation.REESSAI - 2)
+        self.assertEqual(sorted(set(choix)), [0, 1])
         self.assertLess(lent.alpha, 0.1)
         resume = r.resume()
         self.assertEqual(resume["acceptation"], 1.0)
-        self.assertEqual(sorted(resume["ms_verification"]), ["3", "4", "5"])
+        self.assertEqual(sorted(resume["ms_verification"]), ["1", "2", "3", "4", "5"])
+        self.assertEqual(lent.resume()["tours_sans_brouillon"], 2 * speculation.REESSAI)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -533,7 +563,7 @@ class TestServeur(_Miniature):
         serveur = Serveur(gen, Tokeniseur(self.g.meta), Gabarit(self.g.meta), self.g.meta)
         mtp = serveur.props()["lumen_mtp"]
         self.assertEqual((mtp["disponible"], mtp["actif"], mtp["couches"]), (True, True, 1))
-        self.assertIn("2 à 4", mtp["brouillon"])
+        self.assertIn("1 à 4", mtp["brouillon"])
         coupe = Serveur(GenerateurLumen(arch, "mini", 256, mtp="non", **SILENCE), Tokeniseur(self.g.meta),
                         Gabarit(self.g.meta), self.g.meta).props()["lumen_mtp"]
         self.assertEqual((coupe["disponible"], coupe["actif"]), (True, False))

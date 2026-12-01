@@ -116,15 +116,26 @@ class PoidsMlx(Poids):
         return mx.array(self.brut.reshape(self.lignes, -1))
 
 
+LIGNE_ARENE = 16384      # arène de plus de 2 Gio : lignes de 16 Kio (une dimension MLX ne dépasse pas 2³¹ − 1)
+
+
 class AreneMlx(Arene):
     """Arène F-mlx : un mx.array uint8 évalué, et une vue NumPy modifiable sur la même mémoire (mémoire unifiée) ;
-    ecrire passe par la vue, les poids pris dessus (poids_arene) sont des tranches de l'mx.array, donc sans copie."""
+    ecrire passe par la vue, les poids pris dessus (poids_arene) sont des tranches de l'mx.array, donc sans copie.
+    Au-delà de 2 Gio (lot G1 : experts lus sur le SSD, 14 Gio et plus), le tableau MLX a deux dimensions (lignes de
+    LIGNE_ARENE octets) : un poids pris dessus doit alors commencer et finir sur une ligne."""
 
     def __init__(self, octets: int, ou: str):
         super().__init__(octets, ou)
-        self.tab = mx.zeros((max(int(octets), 1),), dtype=mx.uint8)
+        n = max(int(octets), 1)
+        if n < (1 << 31) - 1:
+            self.ligne = 0
+            self.tab = mx.zeros((n,), dtype=mx.uint8)
+        else:
+            self.ligne = LIGNE_ARENE
+            self.tab = mx.zeros((-(-n // LIGNE_ARENE), LIGNE_ARENE), dtype=mx.uint8)
         mx.eval(self.tab)
-        self.vue = np.array(self.tab, copy=False)
+        self.vue = np.array(self.tab, copy=False).reshape(-1)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -199,6 +210,13 @@ def _preparer(p: PoidsMlx, puce: bool) -> tuple:
         prep = _dense_processeur(p)
     if prep[0] != "variable":
         p.prep = prep
+        if puce:
+            # Calculée tout de suite (hors d'une trace, où mx.eval est interdit) : un tableau paresseux garderait le flux
+            # MLX du fil qui l'a créé, et un jeton rejoué dans un autre fil (une requête du serveur) ne pourrait pas le
+            # calculer (« There is no Stream(gpu, n) in current thread »).
+            from .rejeu import EN_TRACE
+            if not EN_TRACE[0]:
+                mx.eval(*[a for a in prep[1:] if isinstance(a, mx.array)])
     return prep
 
 
@@ -240,6 +258,19 @@ def lin(x: mx.array, w, biais, puce: bool) -> mx.array:
             y = noyaux_gpu.gemv1(w.nom_type, x.reshape(1, -1), [prep[1]], [w.forme[0]], w.forme[1],
                                  None if biais is None else [biais])
             return y.reshape(*x.shape[:-1], w.forme[0])
+        if prep[0] == "natif" and T > 1 and v2_possible(w):
+            from . import noyaux_multi                      # lot M1 : 2 à NT_MULTI jetons, chaque ligne = gemv1
+            if T <= noyaux_multi.NT_MULTI:
+                y = noyaux_multi.gemvn(w.nom_type, x.reshape(T, -1), [prep[1]], [w.forme[0]], w.forme[1])
+                y = y if biais is None else y + biais.astype(f32)
+                return y.reshape(*x.shape[:-1], w.forme[0])
+        if (IQ4XS_LIGNES and prep[0] == "natif" and w.nom_type == "IQ4_XS" and 1 < T and x.shape[-1] % 256 == 0
+                and w.forme[1] == x.shape[-1]):
+            from . import noyaux_multi                      # lot O3a : 2 à NT_MULTI jetons, chaque ligne = noyaux.gemv
+            if T <= noyaux_multi.NT_MULTI:
+                y = noyaux_multi.gemv_iq4xs(x.reshape(T, -1), prep[1], w.forme[0], w.forme[1])
+                y = y if biais is None else y + biais.astype(f32)
+                return y.reshape(*x.shape[:-1], w.forme[0])
         if prep[0] == "natif" and T > (NT_BLOCS_AFFINE if w.nom_type in AFFINE_PUCE else _nt_max()):
             # « natif » : sur la puce seulement
             if T <= NT_PAQUETS and w.lineaire is not None:
@@ -270,6 +301,9 @@ def lin(x: mx.array, w, biais, puce: bool) -> mx.array:
     return y
 
 
+IQ4XS_LIGNES = True          # lot O3a : IQ4_XS de 2 à 5 jetons par noyaux_multi.gemv_iq4xs (RL lignes par groupe SIMD)
+
+
 def lignes_puce(w: PoidsMlx, ids: mx.array) -> mx.array:
     """get_rows d'un Poids sans rien lire sur l'hôte (jeton rejoué : les identifiants sont un tenseur de la puce) :
     lignes `ids` des octets du tenseur (mx.take), décodées par noyaux.dequantifier (valeurs float32 de ggml, bit à bit
@@ -283,9 +317,11 @@ def lignes_puce(w: PoidsMlx, ids: mx.array) -> mx.array:
         return mx.take(w.octets_mx().view(dt).reshape(w.lignes, largeur), i, axis=0).astype(f32)
     if w.nom_type not in noyaux.FORMATS_GPU or largeur % 16:
         raise NonRejouable(f"get_rows : format {w.nom_type} (largeur {largeur}) sans déquantification sur la puce")
-    octets = w.prep[1] if w.prep is not None and w.prep[0] == "natif" else getattr(w, "_octets_puce", None)
+    # Les octets calculés (vue_mx, ou une copie faite une fois) : la remise en forme se fait dans la trace, sans garder de
+    # tableau paresseux d'un fil à l'autre.
+    octets = w.vue_mx if w.vue_mx is not None else getattr(w, "_octets_puce", None)
     if octets is None:
-        octets = w._octets_puce = w.octets_mx()
+        octets = w._octets_puce = mx.array(w.brut)
     lignes = mx.take(octets.reshape(w.lignes, -1), i, axis=0)
     return noyaux.dequantifier(w.nom_type, lignes, int(i.shape[0]), largeur, f32)
 
@@ -311,7 +347,9 @@ def lin_groupe(x: mx.array, poids: Sequence, biais: Sequence, repli) -> list:
             _preparer(w, True)
     T = x.size // max(x.shape[-1], 1)
     if T != 1:
-        return repli(x, poids, biais)
+        from . import noyaux_multi                          # lot M1 : 2 à NT_MULTI jetons, chaque ligne = gemv1
+        if T > noyaux_multi.NT_MULTI:
+            return repli(x, poids, biais)
     sorties: list = [None] * len(poids)
     par_format: dict = {}
     for i, w in enumerate(poids):
@@ -325,8 +363,14 @@ def lin_groupe(x: mx.array, poids: Sequence, biais: Sequence, repli) -> list:
             lot = indices[a : a + 3]
             ws = [poids[i] for i in lot]
             tailles = [w.forme[0] for w in ws]
-            y = noyaux_gpu.gemv1(fmt, x.reshape(1, -1).astype(f32), [w.prep[1] for w in ws], tailles, x.shape[-1],
-                                 None if bs[0] is None else [biais[i].astype(f32) for i in lot])
+            if T == 1:
+                y = noyaux_gpu.gemv1(fmt, x.reshape(1, -1).astype(f32), [w.prep[1] for w in ws], tailles,
+                                     x.shape[-1], None if bs[0] is None else [biais[i].astype(f32) for i in lot])
+            else:
+                y = noyaux_multi.gemvn(fmt, x.reshape(T, -1).astype(f32), [w.prep[1] for w in ws], tailles,
+                                       x.shape[-1])
+                if bs[0] is not None:
+                    y = y + mx.concatenate([biais[i].astype(f32) for i in lot])
             debut = 0
             for i, n in zip(lot, tailles):
                 sorties[i] = y[:, debut : debut + n].reshape(*x.shape[:-1], n)
@@ -337,6 +381,75 @@ def lin_groupe(x: mx.array, poids: Sequence, biais: Sequence, repli) -> list:
         for i, s in zip(reste, autres):
             sorties[i] = s
     return sorties
+
+
+NORME_FUSIONNEE = True       # norme_lin_groupe et norme_porte_haut : RMSNorm calculée dans le GEMV d'un jeton (lot O2)
+
+
+def norme_lin_groupe(x: mx.array, wn, eps: float, poids: Sequence, biais: Sequence, repli) -> list:
+    """lin(rms_norm(x, wn, eps), poids[i], biais[i]) pour chaque i : en génération (un jeton), un lancement par format
+    (noyaux_gpu.gemv1_norme : la norme est calculée dans le GEMV) ; sinon repli(x, wn, eps, poids, biais)."""
+    from . import noyaux_gpu
+    for w in poids:
+        if isinstance(w, PoidsMlx):
+            _preparer(w, True)
+    T = x.size // max(x.shape[-1], 1)
+    K = x.shape[-1]
+    if (not NORME_FUSIONNEE or T != 1 or not isinstance(wn, mx.array) or tuple(wn.shape) != (K,)
+            or not all(v2_possible(w) and w.forme[1] == K and noyaux_gpu.norme_possible(w.nom_type, K) for w in poids)):
+        return repli(x, wn, eps, poids, biais)
+    if any(b is None for b in biais) and not all(b is None for b in biais):
+        return repli(x, wn, eps, poids, biais)
+    sorties: list = [None] * len(poids)
+    par_format: dict = {}
+    for i, w in enumerate(poids):
+        par_format.setdefault(w.nom_type, []).append(i)
+    for fmt, indices in par_format.items():
+        for a in range(0, len(indices), 3):
+            lot = indices[a : a + 3]
+            tailles = [poids[i].forme[0] for i in lot]
+            y = noyaux_gpu.gemv1_norme(fmt, x.reshape(1, K).astype(f32), wn, eps, [poids[i].prep[1] for i in lot],
+                                       tailles, K, None if biais[lot[0]] is None else [biais[i] for i in lot])
+            debut = 0
+            for i, n in zip(lot, tailles):
+                sorties[i] = y[:, debut : debut + n].reshape(*x.shape[:-1], n)
+                debut += n
+    return sorties
+
+
+def norme_porte_haut(x: mx.array, wn, eps: float, porte, haut, activation: str, repli):
+    """act(porte·n) ⊙ (haut·n), n = rms_norm(x, wn, eps) : en génération, un seul noyau qui calcule aussi la norme
+    (noyaux_gpu.gemv1_porte_haut_norme) ; sinon repli(x, wn, eps, porte, haut, activation)."""
+    from . import noyaux_gpu
+    for w in (porte, haut):
+        if isinstance(w, PoidsMlx):
+            _preparer(w, True)
+    T = x.size // max(x.shape[-1], 1)
+    K = x.shape[-1]
+    if (NORME_FUSIONNEE and T == 1 and isinstance(wn, mx.array) and tuple(wn.shape) == (K,) and v2_possible(porte)
+            and v2_possible(haut)
+            and porte.nom_type == haut.nom_type and porte.forme == haut.forme and porte.forme[1] == K
+            and noyaux_gpu.norme_possible(porte.nom_type, K)):
+        h = noyaux_gpu.gemv1_porte_haut_norme(porte.nom_type, x.reshape(1, K).astype(f32), wn, eps, porte.prep[1],
+                                              haut.prep[1], porte.forme[0], K, activation)
+        return h.reshape(*x.shape[:-1], porte.forme[0])
+    return repli(x, wn, eps, porte, haut, activation)
+
+
+PORTE_HAUT_MIXTE = True      # lot O3a : porte et haut de formats différents (ou IQ4_XS) en un noyau, 1 à 5 jetons
+
+
+def _mixte_possible(porte, haut, colonnes: int) -> bool:
+    """Porte et haut lisibles par noyaux_multi.porte_haut_mixte, et pas déjà par gemv1_porte_haut (même format v2)."""
+    from . import noyaux_multi
+    if not all(isinstance(w, PoidsMlx) and len(w.forme) == 2 and w.prep is not None and w.prep[0] == "natif"
+               for w in (porte, haut)):
+        return False
+    if porte.forme != haut.forme or porte.forme[1] != colonnes:
+        return False
+    if porte.nom_type == haut.nom_type and v2_possible(porte):
+        return False
+    return noyaux_multi.mixte_possible(porte.nom_type, haut.nom_type, colonnes)
 
 
 def porte_haut(x: mx.array, porte, haut, activation: str, repli):
@@ -352,6 +465,25 @@ def porte_haut(x: mx.array, porte, haut, activation: str, repli):
         h = noyaux_gpu.gemv1_porte_haut(porte.nom_type, x.reshape(1, -1).astype(f32), porte.prep[1], haut.prep[1],
                                         porte.forme[0], porte.forme[1], activation)
         return h.reshape(*x.shape[:-1], porte.forme[0])
+    if (T > 1 and v2_possible(porte) and v2_possible(haut) and porte.nom_type == haut.nom_type
+            and porte.forme == haut.forme and porte.forme[1] == x.shape[-1]):
+        from . import noyaux_multi                          # lot M1 : 2 à NT_MULTI jetons, chaque ligne = gemv1
+        if T <= noyaux_multi.NT_MULTI:
+            h = noyaux_multi.gemvn_porte_haut(porte.nom_type, x.reshape(T, -1).astype(f32), porte.prep[1],
+                                              haut.prep[1], porte.forme[0], porte.forme[1], activation)
+            return h.reshape(*x.shape[:-1], porte.forme[0])
+    if PORTE_HAUT_MIXTE and 1 <= T and _mixte_possible(porte, haut, x.shape[-1]):
+        # Lot O3a : porte et haut de formats différents (ou IQ4_XS), 1 à NT_MULTI jetons : un seul noyau jusqu'à
+        # MIXTE_T_MAX jetons ; au-delà, chacun son meilleur noyau, puis act(g)·u par la même expression
+        from . import noyaux_multi
+        if T <= noyaux_multi.MIXTE_T_MAX:
+            h = noyaux_multi.porte_haut_mixte(porte.nom_type, haut.nom_type, x.reshape(T, -1).astype(f32),
+                                              porte.prep[1], haut.prep[1], porte.forme[0], porte.forme[1], activation)
+            return h.reshape(*x.shape[:-1], porte.forme[0])
+        if T <= noyaux_multi.NT_MULTI:
+            x2 = x.reshape(T, -1).astype(f32)
+            h = noyaux_multi.activation_produit(lin(x2, porte, None, True), lin(x2, haut, None, True), activation)
+            return h.reshape(*x.shape[:-1], porte.forme[0])
     if (T > NT_PAQUETS and all(isinstance(w, PoidsMlx) and w.prep is not None and w.prep[0] == "natif"
                                and len(w.forme) == 2 for w in (porte, haut))
             and porte.forme == haut.forme and porte.forme[1] == x.shape[-1] and x.shape[-1] % 4 == 0
@@ -695,5 +827,18 @@ def depuis_arene(arene: AreneMlx, decalage: int, nom_type: str, forme: Sequence[
         raise ValueError(f"poids_arene : [{decalage}, {decalage + taille}) hors de l'arène de {arene.octets} octets")
     if nom_type not in DECODEURS:
         raise ValueError(f"format {nom_type} : pas de décodeur dans quants.py")
-    return PoidsMlx(arene.vue[decalage : decalage + taille], nom_type, forme, nom, variable=True,
-                    vue_mx=arene.tab[decalage : decalage + taille])
+    R = getattr(arene, "ligne", 0)
+    if not R:
+        vue_mx = arene.tab[decalage : decalage + taille]
+    elif decalage % R or taille % R:
+        raise ValueError(f"poids_arene : arène de plus de 2 Gio : décalage ({decalage}) et taille ({taille}) doivent "
+                         f"être des multiples de {R} octets")
+    else:
+        vue_mx = arene.tab[decalage // R : (decalage + taille) // R]
+    # Calculée tout de suite (une vue sur l'arène, sans copie) : une tranche paresseuse garderait le flux MLX du fil qui
+    # l'a créée, et le fil d'une requête du serveur ne pourrait pas la calculer (« There is no Stream(gpu, n) in current
+    # thread »)
+    from .rejeu import EN_TRACE
+    if not EN_TRACE[0]:
+        mx.eval(vue_mx)
+    return PoidsMlx(arene.vue[decalage : decalage + taille], nom_type, forme, nom, variable=True, vue_mx=vue_mx)

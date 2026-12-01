@@ -1,0 +1,166 @@
+{
+ "titre": "Lot O3a : séries faussées par l'échange sur le disque (gardées pour mémoire)",
+ "modeles": [
+  {
+   "modele": "hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q4_K_XL",
+   "reference": "ollama-hf.co_huihui-ai_Huihui-Qwen3.8-27B-abliterated-GGUF_UD-Q4_K_XL-20261126-210902.json",
+   "etiquette": "O3a, cache f16 (celui du serveur de Lumen)",
+   "regler": [],
+   "kv": "f16",
+   "sans_mtp": false,
+   "date": "2026-11-28T21:31:56",
+   "disponible_go": 30.6,
+   "moteur": {
+    "passes": [
+     {
+      "lecture_par_s": 119.26,
+      "generation_par_s": 4.89,
+      "lecture_jetons": 2299,
+      "echanges_pendant": 200740
+     },
+     {
+      "lecture_par_s": 155.5,
+      "generation_par_s": 3.41,
+      "lecture_jetons": 2299,
+      "echanges_pendant": 157204
+     },
+     {
+      "lecture_par_s": 143.74,
+      "generation_par_s": 4.21,
+      "lecture_jetons": 2299,
+      "echanges_pendant": 119502
+     }
+    ],
+    "chargement_s": 12.7,
+    "rejeu": null,
+    "type_kv": "f16"
+   },
+   "reference_type": "ollama",
+   "disponible_go_apres": 8.9,
+   "faussee": "la machine échangeait sur le disque pendant la mesure (4 à 5 Go par passe) : réserve de tampons de MLX non bornée"
+  },
+  {
+   "modele": "hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q4_K_XL",
+   "reference": "ollama-hf.co_huihui-ai_Huihui-Qwen3.8-27B-abliterated-GGUF_UD-Q4_K_XL-20261126-210902.json",
+   "etiquette": "O3a, cache q8_0 (celui de R0), lumen_moteur.calcul.mlx.calcul.ATTENTION_Q8=True",
+   "regler": [
+    "lumen_moteur.calcul.mlx.calcul.ATTENTION_Q8=True"
+   ],
+   "kv": "q8_0",
+   "sans_mtp": false,
+   "date": "2026-11-28T21:34:21",
+   "disponible_go": 18.2,
+   "moteur": {
+    "passes": [
+     {
+      "lecture_par_s": 150.44,
+      "generation_par_s": 2.96,
+      "lecture_jetons": 2299,
+      "echanges_pendant": 173394
+     },
+     {
+      "lecture_par_s": 134.16,
+      "generation_par_s": 2.22,
+      "lecture_jetons": 2299,
+      "echanges_pendant": 204316
+     },
+     {
+      "lecture_par_s": 114.07,
+      "generation_par_s": 4.57,
+      "lecture_jetons": 2299,
+      "echanges_pendant": 341989
+     }
+    ],
+    "chargement_s": 20.3,
+    "rejeu": null,
+    "type_kv": "q8_0"
+   },
+   "reference_type": "ollama",
+   "disponible_go_apres": 10.0,
+   "faussee": "la machine échangeait sur le disque pendant la mesure (4 à 5 Go par passe) : réserve de tampons de MLX non bornée"
+  },
+  {
+   "modele": "hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q4_K_XL",
+   "reference": "ollama-hf.co_huihui-ai_Huihui-Qwen3.8-27B-abliterated-GGUF_UD-Q4_K_XL-20261126-210902.json",
+   "etiquette": "état d'avant O3a (tout coupé), cache q8_0 comme O2, puis Ollama",
+   "regler": [
+    "lumen_moteur.calcul.mlx.calcul.ATTENTION_Q8=False",
+    "lumen_moteur.calcul.mlx.calcul.ENTREE_Q8=False",
+    "lumen_moteur.architectures.qwen35.ENTREE_FUSIONNEE=False",
+    "lumen_moteur.architectures.qwen35.CHAUFFE_PUCE=False",
+    "lumen_moteur.architectures.qwen35_mtp.ATTENTE_MAX=1",
+    "lumen_moteur.architectures.qwen35.RELAIS_PREMIER=0",
+    "lumen_moteur.calcul.mlx.projections.PORTE_HAUT_MIXTE=False",
+    "lumen_moteur.calcul.mlx.projections.IQ4XS_LIGNES=False",
+    "lumen_moteur.calcul.mlx.noyaux_multi.REGLAGES_K_ACTIFS=False",
+    "lumen_moteur.calcul.mlx.noyaux_multi.FUSION_LIGNES=False"
+   ],
+   "kv": "q8_0",
+   "sans_mtp": false,
+   "date": "2026-11-28T21:37:18",
+   "disponible_go": 20.3,
+   "moteur": {
+    "passes": [
+     {
+      "lecture_par_s": 101.73,
+      "generation_par_s": 5.67,
+      "lecture_jetons": 2299,
+      "echanges_pendant": 267405
+     },
+     {
+      "lecture_par_s": 113.99,
+      "generation_par_s": 5.26,
+      "lecture_jetons": 2299,
+      "echanges_pendant": 192452
+     },
+     {
+      "lecture_par_s": 91.95,
+      "generation_par_s": 5.59,
+      "lecture_jetons": 2299,
+      "echanges_pendant": 306410
+     }
+    ],
+    "chargement_s": 6.0,
+    "rejeu": null,
+    "type_kv": "q8_0"
+   },
+   "reference_type": "ollama",
+   "reference_mesure": {
+    "passes": [
+     {
+      "lecture_par_s": 167.69,
+      "generation_par_s": 6.95,
+      "jetons_lus": 2309,
+      "jetons_reutilises": 0
+     },
+     {
+      "lecture_par_s": 151.96,
+      "generation_par_s": 7.03,
+      "jetons_lus": 2309,
+      "jetons_reutilises": 0
+     }
+    ],
+    "options": {
+     "num_ctx": 16384,
+     "num_batch": 256
+    }
+   },
+   "meilleurs": {
+    "moteur": {
+     "lecture_par_s": 101.73,
+     "generation_par_s": 5.67
+    },
+    "reference": {
+     "lecture_par_s": 151.96,
+     "generation_par_s": 7.03
+    }
+   },
+   "rapports": {
+    "lecture_par_s": 0.669,
+    "generation_par_s": 0.807
+   },
+   "disponible_go_apres": 30.6,
+   "faussee": "la machine échangeait sur le disque pendant la mesure (4 à 5 Go par passe) : réserve de tampons de MLX non bornée"
+  }
+ ]
+}

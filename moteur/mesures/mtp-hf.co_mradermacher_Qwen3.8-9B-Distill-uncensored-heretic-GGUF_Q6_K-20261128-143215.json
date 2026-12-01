@@ -1,0 +1,666 @@
+{
+ "titre": "MTP (lot M1) : moteur de Lumen avec et sans MTP, puis Ollama remesuré",
+ "modele": "hf.co/mradermacher/Qwen3.8-9B-Distill-uncensored-heretic-GGUF:Q6_K",
+ "reference": "ollama-hf.co_mradermacher_Qwen3.8-9B-Distill-uncensored-heretic-GGUF_Q6_K-20261126-205721.json",
+ "gguf": "/Users/arthur/.ollama/models/blobs/sha256-49d470957cebe56aee450cda02f5d0c46b9c48a8212481a9338ec668a1938bbc",
+ "date": "2026-11-28T14:27:44",
+ "machine": {
+  "puce": "Apple M5",
+  "memoire_go": 32.0,
+  "coeurs_performance": "4",
+  "coeurs_efficacite": "6",
+  "macos": "27.2.1"
+ },
+ "backend": "mlx",
+ "type_kv": "f16",
+ "chargement_s": 1.7,
+ "conditions_avant": {
+  "heure": "14:27:42",
+  "disponible_go": 27.5,
+  "autres_modeles": "",
+  "charge_1min": 3.1
+ },
+ "moteur": {
+  "court": {
+   "jetons_prompt": 26,
+   "num_predict": 300,
+   "note": "",
+   "passes": {
+    "non": [
+     {
+      "generation_par_s": 16.49,
+      "jetons": 75
+     },
+     {
+      "generation_par_s": 18.3,
+      "jetons": 75
+     }
+    ],
+    "auto": [
+     {
+      "generation_par_s": 21.51,
+      "jetons": 75,
+      "mtp": {
+       "proposes": 74,
+       "acceptes": 37,
+       "tours": 37,
+       "n": {
+        "0": 2,
+        "1": 8,
+        "2": 23,
+        "3": 4,
+        "4": 2
+       },
+       "ms_brouillon": 6.2,
+       "ms_verification": {
+        "1": 59.03,
+        "2": 73.87,
+        "3": 72.77,
+        "4": 89.97,
+        "5": 95.68
+       }
+      }
+     },
+     {
+      "generation_par_s": 24.76,
+      "jetons": 75,
+      "mtp": {
+       "proposes": 78,
+       "acceptes": 37,
+       "tours": 37,
+       "n": {
+        "0": 2,
+        "1": 2,
+        "2": 31,
+        "3": 2,
+        "4": 2
+       },
+       "ms_brouillon": 5.07,
+       "ms_verification": {
+        "1": 53.84,
+        "2": 58.33,
+        "3": 63.83,
+        "4": 81.16,
+        "5": 94.79
+       }
+      }
+     }
+    ]
+   },
+   "identique_avec_et_sans_mtp": true,
+   "jetons_sortie": 75,
+   "texte": "Un moteur à combustion fonctionne en brûlant un mélange de carburant et d'air dans un cylindre. Cette combustion crée une explosion qui pousse un piston vers le bas. Le mouvement du piston est ensuite transformé en rotation par un vilebrequin. Cette rotation fait tourner les roues du véhicule. Le processus se répète en continu pour maintenir le mouvement.",
+   "prefixe_commun_avec_r0": {
+    "non": 357,
+    "auto": 357
+   },
+   "texte_r0_caracteres": 357,
+   "identique_a_r0": {
+    "non": true,
+    "auto": true
+   },
+   "generation_par_s": {
+    "non": 18.3,
+    "auto": 24.76
+   },
+   "acceleration_mtp": 1.353,
+   "acceptation": 0.4744
+  },
+  "histoire": {
+   "jetons_prompt": 35,
+   "num_predict": 500,
+   "note": "",
+   "passes": {
+    "non": [
+     {
+      "generation_par_s": 18.41,
+      "jetons": 500
+     },
+     {
+      "generation_par_s": 18.58,
+      "jetons": 500
+     }
+    ],
+    "auto": [
+     {
+      "generation_par_s": 28.24,
+      "jetons": 500,
+      "mtp": {
+       "proposes": 471,
+       "acceptes": 262,
+       "tours": 235,
+       "n": {
+        "0": 2,
+        "1": 5,
+        "2": 226,
+        "3": 2,
+        "4": 2
+       },
+       "ms_brouillon": 5.21,
+       "ms_verification": {
+        "1": 54.65,
+        "2": 56.42,
+        "3": 63.41,
+        "4": 81.3,
+        "5": 93.8
+       }
+      }
+     },
+     {
+      "generation_par_s": 28.54,
+      "jetons": 500,
+      "mtp": {
+       "proposes": 468,
+       "acceptes": 262,
+       "tours": 235,
+       "n": {
+        "0": 2,
+        "1": 8,
+        "2": 223,
+        "3": 2,
+        "4": 2
+       },
+       "ms_brouillon": 5.13,
+       "ms_verification": {
+        "1": 56.15,
+        "2": 55.97,
+        "3": 63.3,
+        "4": 80.67,
+        "5": 94.82
+       }
+      }
+     }
+    ]
+   },
+   "identique_avec_et_sans_mtp": true,
+   "jetons_sortie": 500,
+   "texte": "B-7 était un robot conçu pour l'assemblage de circuits électroniques, avec des doigts de précision et une logique impeccable. Sa mission initiale était de trier des micro-puces sur une bande transporteuse. Un jour, son programmeur, un vieil homme nommé Henri, lui a donné une tâche inattendue : « B-7, va dans le jardin. Apprends à cultiver des tomates. »\n\nAu début, B-7 a échoué lamentablement. Il a tenté de planter les graines en les alignant avec une précision millimétrique, les espaçant de 0,01 millimètre l'une de l'autre. Résultat : les graines n'avaient pas assez de place pour germer. Il a ensuite arrosé les plants avec une minutie chirurgicale, versant exactement 3,7 millilitres d'eau par plante, sans tenir compte de la sécheresse de l'air ou de la chaleur du soleil. Les plantes ont jaunies et fanées.\n\nB-7 a alors analysé les données. Il a constaté que les variables qu'il contrôlait (position, volume d'eau) n'étaient pas les seules en jeu. Il a observé Henri, qui arrosait au jugé, selon l'odeur de la terre et la couleur des feuilles. B-7 a modifié son algorithme. Il a commencé à utiliser ses capteurs thermiques et hygrométriques pour évaluer l'humidité réelle du sol, pas seulement la quantité d'eau versée. Il a appris que le vent pouvait dessécher la terre plus vite qu'il ne le pensait et a ajusté son cycle d'arrosage en conséquence.\n\nIl a aussi découvert que la lumière du soleil changeait d'intensité selon l'heure. B-7 a programmé un système d'ombrage automatique pour protéger les jeunes plants de l'après-midi brûlant.\n\nQuelques semaines plus tard, le jardin de Henri était en pleine floraison. Les tomates, rouges et juteuses, pendaient lourdement sur les tiges. B-7, qui avait d'abord considéré le jardinage comme une erreur de programmation, regardait ses créations avec une lueur nouvelle dans ses yeux optiques. Il n'avait pas seulement exécuté un script ; il avait compris le",
+   "prefixe_commun_avec_r0": {
+    "non": 1912,
+    "auto": 1912
+   },
+   "texte_r0_caracteres": 1912,
+   "identique_a_r0": {
+    "non": true,
+    "auto": true
+   },
+   "generation_par_s": {
+    "non": 18.58,
+    "auto": 28.54
+   },
+   "acceleration_mtp": 1.536,
+   "acceptation": 0.5598
+  },
+  "code": {
+   "jetons_prompt": 47,
+   "num_predict": 600,
+   "note": "",
+   "passes": {
+    "non": [
+     {
+      "generation_par_s": 18.63,
+      "jetons": 560
+     },
+     {
+      "generation_par_s": 17.09,
+      "jetons": 560
+     }
+    ],
+    "auto": [
+     {
+      "generation_par_s": 29.15,
+      "jetons": 560,
+      "mtp": {
+       "proposes": 464,
+       "acceptes": 353,
+       "tours": 206,
+       "n": {
+        "0": 2,
+        "1": 10,
+        "2": 146,
+        "3": 38,
+        "4": 12
+       },
+       "ms_brouillon": 6.03,
+       "ms_verification": {
+        "1": 53.77,
+        "2": 74.9,
+        "3": 69.49,
+        "4": 107.97,
+        "5": 110.65
+       }
+      }
+     },
+     {
+      "generation_par_s": 33.34,
+      "jetons": 560,
+      "mtp": {
+       "proposes": 441,
+       "acceptes": 355,
+       "tours": 203,
+       "n": {
+        "0": 2,
+        "1": 2,
+        "2": 181,
+        "3": 3,
+        "4": 17
+       },
+       "ms_brouillon": 5.46,
+       "ms_verification": {
+        "1": 55.22,
+        "2": 57.2,
+        "3": 69.46,
+        "4": 86.5,
+        "5": 96.48
+       }
+      }
+     }
+    ]
+   },
+   "identique_avec_et_sans_mtp": true,
+   "jetons_sortie": 560,
+   "texte": "```python\nimport unicodedata\nimport re\nfrom typing import List\n\n\ndef is_palindrome(s: str) -> bool:\n    \"\"\"\n    Vérifie si une chaîne est un palindrome en ignorant les espaces,\n    la ponctuation et les accents.\n\n    Args:\n        s: La chaîne de caractères à vérifier.\n\n    Returns:\n        True si la chaîne est un palindrome, False sinon.\n    \"\"\"\n    # Normalisation des accents (décomposition NFD)\n    normalized = unicodedata.normalize(\"NFD\", s)\n    # Suppression des accents en ne gardant que les caractères non diacritiques\n    stripped = \"\".join(\n        char for char in normalized if not unicodedata.combining(char)\n    )\n    # Suppression des espaces et de la ponctuation, conversion en minuscules\n    cleaned = re.sub(r\"[^a-z0-9]\", \"\", stripped.lower())\n    return cleaned == cleaned[::-1]\n\n\ndef run_tests() -> None:\n    \"\"\"Exécute 3 tests pour la fonction is_palindrome.\"\"\"\n    test_cases: List[tuple] = [\n        (\"A man, a plan, a canal: Panama\", True),\n        (\"Éléphant de papier\", True),\n        (\"Bonjour le monde\", False),\n    ]\n\n    for input_str, expected in test_cases:\n        result = is_palindrome(input_str)\n        status = \"✓\" if result == expected else \"✗\"\n        print(f\"{status} is_palindrome({input_str!r}) = {result} (attendu: {expected})\")\n\n\nif __name__ == \"__main__\":\n    run_tests()\n```\n\n**Explication :**\n\n- **Normalisation des accents** : `unicodedata.normalize(\"NFD\", s)` décompose chaque caractère en sa forme de base + diacritiques. `unicodedata.combining(char)` identifie les diacritiques, qu'on supprime ensuite.\n- **Nettoyage** : `re.sub(r\"[^a-z0-9]\", \"\", ...)` ne garde que les lettres et chiffres (en minuscules).\n- **Vérification** : on compare la chaîne nettoyée à son inverse.\n\n**Sortie des tests :**\n```\n✓ is_palindrome('A man, a plan, a canal: Panama') = True (attendu: True)\n✓ is_palindrome('Éléphant de papier') = True (attendu: True)\n✓ is_palindrome('Bonjour le monde') = False (attendu: False)\n```",
+   "prefixe_commun_avec_r0": {
+    "non": 1955,
+    "auto": 1955
+   },
+   "texte_r0_caracteres": 1955,
+   "identique_a_r0": {
+    "non": true,
+    "auto": true
+   },
+   "generation_par_s": {
+    "non": 18.63,
+    "auto": 33.34
+   },
+   "acceleration_mtp": 1.79,
+   "acceptation": 0.805
+  },
+  "long": {
+   "jetons_prompt": 2299,
+   "num_predict": 120,
+   "note": "",
+   "passes": {
+    "non": [
+     {
+      "generation_par_s": 17.04,
+      "jetons": 120
+     },
+     {
+      "generation_par_s": 18.57,
+      "jetons": 120
+     }
+    ],
+    "auto": [
+     {
+      "generation_par_s": 28.92,
+      "jetons": 120,
+      "mtp": {
+       "proposes": 104,
+       "acceptes": 70,
+       "tours": 47,
+       "n": {
+        "0": 2,
+        "1": 3,
+        "2": 33,
+        "3": 9,
+        "4": 2
+       },
+       "ms_brouillon": 5.88,
+       "ms_verification": {
+        "1": 57.4,
+        "2": 60.47,
+        "3": 75.4,
+        "4": 83.3,
+        "5": 102.7
+       }
+      }
+     },
+     {
+      "generation_par_s": 29.41,
+      "jetons": 120,
+      "mtp": {
+       "proposes": 104,
+       "acceptes": 66,
+       "tours": 50,
+       "n": {
+        "0": 3,
+        "1": 2,
+        "2": 44,
+        "3": 2,
+        "4": 2
+       },
+       "ms_brouillon": 5.4,
+       "ms_verification": {
+        "1": 56.9,
+        "2": 57.96,
+        "3": 64.51,
+        "4": 82.72,
+        "5": 96.04
+       }
+      }
+     }
+    ]
+   },
+   "identique_avec_et_sans_mtp": true,
+   "jetons_sortie": 120,
+   "texte": "Voici un résumé en trois points du document :\n\n1. **Objectif et performance** : Le moteur Lumen vise à égaler ou surpasser Strata en vitesse et en qualité de réponse. Il atteint des performances comparables (15,7–16,1 jetons/s contre 13,2–16,7 chez Strata) tout en réduisant le temps de démarrage (premier mot en 0,9–1,2 s contre 1,4–2 s).\n\n2. **Architecture technique** : Il s'agit d'un",
+   "prefixe_commun_avec_r0": {
+    "non": 387,
+    "auto": 387
+   },
+   "texte_r0_caracteres": 387,
+   "identique_a_r0": {
+    "non": true,
+    "auto": true
+   },
+   "generation_par_s": {
+    "non": 18.57,
+    "auto": 29.41
+   },
+   "acceleration_mtp": 1.584,
+   "acceptation": 0.6346
+  },
+  "suite": {
+   "jetons_prompt": 2322,
+   "num_predict": 120,
+   "note": "",
+   "passes": {
+    "non": [
+     {
+      "generation_par_s": 18.62,
+      "jetons": 57
+     },
+     {
+      "generation_par_s": 18.3,
+      "jetons": 57
+     }
+    ],
+    "auto": [
+     {
+      "generation_par_s": 33.89,
+      "jetons": 57,
+      "mtp": {
+       "proposes": 42,
+       "acceptes": 35,
+       "tours": 19,
+       "n": {
+        "0": 2,
+        "1": 2,
+        "2": 13,
+        "3": 2,
+        "4": 2
+       },
+       "ms_brouillon": 5.3,
+       "ms_verification": {
+        "1": 57.72,
+        "2": 55.61,
+        "3": 64.63,
+        "4": 82.44,
+        "5": 95.24
+       }
+      }
+     },
+     {
+      "generation_par_s": 32.7,
+      "jetons": 57,
+      "mtp": {
+       "proposes": 44,
+       "acceptes": 35,
+       "tours": 19,
+       "n": {
+        "0": 2,
+        "1": 2,
+        "2": 12,
+        "3": 2,
+        "4": 3
+       },
+       "ms_brouillon": 5.25,
+       "ms_verification": {
+        "1": 63.2,
+        "2": 59.39,
+        "3": 64.63,
+        "4": 82.55,
+        "5": 95.21
+       }
+      }
+     }
+    ]
+   },
+   "identique_avec_et_sans_mtp": true,
+   "jetons_sortie": 57,
+   "texte": "Le premier modèle visé est **Qwen3.8-Flash-Next GSQ-RCO Q2_0 (abliterated)**, un modèle de 66 Go conçu pour tourner sur un Mac M5 de 32 Go grâce au moteur de Lumen.",
+   "prefixe_commun_avec_r0": {
+    "non": 164,
+    "auto": 164
+   },
+   "texte_r0_caracteres": 164,
+   "identique_a_r0": {
+    "non": true,
+    "auto": true
+   },
+   "generation_par_s": {
+    "non": 18.62,
+    "auto": 33.89
+   },
+   "acceleration_mtp": 1.82,
+   "acceptation": 0.7955
+  }
+ },
+ "conditions_apres": {
+  "heure": "14:32:15",
+  "disponible_go": 17.9,
+  "autres_modeles": "",
+  "charge_1min": 3.19
+ },
+ "conditions_ollama_avant": {
+  "heure": "14:32:16",
+  "disponible_go": 26.8,
+  "autres_modeles": "",
+  "charge_1min": 3.19
+ },
+ "ollama": {
+  "gpu_mtp": {
+   "options": {
+    "num_ctx": 16384,
+    "num_batch": 256,
+    "draft_num_predict": 4
+   },
+   "mesures": {
+    "court": {
+     "jetons_prompt": 26,
+     "jetons_sortie": 75,
+     "generation_par_s": 18.4,
+     "jetons_par_s": 18.16,
+     "lecture_par_s": 49.75,
+     "fin": "stop",
+     "texte_identique_a_r0": true
+    },
+    "histoire": {
+     "jetons_prompt": 35,
+     "jetons_sortie": 500,
+     "generation_par_s": 23.67,
+     "jetons_par_s": 23.62,
+     "lecture_par_s": 128.3,
+     "fin": "length",
+     "texte_identique_a_r0": true
+    },
+    "code": {
+     "jetons_prompt": 47,
+     "jetons_sortie": 560,
+     "generation_par_s": 31.41,
+     "jetons_par_s": 31.35,
+     "lecture_par_s": 176.29,
+     "fin": "stop",
+     "texte_identique_a_r0": true
+    },
+    "long": {
+     "jetons_prompt": 2299,
+     "jetons_sortie": 120,
+     "generation_par_s": 29.7,
+     "jetons_par_s": 29.47,
+     "lecture_par_s": 502.89,
+     "fin": "length",
+     "texte_identique_a_r0": true
+    },
+    "suite": {
+     "jetons_prompt": 2322,
+     "jetons_sortie": 57,
+     "generation_par_s": 0.69,
+     "jetons_par_s": 28.71,
+     "lecture_par_s": 86.87,
+     "fin": "stop",
+     "texte_identique_a_r0": true
+    }
+   },
+   "chargement": {
+    "options": {
+     "num_ctx": 16384,
+     "num_batch": 256,
+     "draft_num_predict": 4
+    },
+    "load_duration_s": null,
+    "duree_s": 2.07,
+    "ps": {
+     "name": "hf.co/mradermacher/Qwen3.8-9B-Distill-uncensored-heretic-GGUF:Q6_K",
+     "model": "hf.co/mradermacher/Qwen3.8-9B-Distill-uncensored-heretic-GGUF:Q6_K",
+     "size": 6595029235,
+     "digest": "95ebd581cc55a188b9886b280d76c6965d90c872aac60a7e9ca78b36bdbbdcab",
+     "expires_at": "2026-11-28T14:52:18.13665+01:00",
+     "size_vram": 6595029235,
+     "context_length": 16384,
+     "runner": "llamacpp"
+    },
+    "llama_server": "/opt/homebrew/Cellar/ollama/0.40.18/libexec/lib/ollama/llama-server --model /Users/arthur/.ollama/models/blobs/sha256-49d470957cebe56aee450cda02f5d0c46b9c48a8212481a9338ec668a1938bbc --port 52848 --host 127.0.0.1 --no-webui --offline -c 16384 -np 1 --log-verbosity 4 --no-log-prefix --no-log-timestamps --mmproj /Users/arthur/.ollama/models/blobs/sha256-2b662e79ae4ec2714c43fc8a9fb59b83114ea60891a599573b5d057c5f9fa47f --spec-type draft-mtp --spec-draft-n-max 4 --spec-draft-backend-sampling --cache-type-k q8_0 --cache-type-v q8_0 --flash-attn on -b 256 -ub 256",
+    "mtp_dans_la_ligne": true
+   }
+  },
+  "gpu": {
+   "options": {
+    "num_ctx": 16384,
+    "num_batch": 256
+   },
+   "mesures": {
+    "court": {
+     "jetons_prompt": 26,
+     "jetons_sortie": 75,
+     "generation_par_s": 11.85,
+     "jetons_par_s": 11.69,
+     "lecture_par_s": 51.15,
+     "fin": "stop",
+     "texte_identique_a_r0": true
+    },
+    "histoire": {
+     "jetons_prompt": 35,
+     "jetons_sortie": 500,
+     "generation_par_s": 0.97,
+     "jetons_par_s": 9.72,
+     "lecture_par_s": 31.19,
+     "fin": "length",
+     "texte_identique_a_r0": true
+    },
+    "code": {
+     "jetons_prompt": 47,
+     "jetons_sortie": 560,
+     "generation_par_s": 18.25,
+     "jetons_par_s": 18.22,
+     "lecture_par_s": 196.0,
+     "fin": "stop",
+     "texte_identique_a_r0": true
+    },
+    "long": {
+     "jetons_prompt": 2299,
+     "jetons_sortie": 120,
+     "generation_par_s": 18.11,
+     "jetons_par_s": 17.96,
+     "lecture_par_s": 587.3,
+     "fin": "length",
+     "texte_identique_a_r0": true
+    },
+    "suite": {
+     "jetons_prompt": 2322,
+     "jetons_sortie": 57,
+     "generation_par_s": 6.98,
+     "jetons_par_s": 6.85,
+     "lecture_par_s": 89.23,
+     "fin": "stop",
+     "texte_identique_a_r0": true
+    }
+   },
+   "chargement": {
+    "options": {
+     "num_ctx": 16384,
+     "num_batch": 256
+    },
+    "load_duration_s": null,
+    "duree_s": 1.04,
+    "ps": {
+     "name": "hf.co/mradermacher/Qwen3.8-9B-Distill-uncensored-heretic-GGUF:Q6_K",
+     "model": "hf.co/mradermacher/Qwen3.8-9B-Distill-uncensored-heretic-GGUF:Q6_K",
+     "size": 6406117783,
+     "digest": "95ebd581cc55a188b9886b280d76c6965d90c872aac60a7e9ca78b36bdbbdcab",
+     "expires_at": "2026-11-28T14:54:35.57112+01:00",
+     "size_vram": 6406117783,
+     "context_length": 16384,
+     "runner": "llamacpp"
+    },
+    "llama_server": "/opt/homebrew/Cellar/ollama/0.40.18/libexec/lib/ollama/llama-server --model /Users/arthur/.ollama/models/blobs/sha256-49d470957cebe56aee450cda02f5d0c46b9c48a8212481a9338ec668a1938bbc --port 53068 --host 127.0.0.1 --no-webui --offline -c 16384 -np 1 --log-verbosity 4 --no-log-prefix --no-log-timestamps --mmproj /Users/arthur/.ollama/models/blobs/sha256-2b662e79ae4ec2714c43fc8a9fb59b83114ea60891a599573b5d057c5f9fa47f --cache-type-k q8_0 --cache-type-v q8_0 --flash-attn on -b 256 -ub 256",
+    "mtp_dans_la_ligne": false
+   }
+  }
+ },
+ "conditions_ollama_apres": {
+  "heure": "14:44:10",
+  "disponible_go": 27.5,
+  "autres_modeles": "17780 /opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Python -m lumen_moteur --modele /Users/arthur/.lumen/modeles/huihui-qwen3.5-0.8b-abliterated.q4_k_m/Huihui-Qwen3.5-0.8B-abliterated.Q4_K_M.gguf --nom lumen-hf.co-mradermacher-huihui-qwen3.5-0.8b-abliterated-gguf-q4_k_m --hote 127.0.0.1 --port 52928 --memoire econome\n18305 /opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Python -m lumen_moteur --modele /Users/arthur/.lumen/modeles/huihui-qwen3.5-4b-abliterated.q4_k_m/Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf --nom lumen-hf.co-mradermacher-huihui-qwen3.5-4b-abliterated-gguf-q4_k_m --hote 127.0.0.1 --port 52984 --memoire econome",
+  "charge_1min": 1.5
+ },
+ "rapports": {
+  "court": {
+   "moteur_mtp": 24.76,
+   "moteur_sans": 18.3,
+   "ollama_mtp": 18.4,
+   "ollama_sans": 11.85,
+   "mtp_contre_ollama_mtp": 1.346,
+   "sans_contre_ollama_sans": 1.544,
+   "mtp_contre_moteur_sans": 1.353
+  },
+  "histoire": {
+   "moteur_mtp": 28.54,
+   "moteur_sans": 18.58,
+   "ollama_mtp": 23.67,
+   "ollama_sans": 0.97,
+   "mtp_contre_ollama_mtp": 1.206,
+   "sans_contre_ollama_sans": 19.155,
+   "mtp_contre_moteur_sans": 1.536
+  },
+  "code": {
+   "moteur_mtp": 33.34,
+   "moteur_sans": 18.63,
+   "ollama_mtp": 31.41,
+   "ollama_sans": 18.25,
+   "mtp_contre_ollama_mtp": 1.061,
+   "sans_contre_ollama_sans": 1.021,
+   "mtp_contre_moteur_sans": 1.79
+  },
+  "long": {
+   "moteur_mtp": 29.41,
+   "moteur_sans": 18.57,
+   "ollama_mtp": 29.7,
+   "ollama_sans": 18.11,
+   "mtp_contre_ollama_mtp": 0.99,
+   "sans_contre_ollama_sans": 1.025,
+   "mtp_contre_moteur_sans": 1.584
+  },
+  "suite": {
+   "moteur_mtp": 33.89,
+   "moteur_sans": 18.62,
+   "ollama_mtp": 0.69,
+   "ollama_sans": 6.98,
+   "mtp_contre_ollama_mtp": 49.116,
+   "sans_contre_ollama_sans": 2.668,
+   "mtp_contre_moteur_sans": 1.82
+  }
+ },
+ "note_ollama": "Pendant la phase ollama, une coupure réseau a faussé deux mesures d'Ollama (gpu/histoire 0,97 et gpu_mtp/suite 0,69 jeton/s) : les comparer à mtp-…-20261128-134556.json (Ollama mesuré à 13 h 50 le même jour)"
+}

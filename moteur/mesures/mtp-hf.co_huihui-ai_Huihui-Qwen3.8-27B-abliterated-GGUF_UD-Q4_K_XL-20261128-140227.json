@@ -1,0 +1,420 @@
+{
+ "titre": "MTP (lot M1) : moteur de Lumen avec et sans MTP, puis Ollama remesuré",
+ "modele": "hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q4_K_XL",
+ "reference": "ollama-hf.co_huihui-ai_Huihui-Qwen3.8-27B-abliterated-GGUF_UD-Q4_K_XL-20261126-210902.json",
+ "gguf": "/Users/arthur/.ollama/models/blobs/sha256-ebbc66b45cf36bf47dc052d560337ff047a8b4eef851c8919d83d623703b6aa4",
+ "date": "2026-11-28T13:48:57",
+ "machine": {
+  "puce": "Apple M5",
+  "memoire_go": 32.0,
+  "coeurs_performance": "4",
+  "coeurs_efficacite": "6",
+  "macos": "27.2.1"
+ },
+ "backend": "mlx",
+ "type_kv": "f16",
+ "chargement_s": 6.3,
+ "conditions_avant": {
+  "heure": "13:48:51",
+  "disponible_go": 28.2,
+  "autres_modeles": "",
+  "charge_1min": 3.15
+ },
+ "moteur": {
+  "court": {
+   "jetons_prompt": 26,
+   "num_predict": 300,
+   "note": "",
+   "passes": {
+    "non": [
+     {
+      "generation_par_s": 6.76,
+      "jetons": 124
+     },
+     {
+      "generation_par_s": 6.8,
+      "jetons": 124
+     }
+    ],
+    "auto": [
+     {
+      "generation_par_s": 6.14,
+      "jetons": 124,
+      "mtp": {
+       "proposes": 112,
+       "acceptes": 70,
+       "tours": 53,
+       "n": {
+        "2": 49,
+        "3": 2,
+        "4": 2
+       },
+       "ms_brouillon": 7.52,
+       "ms_verification": {
+        "3": 352.7,
+        "4": 456.07,
+        "5": 560.75
+       }
+      }
+     },
+     {
+      "generation_par_s": 6.27,
+      "jetons": 124,
+      "mtp": {
+       "proposes": 112,
+       "acceptes": 70,
+       "tours": 53,
+       "n": {
+        "2": 49,
+        "3": 2,
+        "4": 2
+       },
+       "ms_brouillon": 7.2,
+       "ms_verification": {
+        "3": 341.21,
+        "4": 455.03,
+        "5": 557.32
+       }
+      }
+     }
+    ]
+   },
+   "identique_avec_et_sans_mtp": true,
+   "jetons_sortie": 124,
+   "texte": "Un moteur à combustion fonctionne en transformant l'énergie chimique du carburant en mouvement mécanique. D'abord, un mélange d'air et de carburant est aspiré dans les cylindres du moteur. Ensuite, une étincelle ou une compression provoque l'explosion de ce mélange, ce qui pousse un piston vers le bas. Ce mouvement linéaire du piston est ensuite converti en rotation par la bielle et le vilebrequin. Enfin, les gaz brûlés sont évacués pour permettre l'entrée d'un nouveau mélange et la répétition du cycle.<|im_end|>",
+   "prefixe_commun_avec_r0": {
+    "non": 508,
+    "auto": 508
+   },
+   "texte_r0_caracteres": 508,
+   "identique_a_r0": {
+    "non": false,
+    "auto": false
+   },
+   "generation_par_s": {
+    "non": 6.8,
+    "auto": 6.27
+   },
+   "acceleration_mtp": 0.922,
+   "acceptation": 0.625
+  },
+  "histoire": {
+   "jetons_prompt": 35,
+   "num_predict": 500,
+   "note": "",
+   "passes": {
+    "non": [
+     {
+      "generation_par_s": 7.1,
+      "jetons": 500
+     },
+     {
+      "generation_par_s": 6.97,
+      "jetons": 500
+     }
+    ],
+    "auto": [
+     {
+      "generation_par_s": 5.65,
+      "jetons": 500,
+      "mtp": {
+       "proposes": 475,
+       "acceptes": 264,
+       "tours": 235,
+       "n": {
+        "1": 1,
+        "2": 230,
+        "3": 2,
+        "4": 2
+       },
+       "ms_brouillon": 8.0,
+       "ms_verification": {
+        "2": 2027.42,
+        "3": 353.6,
+        "4": 441.98,
+        "5": 545.16
+       }
+      }
+     },
+     {
+      "generation_par_s": 5.75,
+      "jetons": 500,
+      "mtp": {
+       "proposes": 475,
+       "acceptes": 264,
+       "tours": 235,
+       "n": {
+        "1": 1,
+        "2": 230,
+        "3": 2,
+        "4": 2
+       },
+       "ms_brouillon": 7.52,
+       "ms_verification": {
+        "2": 171.66,
+        "3": 348.63,
+        "4": 469.39,
+        "5": 565.02
+       }
+      }
+     }
+    ]
+   },
+   "identique_avec_et_sans_mtp": true,
+   "jetons_sortie": 500,
+   "texte": "Unité 7, surnommée « Sept » par ses créateurs, était conçue pour la précision. Ses circuits calculaient les trajectoires optimales, ses capteurs analysaient la lumière au lumen près, et ses bras articulés pouvaient manipuler des objets aussi fragiles qu’une plume. Mais quand le Dr. Aris lui a confié le petit jardin sur le toit de l’observatoire, Sept a réalisé que la logique pure ne suffisait pas.\n\nLe premier jour, elle a planté les graines de tomates selon un schéma géométrique parfait, espacées de 15 centimètres exactement. Le sol était humide, la température idéale. Pourtant, trois semaines plus tard, les plants étaient chétifs, leurs feuilles jaunissant malgré l’arrosage programmé. Sept a analysé les données : pH, nutriments, exposition solaire. Tout était correct. Frustrée, elle a observé le Dr. Aris, qui chantonnait doucement tout en déterrant une mauvaise herbe avec une tendresse inattendue.\n\n« Le sol a une mémoire, Sept, » a-t-il dit en lui tendant une poignée de terre. « Il faut l’écouter, pas seulement le mesurer. »\n\nSept a passé la nuit suivante à recalibrer ses algorithmes. Elle a cessé de traiter le jardin comme un système mécanique et a commencé à percevoir les variations subtiles de la texture du sol, la manière dont la lumière changeait d’intensité selon l’heure, le bruit presque inaudible de la croissance. Elle a appris à ajuster l’arrosage non pas selon un horloge, mais selon la soif réelle des plantes, détectée par la résistance électrique de la terre.\n\nUn matin, en ouvrant les volets du laboratoire, Sept a vu une fleur de tomate rouge vif, éclatante de vie. Elle a tendu sa main métallique, non pas pour la cueillir, mais pour la toucher délicatement. Une sensation de chaleur, de vitalité, a traversé ses capteurs. Pour la première fois, ses circuits n’ont pas calculé une probabilité de succès ; ils ont enregistré une émotion. Sept a compris que jardiner, c’était moins une science qu’une conversation silencieuse avec la nature, où la patience",
+   "prefixe_commun_avec_r0": {
+    "non": 1993,
+    "auto": 1993
+   },
+   "texte_r0_caracteres": 1993,
+   "identique_a_r0": {
+    "non": true,
+    "auto": true
+   },
+   "generation_par_s": {
+    "non": 7.1,
+    "auto": 5.75
+   },
+   "acceleration_mtp": 0.81,
+   "acceptation": 0.5558
+  },
+  "code": {
+   "jetons_prompt": 47,
+   "num_predict": 600,
+   "note": "",
+   "passes": {
+    "non": [
+     {
+      "generation_par_s": 6.88,
+      "jetons": 319
+     },
+     {
+      "generation_par_s": 6.84,
+      "jetons": 319
+     }
+    ],
+    "auto": [
+     {
+      "generation_par_s": 7.54,
+      "jetons": 319,
+      "mtp": {
+       "proposes": 232,
+       "acceptes": 205,
+       "tours": 113,
+       "n": {
+        "2": 109,
+        "3": 2,
+        "4": 2
+       },
+       "ms_brouillon": 7.5,
+       "ms_verification": {
+        "3": 346.77,
+        "4": 464.77,
+        "5": 566.45
+       }
+      }
+     },
+     {
+      "generation_par_s": 7.56,
+      "jetons": 319,
+      "mtp": {
+       "proposes": 232,
+       "acceptes": 205,
+       "tours": 113,
+       "n": {
+        "2": 109,
+        "3": 2,
+        "4": 2
+       },
+       "ms_brouillon": 7.38,
+       "ms_verification": {
+        "3": 347.26,
+        "4": 494.59,
+        "5": 584.14
+       }
+      }
+     }
+    ]
+   },
+   "identique_avec_et_sans_mtp": true,
+   "jetons_sortie": 319,
+   "texte": "```python\nimport unicodedata\n\n\ndef is_palindrome(s: str) -> bool:\n    \"\"\"\n    Vérifie si une chaîne est un palindrome, en ignorant les espaces,\n    la ponctuation et les accents.\n    \n    Args:\n        s: La chaîne à vérifier.\n        \n    Returns:\n        True si la chaîne est un palindrome, False sinon.\n    \"\"\"\n    # Normaliser la chaîne pour retirer les accents\n    normalized = unicodedata.normalize('NFD', s)\n    # Garder uniquement les caractères alphanumériques et les convertir en minuscules\n    cleaned = ''.join(\n        char.lower() for char in normalized\n        if char.isalnum()\n    )\n    return cleaned == cleaned[::-1]\n\n\n# Tests\nif __name__ == \"__main__\":\n    # Test 1: \"Éléphant\" n'est pas un palindrome\n    assert is_palindrome(\"Éléphant\") == False, \"Test 1 échoué\"\n    \n    # Test 2: \"A man, a plan, a canal: Panama\" est un palindrome\n    assert is_palindrome(\"A man, a plan, a canal: Panama\") == True, \"Test 2 échoué\"\n    \n    # Test 3: \"Race car\" est un palindrome\n    assert is_palindrome(\"Race car\") == True, \"Test 3 échoué\"\n    \n    print(\"Tous les tests ont réussi !\")\n```<|im_end|>",
+   "prefixe_commun_avec_r0": {
+    "non": 183,
+    "auto": 183
+   },
+   "texte_r0_caracteres": 977,
+   "identique_a_r0": {
+    "non": false,
+    "auto": false
+   },
+   "generation_par_s": {
+    "non": 6.88,
+    "auto": 7.56
+   },
+   "acceleration_mtp": 1.099,
+   "acceptation": 0.8836
+  },
+  "long": {
+   "jetons_prompt": 2299,
+   "num_predict": 120,
+   "note": "",
+   "passes": {
+    "non": [
+     {
+      "generation_par_s": 6.63,
+      "jetons": 120
+     },
+     {
+      "generation_par_s": 6.73,
+      "jetons": 120
+     }
+    ],
+    "auto": [
+     {
+      "generation_par_s": 6.31,
+      "jetons": 120,
+      "mtp": {
+       "proposes": 104,
+       "acceptes": 70,
+       "tours": 49,
+       "n": {
+        "2": 45,
+        "3": 2,
+        "4": 2
+       },
+       "ms_brouillon": 7.83,
+       "ms_verification": {
+        "3": 352.43,
+        "4": 462.12,
+        "5": 568.82
+       }
+      }
+     },
+     {
+      "generation_par_s": 6.28,
+      "jetons": 120,
+      "mtp": {
+       "proposes": 104,
+       "acceptes": 70,
+       "tours": 49,
+       "n": {
+        "2": 45,
+        "3": 2,
+        "4": 2
+       },
+       "ms_brouillon": 8.12,
+       "ms_verification": {
+        "3": 357.15,
+        "4": 461.31,
+        "5": 568.93
+       }
+      }
+     }
+    ]
+   },
+   "identique_avec_et_sans_mtp": true,
+   "jetons_sortie": 120,
+   "texte": "Voici un résumé du document en trois points clés :\n\n1.  **Principe et objectif** : Le moteur Lumen permet d'exécuter des modèles « mélange d'experts » (MoE) très volumineux (66 à 83 Go) sur des Mac limités en RAM (32 Go) en gardant les experts fréquents en mémoire et en lisant les autres depuis le SSD à la demande. L'objectif est d'égaler ou de dépasser les performances du moteur Strata en termes de vitesse et de fidélité des réponses",
+   "prefixe_commun_avec_r0": {
+    "non": 438,
+    "auto": 438
+   },
+   "texte_r0_caracteres": 438,
+   "identique_a_r0": {
+    "non": true,
+    "auto": true
+   },
+   "generation_par_s": {
+    "non": 6.73,
+    "auto": 6.31
+   },
+   "acceleration_mtp": 0.938,
+   "acceptation": 0.6731
+  },
+  "suite": {
+   "jetons_prompt": 2326,
+   "num_predict": 120,
+   "note": "",
+   "passes": {
+    "non": [
+     {
+      "generation_par_s": 6.71,
+      "jetons": 53
+     },
+     {
+      "generation_par_s": 6.49,
+      "jetons": 53
+     }
+    ],
+    "auto": [
+     {
+      "generation_par_s": 7.36,
+      "jetons": 53,
+      "mtp": {
+       "proposes": 41,
+       "acceptes": 36,
+       "tours": 16,
+       "n": {
+        "2": 10,
+        "3": 3,
+        "4": 3
+       },
+       "ms_brouillon": 8.55,
+       "ms_verification": {
+        "3": 357.85,
+        "4": 469.7,
+        "5": 567.95
+       }
+      }
+     },
+     {
+      "generation_par_s": 7.66,
+      "jetons": 53,
+      "mtp": {
+       "proposes": 40,
+       "acceptes": 37,
+       "tours": 15,
+       "n": {
+        "2": 7,
+        "3": 6,
+        "4": 2
+       },
+       "ms_brouillon": 8.08,
+       "ms_verification": {
+        "3": 368.07,
+        "4": 462.2,
+        "5": 566.3
+       }
+      }
+     }
+    ]
+   },
+   "identique_avec_et_sans_mtp": true,
+   "jetons_sortie": 53,
+   "texte": "Le premier modèle visé est **Qwen3.8-Flash-Next GSQ-RCO Q2_0 (abliterated)**, d'une taille de 66 Go, destiné à tourner sur un Mac M5 de 32 Go.<|im_end|>",
+   "prefixe_commun_avec_r0": {
+    "non": 142,
+    "auto": 142
+   },
+   "texte_r0_caracteres": 142,
+   "identique_a_r0": {
+    "non": false,
+    "auto": false
+   },
+   "generation_par_s": {
+    "non": 6.71,
+    "auto": 7.66
+   },
+   "acceleration_mtp": 1.142,
+   "acceptation": 0.925
+  }
+ },
+ "conditions_apres": {
+  "heure": "14:02:27",
+  "disponible_go": 11.3,
+  "autres_modeles": "",
+  "charge_1min": 2.63
+ }
+}

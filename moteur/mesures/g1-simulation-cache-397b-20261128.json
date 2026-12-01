@@ -1,0 +1,21 @@
+{
+ "trace": "/private/tmp/claude-501/-Users-arthur-Documents-projet-interface-ia/64b4ac7f-bda7-480b-8d52-9f1ab06b7266/scratchpad/g1/trace-397b-20261128-223400.npz",
+ "acces": 88200,
+ "taux": {
+  "lru@3700": 0.5371,
+  "mixte@3700": 0.5392,
+  "lfu@3700": 0.5526,
+  "lru@4250": 0.563,
+  "mixte@4250": 0.5646,
+  "lfu@4250": 0.5829,
+  "lru@4500": 0.5735,
+  "mixte@4500": 0.5749,
+  "lfu@4500": 0.596
+ },
+ "rappel_prediction": {
+  "4": 0.371,
+  "8": 0.662,
+  "10": 0.758,
+  "16": 0.892
+ }
+}

@@ -1,0 +1,902 @@
+{
+ "titre": "Lot O2 : génération sur la puce contre la référence remesurée juste après",
+ "modeles": [
+  {
+   "modele": "huihui_ai/qwen2.5-coder-abliterate:7b",
+   "reference": "ollama-huihui_ai_qwen2.5-coder-abliterate_7b-20261126-204921.json",
+   "date": "2026-11-28T19:18:04",
+   "disponible_go": 26.2,
+   "moteur": {
+    "passes": [
+     {
+      "lecture_par_s": 858.29,
+      "generation_par_s": 25.58,
+      "lecture_jetons": 2296
+     },
+     {
+      "lecture_par_s": 860.85,
+      "generation_par_s": 25.93,
+      "lecture_jetons": 2296
+     },
+     {
+      "lecture_par_s": 851.23,
+      "generation_par_s": 25.92,
+      "lecture_jetons": 2296
+     }
+    ],
+    "chargement_s": 0.7,
+    "rejeu": true,
+    "anticipation_reussis": null
+   },
+   "reference_type": "ollama",
+   "reference_mesure": {
+    "passes": [
+     {
+      "lecture_par_s": 639.27,
+      "generation_par_s": 25.8,
+      "jetons_lus": 2313,
+      "jetons_reutilises": 0
+     },
+     {
+      "lecture_par_s": 629.43,
+      "generation_par_s": 25.61,
+      "jetons_lus": 2307,
+      "jetons_reutilises": 6
+     }
+    ],
+    "options": {
+     "num_ctx": 16384,
+     "num_batch": 256
+    }
+   },
+   "meilleurs": {
+    "moteur": {
+     "lecture_par_s": 860.85,
+     "generation_par_s": 25.93
+    },
+    "reference": {
+     "lecture_par_s": 639.27,
+     "generation_par_s": 25.8
+    }
+   },
+   "rapports": {
+    "lecture_par_s": 1.347,
+    "generation_par_s": 1.005
+   }
+  },
+  {
+   "modele": "WhiteRabbitNeo/WhiteRabbitNeo-2.5-Qwen-2.5-Coder-7B:latest",
+   "reference": "ollama-WhiteRabbitNeo_WhiteRabbitNeo-2.5-Qwen-2.5-Coder-7B_latest-20261126-205329.json",
+   "date": "2026-11-28T19:18:43",
+   "disponible_go": 24.6,
+   "moteur": {
+    "passes": [
+     {
+      "lecture_par_s": 874.18,
+      "generation_par_s": 24.79,
+      "lecture_jetons": 2297
+     },
+     {
+      "lecture_par_s": 881.04,
+      "generation_par_s": 26.61,
+      "lecture_jetons": 2297
+     },
+     {
+      "lecture_par_s": 881.74,
+      "generation_par_s": 26.6,
+      "lecture_jetons": 2297
+     }
+    ],
+    "chargement_s": 1.0,
+    "rejeu": true,
+    "anticipation_reussis": null
+   },
+   "reference_type": "ollama",
+   "reference_mesure": {
+    "passes": [
+     {
+      "lecture_par_s": 700.17,
+      "generation_par_s": 25.68,
+      "jetons_lus": 2314,
+      "jetons_reutilises": 0
+     },
+     {
+      "lecture_par_s": 697.32,
+      "generation_par_s": 25.77,
+      "jetons_lus": 2308,
+      "jetons_reutilises": 6
+     }
+    ],
+    "options": {
+     "num_ctx": 16384,
+     "num_batch": 256
+    }
+   },
+   "meilleurs": {
+    "moteur": {
+     "lecture_par_s": 881.74,
+     "generation_par_s": 26.61
+    },
+    "reference": {
+     "lecture_par_s": 700.17,
+     "generation_par_s": 25.77
+    }
+   },
+   "rapports": {
+    "lecture_par_s": 1.259,
+    "generation_par_s": 1.033
+   }
+  },
+  {
+   "modele": "mon-ia:latest",
+   "reference": "ollama-mon-ia_latest-20261126-205428.json",
+   "date": "2026-11-28T19:19:18",
+   "disponible_go": 22.2,
+   "moteur": {
+    "passes": [
+     {
+      "lecture_par_s": 872.04,
+      "generation_par_s": 26.52,
+      "lecture_jetons": 2297
+     },
+     {
+      "lecture_par_s": 869.61,
+      "generation_par_s": 26.59,
+      "lecture_jetons": 2297
+     },
+     {
+      "lecture_par_s": 878.0,
+      "generation_par_s": 26.43,
+      "lecture_jetons": 2297
+     }
+    ],
+    "chargement_s": 0.5,
+    "rejeu": true,
+    "anticipation_reussis": null
+   },
+   "reference_type": "ollama",
+   "reference_mesure": {
+    "passes": [
+     {
+      "lecture_par_s": 702.34,
+      "generation_par_s": 25.68,
+      "jetons_lus": 2314,
+      "jetons_reutilises": 0
+     },
+     {
+      "lecture_par_s": 705.1,
+      "generation_par_s": 25.79,
+      "jetons_lus": 2308,
+      "jetons_reutilises": 6
+     }
+    ],
+    "options": {
+     "num_ctx": 16384,
+     "num_batch": 256
+    }
+   },
+   "meilleurs": {
+    "moteur": {
+     "lecture_par_s": 878.0,
+     "generation_par_s": 26.59
+    },
+    "reference": {
+     "lecture_par_s": 705.1,
+     "generation_par_s": 25.79
+    }
+   },
+   "rapports": {
+    "lecture_par_s": 1.245,
+    "generation_par_s": 1.031
+   }
+  },
+  {
+   "modele": "hf.co/BaronSecurity/Cybersecurity-BaronLLM_Offensive_Security_LLM_Q6_K_GGUF:latest",
+   "reference": "ollama-hf.co_BaronSecurity_Cybersecurity-BaronLLM_Offensive_Security_LLM_Q6_K_GGUF_latest-20261126-205526.json",
+   "date": "2026-11-28T19:19:51",
+   "disponible_go": 21.8,
+   "moteur": {
+    "passes": [
+     {
+      "lecture_par_s": 616.86,
+      "generation_par_s": 18.54,
+      "lecture_jetons": 2293
+     },
+     {
+      "lecture_par_s": 624.03,
+      "generation_par_s": 18.66,
+      "lecture_jetons": 2293
+     },
+     {
+      "lecture_par_s": 624.61,
+      "generation_par_s": 18.73,
+      "lecture_jetons": 2293
+     }
+    ],
+    "chargement_s": 1.5,
+    "rejeu": true,
+    "anticipation_reussis": null
+   },
+   "reference_type": "ollama",
+   "reference_mesure": {
+    "passes": [
+     {
+      "lecture_par_s": 605.14,
+      "generation_par_s": 18.7,
+      "jetons_lus": 2304,
+      "jetons_reutilises": 0
+     },
+     {
+      "lecture_par_s": 599.54,
+      "generation_par_s": 18.72,
+      "jetons_lus": 2296,
+      "jetons_reutilises": 8
+     }
+    ],
+    "options": {
+     "num_ctx": 16384,
+     "num_batch": 256
+    }
+   },
+   "meilleurs": {
+    "moteur": {
+     "lecture_par_s": 624.61,
+     "generation_par_s": 18.73
+    },
+    "reference": {
+     "lecture_par_s": 605.14,
+     "generation_par_s": 18.72
+    }
+   },
+   "rapports": {
+    "lecture_par_s": 1.032,
+    "generation_par_s": 1.001
+   }
+  },
+  {
+   "modele": "hf.co/mradermacher/Qwen3.8-9B-Distill-uncensored-heretic-GGUF:Q6_K",
+   "reference": "ollama-hf.co_mradermacher_Qwen3.8-9B-Distill-uncensored-heretic-GGUF_Q6_K-20261126-205721.json",
+   "date": "2026-11-28T19:20:37",
+   "disponible_go": 24.8,
+   "moteur": {
+    "passes": [
+     {
+      "lecture_par_s": 621.16,
+      "generation_par_s": 17.36,
+      "lecture_jetons": 2299
+     },
+     {
+      "lecture_par_s": 629.39,
+      "generation_par_s": 18.22,
+      "lecture_jetons": 2299
+     },
+     {
+      "lecture_par_s": 631.31,
+      "generation_par_s": 18.01,
+      "lecture_jetons": 2299
+     }
+    ],
+    "chargement_s": 1.7,
+    "rejeu": null,
+    "anticipation_reussis": null
+   },
+   "reference_type": "ollama",
+   "reference_mesure": {
+    "passes": [
+     {
+      "lecture_par_s": 579.15,
+      "generation_par_s": 17.63,
+      "jetons_lus": 2317,
+      "jetons_reutilises": 0
+     },
+     {
+      "lecture_par_s": 580.38,
+      "generation_par_s": 17.65,
+      "jetons_lus": 2317,
+      "jetons_reutilises": 0
+     }
+    ],
+    "options": {
+     "num_ctx": 16384,
+     "num_batch": 256
+    }
+   },
+   "meilleurs": {
+    "moteur": {
+     "lecture_par_s": 631.31,
+     "generation_par_s": 18.22
+    },
+    "reference": {
+     "lecture_par_s": 580.38,
+     "generation_par_s": 17.65
+    }
+   },
+   "rapports": {
+    "lecture_par_s": 1.088,
+    "generation_par_s": 1.032
+   }
+  },
+  {
+   "modele": "hf.co/HauhauCS/Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced:Q4_K_M",
+   "reference": "ollama-hf.co_HauhauCS_Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced_Q4_K_M-20261126-210145.json",
+   "date": "2026-11-28T19:21:25",
+   "disponible_go": 27.1,
+   "moteur": {
+    "passes": [
+     {
+      "lecture_par_s": 459.86,
+      "generation_par_s": 15.0,
+      "lecture_jetons": 2296
+     },
+     {
+      "lecture_par_s": 464.64,
+      "generation_par_s": 15.08,
+      "lecture_jetons": 2296
+     },
+     {
+      "lecture_par_s": 466.04,
+      "generation_par_s": 14.52,
+      "lecture_jetons": 2296
+     }
+    ],
+    "chargement_s": 1.7,
+    "rejeu": true,
+    "anticipation_reussis": null
+   },
+   "reference_type": "ollama",
+   "reference_mesure": {
+    "passes": [
+     {
+      "lecture_par_s": 381.78,
+      "generation_par_s": 14.51,
+      "jetons_lus": 2312,
+      "jetons_reutilises": 0
+     },
+     {
+      "lecture_par_s": 383.12,
+      "generation_par_s": 14.51,
+      "jetons_lus": 2312,
+      "jetons_reutilises": 0
+     }
+    ],
+    "options": {
+     "num_ctx": 16384,
+     "num_batch": 256
+    }
+   },
+   "meilleurs": {
+    "moteur": {
+     "lecture_par_s": 466.04,
+     "generation_par_s": 15.08
+    },
+    "reference": {
+     "lecture_par_s": 383.12,
+     "generation_par_s": 14.51
+    }
+   },
+   "rapports": {
+    "lecture_par_s": 1.216,
+    "generation_par_s": 1.039
+   }
+  },
+  {
+   "modele": "hf.co/HauhauCS/Gemma4-26B-A4B-QAT-Uncensored-HauhauCS-Balanced-MTP:Q4_K_M",
+   "reference": "ollama-hf.co_HauhauCS_Gemma4-26B-A4B-QAT-Uncensored-HauhauCS-Balanced-MTP_Q4_K_M-20261126-210632.json",
+   "date": "2026-11-28T19:22:26",
+   "disponible_go": 25.2,
+   "moteur": {
+    "passes": [
+     {
+      "lecture_par_s": 257.5,
+      "generation_par_s": 16.86,
+      "lecture_jetons": 2296
+     },
+     {
+      "lecture_par_s": 591.24,
+      "generation_par_s": 36.87,
+      "lecture_jetons": 2296
+     },
+     {
+      "lecture_par_s": 873.28,
+      "generation_par_s": 36.67,
+      "lecture_jetons": 2296
+     }
+    ],
+    "chargement_s": 6.1,
+    "rejeu": true,
+    "anticipation_reussis": null
+   },
+   "reference_type": "ollama",
+   "reference_mesure": {
+    "passes": [
+     {
+      "lecture_par_s": 815.15,
+      "generation_par_s": 37.91,
+      "jetons_lus": 2312,
+      "jetons_reutilises": 0
+     },
+     {
+      "lecture_par_s": 820.41,
+      "generation_par_s": 37.89,
+      "jetons_lus": 2312,
+      "jetons_reutilises": 0
+     }
+    ],
+    "options": {
+     "num_ctx": 16384,
+     "num_batch": 1024
+    }
+   },
+   "meilleurs": {
+    "moteur": {
+     "lecture_par_s": 873.28,
+     "generation_par_s": 36.87
+    },
+    "reference": {
+     "lecture_par_s": 820.41,
+     "generation_par_s": 37.91
+    }
+   },
+   "rapports": {
+    "lecture_par_s": 1.064,
+    "generation_par_s": 0.973
+   }
+  },
+  {
+   "modele": "inkling-2-mini-uncensored:q4_k",
+   "reference": "ollama-inkling-2-mini-uncensored_q4_k-20261126-211609.json",
+   "date": "2026-11-28T19:23:13",
+   "disponible_go": 27.7,
+   "moteur": {
+    "passes": [
+     {
+      "lecture_par_s": 66.38,
+      "generation_par_s": 14.48,
+      "lecture_jetons": 2299
+     },
+     {
+      "lecture_par_s": 179.7,
+      "generation_par_s": 19.86,
+      "lecture_jetons": 2299
+     },
+     {
+      "lecture_par_s": 188.77,
+      "generation_par_s": 20.35,
+      "lecture_jetons": 2299
+     }
+    ],
+    "chargement_s": 4.9,
+    "rejeu": true,
+    "anticipation_reussis": null
+   },
+   "reference_type": "ollama",
+   "reference_mesure": {
+    "passes": [
+     {
+      "lecture_par_s": 196.24,
+      "generation_par_s": 21.37,
+      "jetons_lus": 2311,
+      "jetons_reutilises": 0
+     },
+     {
+      "lecture_par_s": 198.16,
+      "generation_par_s": 21.33,
+      "jetons_lus": 2311,
+      "jetons_reutilises": 0
+     }
+    ],
+    "options": {
+     "num_ctx": 16384,
+     "num_batch": 1024
+    }
+   },
+   "meilleurs": {
+    "moteur": {
+     "lecture_par_s": 188.77,
+     "generation_par_s": 20.35
+    },
+    "reference": {
+     "lecture_par_s": 198.16,
+     "generation_par_s": 21.37
+    }
+   },
+   "rapports": {
+    "lecture_par_s": 0.953,
+    "generation_par_s": 0.952
+   }
+  },
+  {
+   "modele": "hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q4_K_XL",
+   "reference": "ollama-hf.co_huihui-ai_Huihui-Qwen3.8-27B-abliterated-GGUF_UD-Q4_K_XL-20261126-210902.json",
+   "date": "2026-11-28T19:25:10",
+   "disponible_go": 28.1,
+   "moteur": {
+    "passes": [
+     {
+      "lecture_par_s": 121.26,
+      "generation_par_s": 6.11,
+      "lecture_jetons": 2299
+     },
+     {
+      "lecture_par_s": 184.71,
+      "generation_par_s": 6.8,
+      "lecture_jetons": 2299
+     },
+     {
+      "lecture_par_s": 192.13,
+      "generation_par_s": 6.85,
+      "lecture_jetons": 2299
+     }
+    ],
+    "chargement_s": 5.8,
+    "rejeu": null,
+    "anticipation_reussis": null
+   },
+   "reference_type": "ollama",
+   "reference_mesure": {
+    "passes": [
+     {
+      "lecture_par_s": 165.2,
+      "generation_par_s": 7.06,
+      "jetons_lus": 2317,
+      "jetons_reutilises": 0
+     },
+     {
+      "lecture_par_s": 165.38,
+      "generation_par_s": 7.07,
+      "jetons_lus": 2317,
+      "jetons_reutilises": 0
+     }
+    ],
+    "options": {
+     "num_ctx": 16384,
+     "num_batch": 256
+    }
+   },
+   "meilleurs": {
+    "moteur": {
+     "lecture_par_s": 192.13,
+     "generation_par_s": 6.85
+    },
+    "reference": {
+     "lecture_par_s": 165.38,
+     "generation_par_s": 7.07
+    }
+   },
+   "rapports": {
+    "lecture_par_s": 1.162,
+    "generation_par_s": 0.969
+   }
+  },
+  {
+   "modele": "qwen3:0.6b-q8_0",
+   "reference": "llamacpp-qwen3_0.6b-q8_0-20261127-132546.json",
+   "date": "2026-11-28T19:27:38",
+   "disponible_go": 28.3,
+   "moteur": {
+    "passes": [
+     {
+      "lecture_par_s": 6131.84,
+      "generation_par_s": 113.21,
+      "lecture_jetons": 2298
+     },
+     {
+      "lecture_par_s": 6848.05,
+      "generation_par_s": 115.2,
+      "lecture_jetons": 2298
+     },
+     {
+      "lecture_par_s": 6831.51,
+      "generation_par_s": 115.71,
+      "lecture_jetons": 2298
+     }
+    ],
+    "chargement_s": 0.2,
+    "rejeu": true,
+    "anticipation_reussis": null
+   },
+   "reference_type": "llama-server",
+   "reference_mesure": {
+    "passes": [
+     {
+      "lecture_par_s": 5956.8092447191,
+      "generation_par_s": 113.46546957594532
+     },
+     {
+      "lecture_par_s": 5960.687476331039,
+      "generation_par_s": 113.37562424078824
+     }
+    ]
+   },
+   "meilleurs": {
+    "moteur": {
+     "lecture_par_s": 6848.05,
+     "generation_par_s": 115.71
+    },
+    "reference": {
+     "lecture_par_s": 5960.687476331039,
+     "generation_par_s": 113.46546957594532
+    }
+   },
+   "rapports": {
+    "lecture_par_s": 1.149,
+    "generation_par_s": 1.02
+   }
+  },
+  {
+   "modele": "gemma3:270m-it-q8_0",
+   "reference": "llamacpp-gemma3_270m-it-q8_0-20261127-132551.json",
+   "date": "2026-11-28T19:27:45",
+   "disponible_go": 27.6,
+   "moteur": {
+    "passes": [
+     {
+      "lecture_par_s": 16375.39,
+      "generation_par_s": 145.83,
+      "lecture_jetons": 2295
+     },
+     {
+      "lecture_par_s": 19873.18,
+      "generation_par_s": 277.92,
+      "lecture_jetons": 2295
+     },
+     {
+      "lecture_par_s": 20157.23,
+      "generation_par_s": 277.03,
+      "lecture_jetons": 2295
+     }
+    ],
+    "chargement_s": 0.1,
+    "rejeu": true,
+    "anticipation_reussis": null
+   },
+   "reference_type": "llama-server",
+   "reference_mesure": {
+    "passes": [
+     {
+      "lecture_par_s": 18038.482095136293,
+      "generation_par_s": 179.17884893232159
+     },
+     {
+      "lecture_par_s": 19244.637496436175,
+      "generation_par_s": 207.1877713173196
+     }
+    ]
+   },
+   "meilleurs": {
+    "moteur": {
+     "lecture_par_s": 20157.23,
+     "generation_par_s": 277.92
+    },
+    "reference": {
+     "lecture_par_s": 19244.637496436175,
+     "generation_par_s": 207.1877713173196
+    }
+   },
+   "rapports": {
+    "lecture_par_s": 1.047,
+    "generation_par_s": 1.341
+   }
+  },
+  {
+   "modele": "gemma3:1b-it-q4_k_m",
+   "reference": "llamacpp-gemma3_1b-it-q4_k_m-20261127-132602.json",
+   "date": "2026-11-28T19:27:49",
+   "disponible_go": 27.3,
+   "moteur": {
+    "passes": [
+     {
+      "lecture_par_s": 5501.67,
+      "generation_par_s": 89.56,
+      "lecture_jetons": 2295
+     },
+     {
+      "lecture_par_s": 5884.24,
+      "generation_par_s": 121.17,
+      "lecture_jetons": 2295
+     },
+     {
+      "lecture_par_s": 5936.69,
+      "generation_par_s": 120.23,
+      "lecture_jetons": 2295
+     }
+    ],
+    "chargement_s": 0.2,
+    "rejeu": true,
+    "anticipation_reussis": null
+   },
+   "reference_type": "llama-server",
+   "reference_mesure": {
+    "passes": [
+     {
+      "lecture_par_s": 5183.102408618177,
+      "generation_par_s": 108.440080830892
+     },
+     {
+      "lecture_par_s": 5181.826802801574,
+      "generation_par_s": 108.34124396384497
+     }
+    ]
+   },
+   "meilleurs": {
+    "moteur": {
+     "lecture_par_s": 5936.69,
+     "generation_par_s": 121.17
+    },
+    "reference": {
+     "lecture_par_s": 5183.102408618177,
+     "generation_par_s": 108.440080830892
+    }
+   },
+   "rapports": {
+    "lecture_par_s": 1.145,
+    "generation_par_s": 1.117
+   }
+  },
+  {
+   "modele": "ministral-3-3b-q4_k_m",
+   "reference": "llamacpp-ministral-3-3b-q4_k_m-20261127-152254.json",
+   "date": "2026-11-28T19:27:56",
+   "disponible_go": 26.5,
+   "moteur": {
+    "passes": [
+     {
+      "lecture_par_s": 1661.21,
+      "generation_par_s": 46.77,
+      "lecture_jetons": 2292
+     },
+     {
+      "lecture_par_s": 1670.98,
+      "generation_par_s": 47.38,
+      "lecture_jetons": 2292
+     },
+     {
+      "lecture_par_s": 1676.93,
+      "generation_par_s": 47.28,
+      "lecture_jetons": 2292
+     }
+    ],
+    "chargement_s": 0.5,
+    "rejeu": true,
+    "anticipation_reussis": null
+   },
+   "reference_type": "llama-server",
+   "reference_mesure": {
+    "passes": [
+     {
+      "lecture_par_s": 1258.1723564382523,
+      "generation_par_s": 45.53717604455415
+     },
+     {
+      "lecture_par_s": 1270.2663458117233,
+      "generation_par_s": 46.15702473283875
+     }
+    ]
+   },
+   "meilleurs": {
+    "moteur": {
+     "lecture_par_s": 1676.93,
+     "generation_par_s": 47.38
+    },
+    "reference": {
+     "lecture_par_s": 1270.2663458117233,
+     "generation_par_s": 46.15702473283875
+    }
+   },
+   "rapports": {
+    "lecture_par_s": 1.32,
+    "generation_par_s": 1.026
+   }
+  },
+  {
+   "modele": "phi-4-mini-q4_k_m",
+   "reference": "llamacpp-phi-4-mini-q4_k_m-20261127-152539.json",
+   "date": "2026-11-28T19:28:14",
+   "disponible_go": 24.3,
+   "moteur": {
+    "passes": [
+     {
+      "lecture_par_s": 1525.02,
+      "generation_par_s": 40.17,
+      "lecture_jetons": 2298
+     },
+     {
+      "lecture_par_s": 1548.63,
+      "generation_par_s": 39.91,
+      "lecture_jetons": 2298
+     },
+     {
+      "lecture_par_s": 1533.48,
+      "generation_par_s": 40.47,
+      "lecture_jetons": 2298
+     }
+    ],
+    "chargement_s": 0.6,
+    "rejeu": true,
+    "anticipation_reussis": null
+   },
+   "reference_type": "llama-server",
+   "reference_mesure": {
+    "passes": [
+     {
+      "lecture_par_s": 1240.3311651826411,
+      "generation_par_s": 40.273888009185
+     },
+     {
+      "lecture_par_s": 1233.7559493290312,
+      "generation_par_s": 40.11458763795757
+     }
+    ]
+   },
+   "meilleurs": {
+    "moteur": {
+     "lecture_par_s": 1548.63,
+     "generation_par_s": 40.47
+    },
+    "reference": {
+     "lecture_par_s": 1240.3311651826411,
+     "generation_par_s": 40.273888009185
+    }
+   },
+   "rapports": {
+    "lecture_par_s": 1.249,
+    "generation_par_s": 1.005
+   }
+  },
+  {
+   "modele": "phi-3.5-mini-q4_k_m",
+   "reference": "llamacpp-phi-3.5-mini-q4_k_m-20261127-152437.json",
+   "date": "2026-11-28T19:28:34",
+   "disponible_go": 21.8,
+   "moteur": {
+    "passes": [
+     {
+      "lecture_par_s": 1316.83,
+      "generation_par_s": 31.96,
+      "lecture_jetons": 2296
+     },
+     {
+      "lecture_par_s": 1335.59,
+      "generation_par_s": 33.45,
+      "lecture_jetons": 2296
+     },
+     {
+      "lecture_par_s": 1330.86,
+      "generation_par_s": 33.47,
+      "lecture_jetons": 2296
+     }
+    ],
+    "chargement_s": 0.5,
+    "rejeu": true,
+    "anticipation_reussis": null
+   },
+   "reference_type": "llama-server",
+   "reference_mesure": {
+    "passes": [
+     {
+      "lecture_par_s": 993.8055958699932,
+      "generation_par_s": 34.85579383517193
+     },
+     {
+      "lecture_par_s": 995.7848289405604,
+      "generation_par_s": 34.87914376684787
+     }
+    ]
+   },
+   "meilleurs": {
+    "moteur": {
+     "lecture_par_s": 1335.59,
+     "generation_par_s": 33.47
+    },
+    "reference": {
+     "lecture_par_s": 995.7848289405604,
+     "generation_par_s": 34.87914376684787
+    }
+   },
+   "rapports": {
+    "lecture_par_s": 1.341,
+    "generation_par_s": 0.96
+   }
+  }
+ ]
+}

@@ -1,0 +1,28 @@
+== modèles chargés avant : {"models":[]}
+== liste de Lumen (/lumen/api/tags) :
+lumen/lumen-hf.co-huihui-ai-huihui-qwen3.8-27b-abliterated-gguf-ud-q4_k_xl
+lumen/lumen-nomic-embed-text-latest
+lumen/lumen-qwen3.5-397b-a17b-heretic-fixed.i1-iq2_m
+lumen/lumen-qwen3.8-flash-next-gsq-rco-abliterated-iq3_xxs
+397B listé : True
+== planificateur :
+rapide : ssd | RAM prévue 22.3 Go
+econome : ssd | RAM prévue 12.9 Go
+== conversation avec lumen/lumen-qwen3.5-397b-a17b-heretic-fixed.i1-iq2_m
+réponse : Un modèle à experts (MoE) est une architecture de réseau de neurones qui utilise plusieurs sous-réseaux spécialisés, appelés « experts », au lieu d'un seul grand réseau pour traiter différentes facettes des données d'entrée.
+
+Au lieu dactiver tous les paramètres à chaque passage, le modèle sélectionne dynamiquement un petit sous-ensemble d'experts pertinents pour chaque token grâce à un mécanisme de routage, ce qui lui permet de
+total_duration 31317409208
+load_duration 3021366750
+prompt_eval_count 30
+prompt_eval_duration None
+eval_count 96
+eval_duration None
+durée totale (chargement compris) : 32 s
+== chargés pendant : {"models":[{"name":"lumen/lumen-qwen3.5-397b-a17b-heretic-fixed.i1-iq2_m","model":"lumen/lumen-qwen3.5-397b-a17b-heretic-fixed.i1-iq2_m","size":12352926872,"size_vram":12352926872,"expires_at":"2026-11-28T22:43:35.226Z","context_length":32768,"details":{"format":"gguf","family":"Lumen","families":["lumen"],"parameter_size":"397B","quantization_level":"IQ2_M","context_length":32768},"lumen_port":8081,"lumen_attente":0}]}
+== second message (reprise de la conversation)
+réponse : Un exemple emblématique de modèle à experts est **Mixtral 8x7B**, développé par Mistral AI, qui combine huit « experts » (sous-réseaux) au sein de chaque couche de transformation.
+
+Concrètement
+== déchargement (keep_alive 0) : {"model":"lumen/lumen-qwen3.5-397b-a17b-heretic-fixed.i1-iq2_m","created_at":"2026-11-28T22:14:02.412Z","response":"","done":true,"done_reason":"unload"}
+== chargés après : {"models":[]}
