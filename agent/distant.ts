@@ -18,7 +18,8 @@
  *    bibliotheque (seule la progression des téléchargements est lue). Outils de l'assistant : le téléphone décrit ses
  *    outils au modèle (du texte, rien n'est exécuté ici : appels, rappels, itinéraires… se font SUR LE TÉLÉPHONE) ; le
  *    seul travail fait ici pour lui est la lecture du web public (recherche, page, avec les garde-fous d'agent/web.ts),
- *    qui se coupe dans les Réglages. Jamais de commande, de fichier ni de VPN ;
+ *    qui se coupe dans les Réglages. Jamais de commande ni de VPN ; pour les fichiers, seulement les modèles de la
+ *    bibliothèque que le téléphone peut faire tourner lui-même (copie en lecture seule, à la maison) ;
  *  - limites : 60 requêtes par minute et par appareil, une réponse à la fois par appareil (la nouvelle remplace
  *    l'ancienne), 10 échecs (jeton ou code faux) par minute et par adresse → adresse bloquée 15 min, corps ≤ 32 Mo ;
  *  - journal des connexions (~/.lumen/distant/journal.jsonl) : date, adresse, appareil, route, statut, durée, modèle.
@@ -38,11 +39,23 @@
  *   POST /v1/oublier                                → 200 {} : l'appareil se retire lui-même (« Oublier ce PC »)
  *   GET  /lumen/api/tags                            → modèles de discussion du moteur de Lumen
  *   GET  /lumen/api/ps                              → modèles chargés
- *   POST /lumen/api/chat                            → discussion en flux NDJSON (images et outils du téléphone compris)
+ *   POST /lumen/api/chat                            → discussion en flux NDJSON (images et outils du téléphone compris) ;
+ *                                                     réponse ouverte tout de suite, { lumen_attente, chargement } toutes
+ *                                                     les 2 s tant que le moteur n'a rien envoyé, erreurs en ligne { error }
+ *   POST /v1/prechauffer {"model", "messages"?, "tools"?, "think"?} → 202 : le modèle se charge en arrière-plan et lit
+ *                                                     les consignes (system) et les outils du téléphone, avant le
+ *                                                     premier message
+ *   POST /v1/images {"images": [base64]}            → 200 {"refs"} : photos envoyées dès qu'elles sont jointes, pendant
+ *                                                     qu'on écrit ; le message ne porte ensuite que « ref:<empreinte> »
  *   GET  /lumen/api/reglages, POST {"memoire"}      → mode mémoire « rapide » ou « econome » (appliqué à chaud)
  *   GET  /lumen/api/telechargements                 → progression des téléchargements, en lecture seule
  *   POST /v1/web/recherche {"question", "max", "ville", "meteo"} → {"ok", "output", "resultats"} (si permis)
  *   POST /v1/web/page {"url"}                       → {"ok", "url", "titre", "output"} : pages publiques seulement
+ *   GET  /v1/telephone/modeles                      → {"modeles": [{id, nom, fichier, octets, architecture}]} : modèles
+ *                                                     de la bibliothèque (~/.lumen/modeles) que le moteur du téléphone
+ *                                                     lit (un seul fichier GGUF : qwen35, qwen3, qwen3moe, gemma4)
+ *   GET  /v1/telephone/modele?id=…                  → le fichier, en flux (Range : reprise d'une copie coupée). À la
+ *                                                     maison seulement (même réseau) : jamais depuis Internet
  *
  * Routes de la page Réglages, sur le serveur de Lumen : connexion venue de 127.0.0.1 (adresse de la socket), Host local,
  * en-tête x-lumen-distant obligatoire (une page web tierce ne peut ni les lire ni les appeler) :
@@ -58,9 +71,11 @@ import https from 'node:https'
 import type { Socket } from 'node:net'
 import { spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { promises as fs } from 'node:fs'
+import { createReadStream, promises as fs } from 'node:fs'
+import { createGunzip } from 'node:zlib'
 import os from 'node:os'
 import path from 'node:path'
+import { BIBLIOTHEQUE } from './bibliotheque'
 import { creerCertificat, empreinteDe } from './distant-certificat'
 import { qrSvg } from './distant-qr'
 import { adresseNonPublique, adressePublique, fermerPort, ouvrirPort, trouverBox, type Box } from './distant-upnp'
@@ -340,18 +355,24 @@ function envoyer(res: ServerResponse, statut: number, donnees: unknown, entetes:
   res.end(JSON.stringify(donnees))
 }
 
+/** Corps JSON d'une requête, compressé (gzip : le téléphone compresse les gros corps, photos et longs historiques) ou
+ *  non ; `max` octets au plus APRÈS décompression (pas de « bombe » qui gonflerait en mémoire). */
 function lireCorps(req: IncomingMessage, max = MAX_CORPS): Promise<Obj> {
   return new Promise((resolve, reject) => {
     const morceaux: Buffer[] = []
     let taille = 0
-    req.on('data', (c: Buffer) => {
+    const gzip = /^\s*gzip\s*$/i.test(String(req.headers['content-encoding'] ?? ''))
+    const flux = gzip ? req.pipe(createGunzip()) : req
+    flux.on('data', (c: Buffer) => {
       taille += c.length
       if (taille > max) {
         reject(Object.assign(new Error(`Requête trop volumineuse (${Math.round(max / 1024 / 1024) || 1} Mo au plus)`), { statut: 413 }))
         req.destroy()
+        if (gzip) flux.destroy()
       } else morceaux.push(c)
     })
-    req.on('end', () => {
+    if (gzip) flux.on('error', () => reject(Object.assign(new Error('Corps compressé illisible'), { statut: 400 })))
+    flux.on('end', () => {
       try {
         const t = Buffer.concat(morceaux).toString('utf8')
         const v = t ? JSON.parse(t) : {}
@@ -440,7 +461,35 @@ function nettoyerAppels(v: unknown): Obj[] | string {
   return sortie
 }
 
-function nettoyerDiscussion(b: Obj): Obj | string {
+/** Photos déjà reçues de chaque téléphone (empreinte SHA-256 de leur base64 → base64), en mémoire seulement : un
+ *  message suivant n'envoie plus que « ref:<empreinte> » (loin de la maison, une photo de 300 Ko coûte 0,5 à 2 s de
+ *  montée en 4G, et l'historique en garde deux, renvoyées à chaque message). 48 Mo au plus par téléphone, les plus
+ *  anciennes oubliées d'abord ; une empreinte inconnue (Lumen redémarré) : 409, le téléphone renvoie la photo. */
+const IMAGES_PAR_APPAREIL = new Map<string, Map<string, string>>()
+/** Préchauffages en cours (modèle + empreinte des consignes) : pas deux fois le même en même temps */
+const PRECHAUFFAGES = new Set<string>()
+const MAX_IMAGES_OCTETS = 48 * 1024 * 1024
+
+function imagesDe(appareil: string): Map<string, string> {
+  let m = IMAGES_PAR_APPAREIL.get(appareil)
+  if (!m) IMAGES_PAR_APPAREIL.set(appareil, (m = new Map()))
+  return m
+}
+
+function garderImage(cache: Map<string, string>, base64: string): void {
+  const h = createHash('sha256').update(base64).digest('hex')
+  cache.delete(h)
+  cache.set(h, base64)
+  let total = 0
+  for (const v of cache.values()) total += v.length
+  for (const [k, v] of cache) {
+    if (total <= MAX_IMAGES_OCTETS) break
+    cache.delete(k)
+    total -= v.length
+  }
+}
+
+function nettoyerDiscussion(b: Obj, cache?: Map<string, string>, manquantes: string[] = []): Obj | string {
   const modele = b.model
   if (typeof modele !== 'string' || !modele.startsWith('lumen/') || modele.length > 300) return 'Modèle invalide : seuls les modèles du moteur de Lumen (lumen/…) sont permis.'
   if (!Array.isArray(b.messages) || !b.messages.length || b.messages.length > 500) return 'Messages manquants ou trop nombreux (500 au plus).'
@@ -464,9 +513,22 @@ function nettoyerDiscussion(b: Obj): Obj | string {
     }
     if (Array.isArray(m.images) && m.images.length) {
       if (m.role !== 'user') return 'Seuls vos messages peuvent porter des images.'
-      for (const i of m.images) if (typeof i !== 'string' || i.length > 16 * 1024 * 1024 || !BASE64.test(i)) return 'Image invalide (JPEG ou PNG en base64 attendu).'
+      const liste: string[] = []
+      for (const i of m.images) {
+        // photo déjà envoyée : son empreinte seulement
+        const ref = typeof i === 'string' ? /^ref:([0-9a-f]{64})$/.exec(i) : null
+        if (ref) {
+          const v = cache?.get(ref[1])
+          if (v) liste.push(v)
+          else manquantes.push(ref[1])
+          continue
+        }
+        if (typeof i !== 'string' || i.length > 16 * 1024 * 1024 || !BASE64.test(i)) return 'Image invalide (JPEG ou PNG en base64 attendu).'
+        if (cache) garderImage(cache, i)
+        liste.push(i)
+      }
       images += m.images.length
-      sortie.images = m.images
+      sortie.images = liste
     }
     messages.push(sortie)
   }
@@ -484,6 +546,64 @@ function nettoyerDiscussion(b: Obj): Obj | string {
     ...(MODES_REFLEXION.has(b.think) ? { think: b.think } : {}),
     ...(Object.keys(options).length ? { options } : {}),
   }
+}
+
+// ---------- modèles pour le moteur du téléphone (copiés sur le téléphone par le jumelage)
+
+/** Architectures que le moteur de poche (mobile/poche) sait faire tourner */
+const ARCHITECTURES_POCHE = new Set(['qwen35', 'qwen3', 'qwen3moe', 'gemma4'])
+type ModeleTelephone = { id: string; nom: string; fichier: string; octets: number; architecture: string; chemin: string }
+
+/** general.architecture d'un GGUF (lu dans son en-tête) ; '' si illisible */
+async function architectureGguf(chemin: string): Promise<string> {
+  const f = await fs.open(chemin, 'r')
+  try {
+    const b = Buffer.alloc(1 << 16)
+    const { bytesRead } = await f.read(b, 0, b.length, 0)
+    if (bytesRead < 24 || b.toString('latin1', 0, 4) !== 'GGUF') return ''
+    const cle = Buffer.from('general.architecture')
+    const i = b.indexOf(cle)
+    const j = i + cle.length
+    // valeur : type (8 = chaîne), longueur sur 8 octets, texte
+    if (i < 0 || j + 12 > bytesRead || b.readUInt32LE(j) !== 8) return ''
+    const n = Number(b.readBigUInt64LE(j + 4))
+    return n > 0 && n <= 64 && j + 12 + n <= bytesRead ? b.toString('utf8', j + 12, j + 12 + n) : ''
+  } finally {
+    await f.close()
+  }
+}
+
+let modelesTelephone: { quand: number; liste: ModeleTelephone[] } | null = null
+
+/** Les modèles de la bibliothèque qu'un téléphone peut faire tourner : un seul fichier GGUF (hors projecteur de vision
+ *  « mmproj » et modèles en plusieurs morceaux), d'une architecture que lit le moteur de poche. Du plus petit au plus
+ *  gros ; liste gardée 30 s. */
+async function modelesPourTelephone(): Promise<ModeleTelephone[]> {
+  if (modelesTelephone && Date.now() - modelesTelephone.quand < 30_000) return modelesTelephone.liste
+  const liste: ModeleTelephone[] = []
+  for (const d of await fs.readdir(BIBLIOTHEQUE, { withFileTypes: true }).catch(() => [])) {
+    if (!d.isDirectory() || d.name.startsWith('.')) continue
+    const dossier = path.join(BIBLIOTHEQUE, d.name)
+    const ggufs = (await fs.readdir(dossier).catch(() => [] as string[])).filter((f) => /\.gguf$/i.test(f) && !/mmproj/i.test(f) && !/-\d{5}-of-\d{5}\.gguf$/i.test(f))
+    if (ggufs.length !== 1) continue
+    const chemin = path.join(dossier, ggufs[0])
+    const st = await fs.stat(chemin).catch(() => null)
+    if (!st?.isFile()) continue
+    const architecture = await architectureGguf(chemin).catch(() => '')
+    if (!ARCHITECTURES_POCHE.has(architecture)) continue
+    liste.push({
+      id: createHash('sha256').update(chemin).digest('base64url').slice(0, 22),
+      nom: d.name,
+      // « modele.gguf » : nommé d'après son dossier sur le téléphone
+      fichier: /^mod[eè]le\.gguf$/i.test(ggufs[0]) ? `${d.name}.gguf` : ggufs[0],
+      octets: st.size,
+      architecture,
+      chemin,
+    })
+  }
+  liste.sort((a, b) => a.octets - b.octets)
+  modelesTelephone = { quand: Date.now(), liste }
+  return liste
 }
 
 async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerResponse) {
@@ -554,10 +674,17 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
         memoire: reglages.json.memoire ?? null,
         charges,
         web: etat.web,
+        // le téléphone peut n'envoyer qu'une fois chaque photo (puis « ref:<empreinte> ») et demander le préchauffage
+        images_ref: true,
+        images_avance: true,
+        prechauffage: true,
+        // corps des requêtes compressés (gzip) acceptés
+        gzip: true,
       })
     }
 
     if (route === '/v1/oublier' && methode === 'POST') {
+      IMAGES_PAR_APPAREIL.delete(appareil.id)
       etat.appareils = etat.appareils.filter((x) => x.id !== appareil.id)
       await ecrireEtat()
       return envoyer(res, 200, {})
@@ -579,6 +706,51 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
       return envoyer(res, r.statut, r.statut === 200 ? { models: modeles } : r.json)
     }
 
+    // Préchauffage : le téléphone demande le modèle avant d'écrire (modèle choisi, appli ouverte). Un simple chargement
+    // ne suffit pas pour un gros modèle (27B dense : 23 s au premier mot malgré lui, les poids lus du disque au premier
+    // passage) : une discussion d'un mot, avec les consignes et les outils que le téléphone enverra, fait ce premier
+    // passage et laisse au moteur l'état « consignes lues » (instantané repris au vrai message). En arrière-plan : le
+    // téléphone n'attend pas
+    if (route === '/v1/prechauffer' && methode === 'POST') {
+      const b = await lireCorps(req, 1024 * 1024)
+      const modele = typeof b.model === 'string' ? b.model.slice(0, 200) : ''
+      if (!modele) return envoyer(res, 400, { error: 'Modèle manquant.' })
+      ligne.modele = modele
+      const [tags, ps] = await Promise.all([jsonDeLumen(inst, 'GET', '/lumen/api/tags'), jsonDeLumen(inst, 'GET', '/lumen/api/ps')])
+      const noms = (Array.isArray(tags.json.models) ? (tags.json.models as Obj[]) : []).map((x) => x.name)
+      if (!noms.includes(modele)) return envoyer(res, 404, { error: 'Modèle inconnu de Lumen sur cet ordinateur.' })
+      const dejaCharge = (Array.isArray(ps.json.models) ? (ps.json.models as Obj[]) : []).some((x) => x.name === modele)
+      const consignes = (Array.isArray(b.messages) ? (b.messages as Obj[]) : []).filter((m) => m?.role === 'system').slice(0, 2)
+      const essai = nettoyerDiscussion({ model: modele, messages: [...consignes, { role: 'user', content: '.' }], tools: b.tools, think: b.think })
+      if (typeof essai === 'string') return envoyer(res, 400, { error: essai })
+      // un seul préchauffage à la fois par modèle et par consignes
+      const cle = `${modele}\n${createHash('sha256').update(JSON.stringify([essai.messages, essai.tools ?? null, essai.think ?? null])).digest('hex')}`
+      if (!PRECHAUFFAGES.has(cle)) {
+        PRECHAUFFAGES.add(cle)
+        void jsonDeLumen(inst, 'POST', '/lumen/api/chat', { ...essai, stream: false, keep_alive: '30m', options: { num_predict: 1 } })
+          .catch(() => undefined)
+          .finally(() => PRECHAUFFAGES.delete(cle))
+      }
+      return envoyer(res, 202, { modele, charge: dejaCharge })
+    }
+
+    // Photos envoyées en avance (dès qu'elles sont jointes, pendant qu'on écrit la question) : gardées comme celles
+    // d'un message, le message ne porte ensuite que leur empreinte. Loin de la maison, l'envoi d'une photo (0,5 à 2 s
+    // en 4G) ne retarde plus la réponse
+    if (route === '/v1/images' && methode === 'POST') {
+      const b = await lireCorps(req)
+      const images = Array.isArray(b.images) ? b.images : []
+      if (!images.length || images.length > 4) return envoyer(res, 400, { error: 'De 1 à 4 photos à la fois.' })
+      const cache = imagesDe(appareil.id)
+      const refs: string[] = []
+      for (const i of images) {
+        if (typeof i !== 'string' || i.length > 16 * 1024 * 1024 || !BASE64.test(i)) return envoyer(res, 400, { error: 'Image invalide (JPEG ou PNG en base64 attendu).' })
+        garderImage(cache, i)
+        refs.push(createHash('sha256').update(i).digest('hex'))
+      }
+      return envoyer(res, 200, { refs })
+    }
+
     if (route === '/lumen/api/reglages' && methode === 'GET') {
       const r = await jsonDeLumen(inst, 'GET', '/lumen/api/reglages')
       return envoyer(res, r.statut, r.json)
@@ -596,25 +768,66 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
     }
 
     if (route === '/lumen/api/chat' && methode === 'POST') {
-      const corps = nettoyerDiscussion(await lireCorps(req))
+      const manquantes: string[] = []
+      const corps = nettoyerDiscussion(await lireCorps(req), imagesDe(appareil.id), manquantes)
       if (typeof corps === 'string') return envoyer(res, 400, { error: corps })
+      if (manquantes.length) return envoyer(res, 409, { error: 'Photos à renvoyer (oubliées par l’ordinateur).', manquantes })
       ligne.modele = String(corps.model)
       // Une réponse à la fois par appareil : la nouvelle remplace l'ancienne (appli relancée, réseau changé…)
       inst.discussions.get(appareil.id)?.destroy()
       inst.discussions.set(appareil.id, res)
-      const amont = await versLumen(inst, 'POST', '/lumen/api/chat', corps)
+      // Réponse ouverte tout de suite : le téléphone sait que l'ordinateur a reçu sa demande. Tant que le moteur n'a rien
+      // envoyé (modèle à charger : jusqu'à quelques minutes pour un gros ; lecture d'un long prompt), une ligne
+      // { lumen_attente: secondes, chargement } toutes les 2 s : le téléphone l'affiche, et la connexion reste vivante
+      // (box, 4G). Une erreur du moteur arrive ensuite en ligne { error }, comme les autres erreurs de la discussion.
+      res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' })
+      res.flushHeaders()
+      const debut = Date.now()
+      let chargement = false
+      const signe = () => {
+        if (!res.writableEnded) res.write(`${JSON.stringify({ lumen_attente: Math.round((Date.now() - debut) / 1000), chargement })}\n`)
+      }
+      let attente: ReturnType<typeof setInterval> | null = setInterval(signe, 2000)
+      const arreterAttente = () => {
+        if (attente) clearInterval(attente)
+        attente = null
+      }
+      res.on('close', arreterAttente)
+      void jsonDeLumen(inst, 'GET', '/lumen/api/ps')
+        .then((ps) => {
+          const charges = Array.isArray(ps.json.models) ? (ps.json.models as Obj[]).map((x) => x.name) : []
+          chargement = !charges.includes(corps.model)
+          if (chargement && attente) signe()
+        })
+        .catch(() => undefined)
+      let amont: IncomingMessage
+      try {
+        amont = await versLumen(inst, 'POST', '/lumen/api/chat', corps)
+      } catch (e) {
+        arreterAttente()
+        const code = (e as { code?: string }).code
+        return void res.end(`${JSON.stringify({ error: code === 'ECONNREFUSED' ? 'Lumen ne répond pas sur cet ordinateur.' : `Erreur de l’accès distant : ${(e as Error).message}` })}\n`)
+      }
       // Téléphone parti (bouton « Arrêter », réseau perdu, révocation) : on coupe aussi le moteur
       res.on('close', () => {
         if (inst.discussions.get(appareil.id) === res) inst.discussions.delete(appareil.id)
         if (!res.writableEnded) amont.destroy()
       })
       if (res.destroyed) return void amont.destroy()
-      res.writeHead(amont.statusCode ?? 502, {
-        'Content-Type': String(amont.headers['content-type'] ?? 'application/x-ndjson'),
-        'Cache-Control': 'no-store',
-        'X-Content-Type-Options': 'nosniff',
-      })
-      res.flushHeaders()
+      if ((amont.statusCode ?? 502) !== 200) {
+        const morceaux: Buffer[] = []
+        for await (const c of amont) morceaux.push(c as Buffer)
+        arreterAttente()
+        let message = `Erreur ${amont.statusCode} du moteur de Lumen.`
+        try {
+          message = String((JSON.parse(Buffer.concat(morceaux).toString('utf8')) as Obj).error ?? message)
+        } catch {
+          /* corps illisible */
+        }
+        return void res.end(`${JSON.stringify({ error: message })}\n`)
+      }
+      amont.once('data', arreterAttente)
+      amont.on('end', arreterAttente)
       amont.pipe(res)
       return
     }
@@ -643,6 +856,34 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
       return envoyer(res, 200, p.ok ? { ok: true, url: p.url, titre: p.titre, output: p.output } : { ok: false, output: p.output })
     }
 
+    // ---- modèles que le téléphone peut faire tourner lui-même : liste, et copie du fichier (à la maison seulement)
+    if (route === '/v1/telephone/modeles' && methode === 'GET') {
+      const liste = await modelesPourTelephone()
+      return envoyer(res, 200, { modeles: liste.map((m) => ({ id: m.id, nom: m.nom, fichier: m.fichier, octets: m.octets, architecture: m.architecture })) })
+    }
+    if (route === '/v1/telephone/modele' && methode === 'GET') {
+      if (!estAdresseLocale(ip)) return envoyer(res, 403, { error: 'La copie d’un modèle se fait à la maison, sur le même réseau que l’ordinateur.' })
+      const id = new URL(req.url ?? '/', 'https://lumen').searchParams.get('id') ?? ''
+      const m = (await modelesPourTelephone()).find((x) => x.id === id)
+      if (!m) return envoyer(res, 404, { error: 'Modèle introuvable sur cet ordinateur.' })
+      ligne.modele = m.nom
+      const plage = /^bytes=(\d+)-$/.exec(String(req.headers.range ?? ''))
+      const debut = plage ? Number(plage[1]) : 0
+      if (debut >= m.octets && m.octets > 0) return envoyer(res, 416, { error: 'Copie déjà complète.' }, { 'Content-Range': `bytes */${m.octets}` })
+      res.writeHead(plage ? 206 : 200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(m.octets - debut),
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'no-store',
+        ...(plage ? { 'Content-Range': `bytes ${debut}-${m.octets - 1}/${m.octets}` } : {}),
+      })
+      const flux = createReadStream(m.chemin, { start: debut, highWaterMark: 1 << 20 })
+      res.on('close', () => flux.destroy())
+      flux.on('error', () => res.destroy())
+      flux.pipe(res)
+      return
+    }
+
     return envoyer(res, 404, { error: 'Route inconnue ou interdite depuis le téléphone.' })
   } catch (e) {
     const statut = (e as { statut?: number }).statut
@@ -659,7 +900,12 @@ async function demarrer(inst: Instance): Promise<void> {
   serveur.headersTimeout = 20_000
   serveur.maxConnections = 64
   serveur.requestTimeout = 120_000 // réception de la requête (images comprises) ; la réponse en flux n'a pas de limite
+  // Connexion gardée 75 s entre deux requêtes (5 s par défaut) : loin de la maison, chaque nouvelle connexion chiffrée
+  // coûte deux à trois allers-retours (150 à 400 ms en 4G) ; le téléphone garde les siennes plus longtemps encore
+  serveur.keepAliveTimeout = 75_000
   serveur.on('connection', (s: Socket) => {
+    // chaque jeton part tout de suite (pas d'attente de Nagle pour regrouper les petits paquets)
+    s.setNoDelay(true)
     inst.sockets.add(s)
     s.on('close', () => inst.sockets.delete(s))
   })
@@ -672,10 +918,15 @@ async function demarrer(inst: Instance): Promise<void> {
         resolve()
       })
     })
-  await ecouter('::').catch((e: Error & { code?: string }) => {
-    if (e.code === 'EADDRINUSE') throw e
-    return ecouter('0.0.0.0')
-  })
+  // LUMEN_DISTANT_HOTE (essais, scripts/banc-jumelage.ts) : une seule adresse, 127.0.0.1 par exemple : rien d'ouvert sur
+  // le réseau
+  const hoteImpose = process.env.LUMEN_DISTANT_HOTE
+  if (hoteImpose) await ecouter(hoteImpose)
+  else
+    await ecouter('::').catch((e: Error & { code?: string }) => {
+      if (e.code === 'EADDRINUSE') throw e
+      return ecouter('0.0.0.0')
+    })
   serveur.on('error', (e) => (inst.erreur = e.message))
   inst.serveur = serveur
   inst.erreur = null
@@ -873,6 +1124,7 @@ async function routeReglages(inst: Instance, req: Connect.IncomingMessage, res: 
       for (const r of inst.actives.get(id) ?? []) r.destroy()
       inst.actives.delete(id)
       inst.discussions.delete(id)
+      IMAGES_PAR_APPAREIL.delete(id)
       debits.delete(id)
       return envoyer(res, 200, await vueEtat(inst))
     }

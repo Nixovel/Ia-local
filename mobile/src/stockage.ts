@@ -7,6 +7,8 @@
  * la liste et la recherche). L'ouverture de l'appli ne lit que l'index : elle ne charge plus aucune photo.
  */
 
+import type { Etape, MessageApi } from './outils'
+
 export type Message = {
   id: string
   role: 'user' | 'assistant'
@@ -14,11 +16,24 @@ export type Message = {
   reflexion?: string
   /** JPEG en base64 (sans le préfixe data:), réduits à 1024 px au plus. */
   images?: string[]
+  /** Documents joints (PDF, texte, CSV) : leur texte, extrait par l'appli (pieces.ts). */
+  documents?: { nom: string; texte: string; pages?: number }[]
+  /** Les images vues par l'appli (pieces.ts) : description complète pour un modèle qui ne voit pas (texte lu, formes),
+   *  et comptage des formes nettes pour un modèle qui voit ; une entrée par image, calculée une fois. */
+  vues?: { description: string; comptage: string }[]
   erreur?: string
   jetons?: number
   duree?: number
   /** Pendant la réponse : jetons par seconde estimés (remplacés à la fin par jetons / duree). */
   vitesse?: number
+  /** Pendant la réponse, avant le premier mot : ce que l'ordinateur fait (« charge le modèle… 12 s »). */
+  attente?: string
+  /** Outils utilisés pour cette réponse (recherche, itinéraire, rappel…), tels que l'utilisateur les voit. */
+  etapes?: Etape[]
+  /** Les mêmes, tels que le modèle les a vus (appels et résultats), renvoyés pour les réponses récentes. */
+  outils?: MessageApi[]
+  /** Texte du dernier tour (après les outils) : ce que le modèle relit de cette réponse. */
+  finale?: string
   date: number
 }
 

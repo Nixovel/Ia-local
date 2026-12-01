@@ -1,0 +1,26 @@
+# Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
+# Poche : moteur du téléphone (README.md). Compile ggml depuis la copie figée du moteur du Mac (moteur/ggml, inchangée)
+# puis le moteur, en bibliothèques statiques. construire.sh en fait le paquet pour iOS (et l'outil d'essai du Mac).
+cmake_minimum_required(VERSION 3.14)
+project(poche C CXX)
+
+set(GGML_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../moteur/ggml)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(GGML_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(GGML_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
+set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
+set(GGML_BLAS OFF CACHE BOOL "" FORCE)
+add_subdirectory(${GGML_DIR} ggml)
+
+find_package(Threads REQUIRED)
+add_library(poche STATIC src/poche.c src/experts.c)
+target_include_directories(poche PUBLIC include PRIVATE src)
+target_link_libraries(poche PUBLIC ggml ggml-base ggml-cpu Threads::Threads)
+set_target_properties(poche PROPERTIES C_STANDARD 11)
+
+option(POCHE_ESSAI "Outil d'essai (Mac)" OFF)
+if(POCHE_ESSAI)
+    add_executable(poche-essai outils/essai.c)
+    target_link_libraries(poche-essai poche)
+endif()

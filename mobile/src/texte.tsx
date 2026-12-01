@@ -269,6 +269,8 @@ const formes = {
     </>
   ),
   bas: <path d="M7 10l5 5 5-5" />,
+  telecharger: <path d="M12 4v11M7 10l5 5 5-5M5 19h14" />,
+  document: <path d="M7 3h7l5 5v13H7zM14 3v5h5M9.5 13h7M9.5 17h7" />,
   droite: <path d="M10 7l5 5-5 5" />,
   fermer: <path d="M6 6l12 12M18 6L6 18" />,
   corbeille: <path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12" />,
@@ -312,6 +314,73 @@ const formes = {
       <path d="M15.5 15.5L20 20" />
     </>
   ),
+  // ---- outils de l'assistant
+  page: (
+    <>
+      <path d="M7 3.5h7l4 4V20a.5.5 0 0 1-.5.5h-10.5a.5.5 0 0 1-.5-.5V4a.5.5 0 0 1 .5-.5z" />
+      <path d="M14 3.5V8h4M9.5 12.5h5M9.5 16h5" />
+    </>
+  ),
+  meteo: (
+    <>
+      <path d="M8 4.5V3M3.5 9H2M4.8 5.8l-1-1M11.2 5.8l1-1" />
+      <path d="M5.3 11.6a3.2 3.2 0 1 1 5.6-3" />
+      <path d="M8.5 19.5h9a3.5 3.5 0 0 0 .4-7 5 5 0 0 0-9.6 1.4 2.8 2.8 0 0 0 .2 5.6z" />
+    </>
+  ),
+  carte: (
+    <>
+      <path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z" />
+      <circle cx="12" cy="10" r="2.3" />
+    </>
+  ),
+  telephone: <path d="M6.5 4h3l1.5 4-2 1.3a10 10 0 0 0 5.7 5.7L16 13l4 1.5v3a2 2 0 0 1-2 2A15.5 15.5 0 0 1 4.5 6a2 2 0 0 1 2-2z" />,
+  message: <path d="M5 5.5h14A1.5 1.5 0 0 1 20.5 7v8a1.5 1.5 0 0 1-1.5 1.5h-9l-4.5 3.5v-3.5H5A1.5 1.5 0 0 1 3.5 15V7A1.5 1.5 0 0 1 5 5.5z" />,
+  mail: (
+    <>
+      <rect x="3.5" y="5.5" width="17" height="13" rx="2" />
+      <path d="M4 7.5l8 6 8-6" />
+    </>
+  ),
+  cloche: (
+    <>
+      <path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15z" />
+      <path d="M10 20.5a2 2 0 0 0 4 0" />
+    </>
+  ),
+  minuteur: (
+    <>
+      <circle cx="12" cy="13.5" r="7" />
+      <path d="M12 13.5V10M10 3h4M18.2 7.3l1.3-1.3" />
+    </>
+  ),
+  agenda: (
+    <>
+      <rect x="4" y="5.5" width="16" height="15" rx="2" />
+      <path d="M4 10h16M8.5 3.5v4M15.5 3.5v4" />
+    </>
+  ),
+  appli: (
+    <>
+      <rect x="4" y="4" width="6.5" height="6.5" rx="1.6" />
+      <rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6" />
+      <rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6" />
+      <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6" />
+    </>
+  ),
+  lien: (
+    <>
+      <circle cx="12" cy="12" r="8" />
+      <path d="M4 12h16M12 4c2.6 2.7 2.6 13.3 0 16M12 4c-2.6 2.7-2.6 13.3 0 16" />
+    </>
+  ),
+  outils: <path d="M14.5 5.5a4 4 0 0 0-5 5L4 16l4 4 5.5-5.5a4 4 0 0 0 5-5l-2.5 2.5-2.5-.5-.5-2.5z" />,
+  calcul: (
+    <>
+      <rect x="5" y="3" width="14" height="18" rx="2" />
+      <path d="M8 7h8M8 12h2M14 12h2M8 16h2M14 16h2" />
+    </>
+  ),
 } as const
 
 export type NomIcone = keyof typeof formes
@@ -333,8 +402,8 @@ const FAMILLES = /^(qwen|gemma|llama|mistral|ministral|phi|deepseek|granite|inkl
 
 /** « lumen/lumen-hf.co-mradermacher-qwen3.8-9b-distill-uncensored-heretic-gguf-q6_k » → « Qwen3.8 9B distill uncensored heretic » */
 export function joliNom(nom: string): string {
-  let s = nom.replace(/^lumen\//, '').replace(/^lumen-/, '').replace(/^hf\.co-/, '')
-  s = s.replace(/[-_.](latest)$/i, '').replace(/[-_.](i?q\d[\w]*|bf16|f16|f32)$/i, '').replace(/[-_.]gguf([-_.]ud)?$/i, '').replace(/[-_.]gguf/gi, '')
+  let s = nom.replace(/^(lumen|poche)\//, '').replace(/^lumen-/, '').replace(/^hf\.co-/, '')
+  s = s.replace(/[-_.](latest)$/i, '').replace(/[-_.](i?q\d[\w]*|bf16|f16|f32)$/i, '').replace(/[-_.]abliterated$/i, ' débridé').replace(/[-_.]gguf([-_.]ud)?$/i, '').replace(/[-_.]gguf/gi, '')
   const morceaux = s.split(/[-_]/).filter(Boolean)
   const debut = morceaux.findIndex((m) => FAMILLES.test(m))
   const utiles = (debut > 0 ? morceaux.slice(debut) : morceaux).filter((m, i, t) => i === 0 || m.toLowerCase() !== t[i - 1].toLowerCase())

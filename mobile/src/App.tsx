@@ -1,12 +1,31 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 /**
  * Lumen mobile : jumelage, discussion en direct avec les modèles de l'ordinateur (réflexion repliable, photos),
- * historique (recherche), réponse régénérée ou question modifiée, lecture à voix haute, partage, consignes pour l'IA,
+ * assistant qui agit (recherche sur Internet par l'ordinateur, météo, itinéraires, appels, SMS, e-mails, rappels,
+ * minuteurs, agenda, applis : voir outils.ts), historique (recherche), réponse régénérée ou question modifiée, lecture à voix haute, partage, consignes pour l'IA,
  * choix du modèle, mode mémoire, état de l'ordinateur. Aucun service tiers : le téléphone ne parle qu'à l'ordinateur.
  */
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { lienDeDemarrage, parler, partager, plateforme, surLienRecu, taire, vibrer } from './lien'
-import { Connexion, ErreurRevoque, jumeler, NOMS_VOIES, oublierPc, pcEnregistre, type EtatPc, type Joint, type Modele, type Pc, type Telechargement } from './pc'
+import { lienDeDemarrage, lireTexteImage, natif, ouvrir as ouvrirLien, parler, partager, plateforme, surChangementReseau, surLienRecu, taire, vibrer } from './lien'
+import { lireDocument, regarderImage, texteDocuments, TYPES_DOCUMENTS, type Document } from './pieces'
+import {
+  agir,
+  consignesAssistant,
+  executer,
+  joliMoment,
+  outilsDe,
+  outilsPour,
+  rappels as lireRappels,
+  reperes,
+  supprimerRappel,
+  titreEtape,
+  type Action,
+  type Etape,
+  type MessageApi,
+  type Rappel,
+} from './outils'
+import { Superviseur, besoinDeReperes, faitsUtiles } from './superviseur'
+import { Connexion, ErreurRevoque, jumeler, lireLien, NOMS_VOIES, oublierPc, pcEnregistre, type EtatPc, type Fin, type Joint, type Modele, type ModeleACopier, type Pc, type Telechargement } from './pc'
 import {
   chercher,
   enregistrer,
@@ -21,7 +40,11 @@ import {
   type Message,
   type Resume,
 } from './stockage'
-import { Icone, joliNom, Logo, Markdown, quantDe, taille, texteParle } from './texte'
+import { Icone, joliNom, Logo, Markdown, quantDe, taille, texteParle, type NomIcone } from './texte'
+import * as poche from './poche/local'
+import { CATALOGUE, conseille, type ModeleCatalogue } from './poche/catalogue'
+import { lancerBanc, QUESTIONS as QUESTIONS_BANC, type Resultat as ResultatBanc } from './poche/banc'
+import type { Memoire } from './poche/moteur'
 
 const pref = {
   lire: (k: string) => {
@@ -46,8 +69,24 @@ const GEANT = 40e9
 /** Photos renvoyées au modèle à chaque tour : celles des 2 derniers messages qui en ont (les autres coûtent cher à relire). */
 const PHOTOS_GARDEES = 2
 
-/** Pour démarrer une discussion d'un toucher (le texte arrive dans la saisie, à compléter). */
-const SUGGESTIONS = [
+/** Résultats d'outils renvoyés au modèle : ceux des 2 dernières réponses qui en ont, coupés à 4 000 caractères. */
+const OUTILS_GARDES = 2
+/** Tours d'outils au plus pour une réponse (le dernier tour part sans outils : le modèle doit conclure). */
+const MAX_TOURS = 8
+
+/** Pour démarrer une discussion d'un toucher : question complète envoyée tout de suite, ou début à compléter. */
+type Suggestion = { titre: string; texte: string; envoyer?: boolean }
+const SUGGESTIONS_ASSISTANT: Suggestion[] = [
+  { titre: 'Météo de demain', texte: 'Quel temps fera-t-il demain ?', envoyer: true },
+  { titre: 'Actualité du jour', texte: 'Quelles sont les principales actualités aujourd’hui ?', envoyer: true },
+  { titre: 'Me rappeler', texte: 'Rappelle-moi demain à 9 h de ' },
+  { titre: 'Minuteur', texte: 'Lance un minuteur de 10 minutes pour ' },
+  { titre: 'Itinéraire', texte: 'Montre-moi l’itinéraire à pied jusqu’à ' },
+  { titre: 'Écrire un SMS', texte: 'Prépare un SMS pour dire que ' },
+  { titre: 'Expliquer simplement', texte: 'Explique-moi simplement ' },
+  { titre: 'Écrire du code', texte: 'Écris une fonction qui ' },
+]
+const SUGGESTIONS: Suggestion[] = [
   { titre: 'Écrire du code', texte: 'Écris une fonction qui ' },
   { titre: 'Rédiger un mail', texte: 'Rédige un mail poli pour ' },
   { titre: 'Résumer', texte: 'Résume en cinq points : ' },
@@ -58,6 +97,34 @@ const SUGGESTIONS = [
 
 const peutVoir = (m?: Modele) => !!m?.capabilities?.includes('vision')
 const peutReflechir = (m?: Modele) => !!m?.capabilities?.includes('thinking')
+/** Consignes (system) d'une discussion : celles de l'assistant (outils, date, ville) puis celles de l'utilisateur. Le
+ *  préchauffage de l'ordinateur les calcule pareil : son moteur reprend ensuite l'état « consignes lues ». */
+const systemeDe = (avecOutils: boolean, ville: string, web: boolean, consignes: string, outils?: unknown[], avecDate = true) =>
+  [avecOutils ? consignesAssistant(ville.trim(), web, outils, avecDate) : '', consignes.trim()].filter(Boolean).join('\n\n')
+const peutOutils = (m?: Modele) => !!m?.capabilities?.includes('tools')
+
+const ICONE_OUTIL: Record<string, NomIcone> = {
+  chercher_web: 'chercher',
+  lire_page: 'page',
+  meteo: 'meteo',
+  itineraire: 'carte',
+  appeler: 'telephone',
+  envoyer_sms: 'message',
+  ecrire_mail: 'mail',
+  creer_rappel: 'cloche',
+  minuteur: 'minuteur',
+  ajouter_agenda: 'agenda',
+  ouvrir_appli: 'appli',
+  ouvrir_lien: 'lien',
+  calculer: 'calcul',
+}
+const hote = (u: string) => {
+  try {
+    return new URL(u).hostname.replace(/^www\./, '')
+  } catch {
+    return u
+  }
+}
 
 function quand(t: number): string {
   const s = (Date.now() - t) / 1000
@@ -72,25 +139,56 @@ const vitesse = (n: number) => n.toFixed(1).replace('.', ',')
 
 /**
  * Messages envoyés au modèle : consignes en tête, tout le texte, mais les photos des 2 derniers messages qui en ont
- * seulement (les plus anciennes sont signalées dans le texte). Le moteur relit chaque photo à chaque tour.
+ * seulement (les plus anciennes sont signalées dans le texte : le moteur relit chaque photo à chaque tour), et les
+ * outils (appels et résultats) des 2 dernières réponses qui en ont utilisé. Avec l'assistant, la date et l'heure
+ * (« Repères ») passent au début du dernier message.
  */
-function historique(messages: Message[], consignes: string) {
+function historique(
+  messages: Message[],
+  systeme: string,
+  avecReperes: boolean,
+  avecFaits = avecReperes,
+  pieces: { vision: boolean; budgetDocs: number } = { vision: true, budgetDocs: 60_000 },
+): MessageApi[] {
   let photos = 0
-  const sortie = [...messages]
-    .reverse()
-    .filter((m) => m.role === 'user' || m.contenu)
-    .map((m) => {
-      if (!m.images?.length) return { role: m.role, content: m.contenu }
-      if (photos++ < PHOTOS_GARDEES) return { role: m.role, content: m.contenu, images: m.images }
-      return { role: m.role, content: `${m.contenu}\n[photo envoyée plus haut dans la discussion]`.trim() }
-    })
-    .reverse()
-  return consignes.trim() ? [{ role: 'system', content: consignes.trim() }, ...sortie] : sortie
+  let outils = 0
+  const sortie: MessageApi[] = []
+  let derniereDemande = ''
+  for (const m of [...messages].reverse()) {
+    if (m.role === 'assistant') {
+      const texte = m.outils?.length ? (m.finale ?? m.contenu) : m.contenu
+      if (texte) sortie.push({ role: 'assistant', content: texte })
+      if (m.outils?.length && outils++ < OUTILS_GARDES)
+        for (const t of [...m.outils].reverse()) sortie.push(t.role === 'tool' && t.content.length > 4000 ? { ...t, content: `${t.content.slice(0, 4000)}\n[…]` } : t)
+      continue
+    }
+    if (!derniereDemande) derniereDemande = m.contenu
+    // documents joints : leur texte ; images, pour un modèle qui ne voit pas : ce que l'appli en voit (pieces.ts)
+    const docs = m.documents?.length ? texteDocuments(m.documents, pieces.budgetDocs) : ''
+    const vues = m.vues ?? []
+    if (!m.images?.length) sortie.push({ role: 'user', content: [m.contenu, docs].filter(Boolean).join('\n\n') })
+    else if (!pieces.vision) sortie.push({ role: 'user', content: [m.contenu, docs, ...vues.map((v) => v.description)].filter(Boolean).join('\n\n') })
+    else {
+      const comptes = vues.map((v) => v.comptage).filter(Boolean)
+      const texte = [m.contenu, docs, ...comptes].filter(Boolean).join('\n\n')
+      if (photos++ < PHOTOS_GARDEES) sortie.push({ role: 'user', content: texte, images: m.images })
+      else sortie.push({ role: 'user', content: `${texte}\n[photo envoyée plus haut dans la discussion]`.trim() })
+    }
+  }
+  sortie.reverse()
+  // avec les faits que l'appli calcule elle-même (dates citées, indices d'arnaque : superviseur.ts)
+  const i = sortie.map((x) => x.role).lastIndexOf('user')
+  if (i >= 0 && (avecReperes || avecFaits)) {
+    const faits = avecFaits ? faitsUtiles(derniereDemande) : ''
+    const avant = [avecReperes ? reperes() : '', faits].filter(Boolean).join('\n')
+    if (avant) sortie[i] = { ...sortie[i], content: `${avant}\n\n${sortie[i].content}` }
+  }
+  return systeme.trim() ? [{ role: 'system', content: systeme.trim() }, ...sortie] : sortie
 }
 
 // ---------- jumelage
 
-function Jumelage({ message, lienRecu, surPret }: { message: string | null; lienRecu: string | null; surPret: (pc: Pc) => void }) {
+function Jumelage({ message, lienRecu, surPret, surSeul }: { message: string | null; lienRecu: string | null; surPret: (pc: Pc) => void; surSeul?: () => void }) {
   const [lien, setLien] = useState(lienRecu ?? '')
   const [nom, setNom] = useState(NOM_PAR_DEFAUT)
   const [occupe, setOccupe] = useState(false)
@@ -125,7 +223,7 @@ function Jumelage({ message, lienRecu, surPret }: { message: string | null; lien
       <div className="jumelage-tete">
         <Logo taille={56} />
         <h1>Lumen</h1>
-        <p className="muet">Discutez depuis votre téléphone avec l’IA de votre ordinateur.</p>
+        <p className="muet">{surSeul ? 'L’IA dans votre téléphone, et celle de votre ordinateur quand vous le reliez.' : 'Discutez depuis votre téléphone avec l’IA de votre ordinateur.'}</p>
       </div>
       {message ? <p className="bandeau danger">{message}</p> : null}
       <ol className="etapes">
@@ -150,6 +248,17 @@ function Jumelage({ message, lienRecu, surPret }: { message: string | null; lien
         Aucun compte, aucun service tiers : le téléphone se connecte directement à votre ordinateur, en chiffré, et ne reconnaît que son
         certificat. Hors de chez vous, activez aussi « Accès depuis Internet » dans Lumen.
       </p>
+      {surSeul ? (
+        <>
+          <button type="button" className="bouton" onClick={surSeul}>
+            Utiliser l’IA du téléphone, sans ordinateur
+          </button>
+          <p className="note muet">
+            Les petits modèles tournent dans le téléphone, hors ligne. Vous pourrez relier l’ordinateur plus tard (Réglages) : il donne accès à
+            ses gros modèles et vous permet d’y copier des modèles pour le téléphone.
+          </p>
+        </>
+      ) : null}
     </div>
   )
 }
@@ -183,7 +292,70 @@ function Reflexion({ texte, enCours, aContenu }: { texte: string; enCours: boole
   )
 }
 
+/** Ce que l'assistant a fait pour cette réponse : recherche (sources), lecture, météo, action préparée. */
+function Etapes({ etapes }: { etapes: Etape[] }) {
+  return (
+    <div className="etapes-ia">
+      {etapes.map((e) => (
+        <div key={e.id} className={`etape-ia ${e.etat}`}>
+          <div className="etape-ligne">
+            <span className="etape-icone">{e.etat === 'encours' ? <i className="tourne" /> : <Icone nom={ICONE_OUTIL[e.outil] ?? 'outils'} taille={15} />}</span>
+            <span className="etape-titre">{e.titre}</span>
+            {e.etat === 'echec' ? <span className="etape-etat">échec</span> : e.detail && !e.action ? <span className="etape-etat">{e.detail}</span> : null}
+          </div>
+          {e.etat === 'echec' && e.detail ? <div className="etape-detail">{e.detail}</div> : null}
+          {e.sources?.length ? (
+            <div className="sources">
+              {e.sources.map((x, i) => (
+                <a key={i} href={x.url} className="source" target="_blank" rel="noreferrer">
+                  <span>{x.titre}</span>
+                  <small>{x.source ?? hote(x.url)}</small>
+                </a>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** Le bouton d'une action préparée par l'assistant (rien ne part sans ce toucher), ou un rappel programmé (annulable). */
+function BoutonAction({ etape, agir: surAgir }: { etape: Etape; agir: Actions['agir'] }) {
+  const a = etape.action!
+  const [actif, setActif] = useState(() => a.type !== 'rappel' || lireRappels().some((r) => r.id === a.id))
+  if (a.type === 'rappel') {
+    const minuteur = etape.outil === 'minuteur'
+    return (
+      <div className={`action-ia rappel${actif ? '' : ' annule'}`}>
+        <Icone nom={minuteur ? 'minuteur' : 'cloche'} taille={18} />
+        <span className="action-texte">
+          <b>{actif ? a.libelle : a.quand < Date.now() ? 'Passé' : 'Annulé'}</b>
+          <small>{minuteur ? etape.titre : etape.titre.replace(/^Rappel : /, '')}</small>
+        </span>
+        {actif && a.quand > Date.now() ? (
+          <button type="button" className="lien" onClick={() => (surAgir(a), setActif(false))}>
+            Annuler
+          </button>
+        ) : null}
+      </div>
+    )
+  }
+  const icone: NomIcone = a.type === 'lien' ? a.icone : a.type === 'appli' ? 'appli' : a.type === 'fichier' ? 'document' : 'agenda'
+  return (
+    <button type="button" className="action-ia" onClick={() => surAgir(a)}>
+      <Icone nom={icone} taille={18} />
+      <span className="action-texte">
+        <b>{a.libelle}</b>
+        {etape.detail ? <small>{etape.detail}</small> : null}
+      </span>
+      <Icone nom="droite" taille={16} />
+    </button>
+  )
+}
+
 type Actions = {
+  agir: (a: Action) => void
   copier: (t: string) => void
   lire: (m: Message) => void
   partager: (t: string) => void
@@ -203,6 +375,17 @@ const Bulle = memo(function Bulle({ m, enCours, dernier, lecture, actions }: { m
             ))}
           </div>
         ) : null}
+        {m.documents?.length ? (
+          <div className="msg-documents">
+            {m.documents.map((doc, i) => (
+              <span key={i} className="puce document-joint">
+                <Icone nom="document" taille={13} />
+                {doc.nom}
+                {doc.pages ? ` · ${doc.pages} p.` : ''}
+              </span>
+            ))}
+          </div>
+        ) : null}
         {m.contenu ? <div className="bulle">{m.contenu}</div> : null}
         {dernier ? (
           <button type="button" className="mini texte" onClick={actions.modifier}>
@@ -211,20 +394,30 @@ const Bulle = memo(function Bulle({ m, enCours, dernier, lecture, actions }: { m
         ) : null}
       </div>
     )
-  const vide = !m.contenu && !m.reflexion
+  const vide = !m.contenu && !m.reflexion && !m.etapes?.some((e) => e.etat === 'encours')
+  const boutons = m.etapes?.filter((e) => e.action) ?? []
   return (
     <div className="msg ia">
-      {m.reflexion ? <Reflexion texte={m.reflexion} enCours={enCours} aContenu={!!m.contenu} /> : null}
+      {m.reflexion ? <Reflexion texte={m.reflexion} enCours={enCours} aContenu={!!m.contenu || !!m.etapes?.length} /> : null}
+      {m.etapes?.length ? <Etapes etapes={m.etapes} /> : null}
       {vide && enCours ? (
         <div className="attente">
           <i />
           <i />
           <i />
+          {m.attente ? <span className="attente-texte">{m.attente}</span> : null}
         </div>
       ) : null}
       {m.contenu ? (
         <div className={`markdown${enCours ? ' ecrit' : ''}`}>
           <Markdown texte={m.contenu} />
+        </div>
+      ) : null}
+      {boutons.length ? (
+        <div className="actions-ia">
+          {boutons.map((e) => (
+            <BoutonAction key={e.id} etape={e} agir={actions.agir} />
+          ))}
         </div>
       ) : null}
       {m.erreur ? <p className="bandeau danger">{m.erreur}</p> : null}
@@ -278,8 +471,19 @@ function Feuille({ titre, surFermer, children }: { titre: string; surFermer: () 
 
 // ---------- appli
 
-type Lien = { etat: 'recherche' } | { etat: 'joint'; joint: Joint } | { etat: 'injoignable'; message: string }
-type Vue = 'tiroir' | 'modeles' | 'reglages' | 'images' | null
+/** seul : aucun ordinateur relié, l'IA du téléphone répond seule */
+type Lien = { etat: 'recherche' } | { etat: 'joint'; joint: Joint } | { etat: 'injoignable'; message: string } | { etat: 'seul' }
+type Vue = 'tiroir' | 'modeles' | 'reglages' | 'images' | 'banc' | null
+
+/** Sans ordinateur (modèle du téléphone, PC injoignable) : la recherche sur Internet n'est pas possible. */
+const SANS_PC = {
+  rechercheWeb: async () => {
+    throw new Error("Ordinateur injoignable : la recherche sur Internet passe par lui. Réponds sans, ou dis-le à l'utilisateur.")
+  },
+  pageWeb: async () => {
+    throw new Error("Ordinateur injoignable : la lecture des pages passe par lui.")
+  },
+}
 
 export function App() {
   const [phase, setPhase] = useState<'demarrage' | 'jumelage' | 'pret'>('demarrage')
@@ -288,9 +492,30 @@ export function App() {
   const connexion = useRef<Connexion | null>(null)
   const [lien, setLien] = useState<Lien>({ etat: 'recherche' })
   const [modeles, setModeles] = useState<Modele[]>([])
+  // IA du téléphone (moteur de poche) : modèles posés dans le téléphone, mémoire, mode, banc d'essai
+  const [locaux, setLocaux] = useState<Modele[]>([])
+  const [memTel, setMemTel] = useState<Memoire | null>(null)
+  // Android : modèles de l'ordinateur à copier dans le téléphone, et la copie en cours (import ou depuis l'ordinateur)
+  const [aCopier, setACopier] = useState<ModeleACopier[]>([])
+  const [copie, setCopie] = useState<poche.Copie | null>(null)
+  const [pocheEconome, setPocheEconome] = useState(pref.lire('poche.econome') === 'oui')
+  // mémoire des experts d'un modèle à experts trop gros pour la mémoire du téléphone (Go ; 0 : automatique)
+  const [pocheExperts, setPocheExperts] = useState(() => {
+    const go = Number(pref.lire('poche.experts') ?? 0) || 0
+    poche.reglerExperts(go)
+    return go
+  })
+  const [banc, setBanc] = useState<{ modele: string; resultats: ResultatBanc[]; enCours: boolean; erreur?: string; charge?: string } | null>(null)
+  const bancCtl = useRef<AbortController | null>(null)
   const [modele, setModele] = useState(pref.lire('modele') ?? '')
-  const [reflechir, setReflechir] = useState(pref.lire('reflechir') !== 'non')
+  const [reflechirPc, setReflechirPc] = useState(pref.lire('reflechir') !== 'non')
+  // modèles du téléphone : sans réflexion par défaut (un petit modèle s'y perd et n'arrive pas à la réponse)
+  const [reflechirTel, setReflechirTel] = useState(pref.lire('reflechir.telephone') === 'oui')
+  const reflechir = poche.estLocal(modele) ? reflechirTel : reflechirPc
   const [consignes, setConsignes] = useState(pref.lire('consignes') ?? '')
+  const [assistant, setAssistant] = useState(pref.lire('assistant') !== 'non')
+  const [ville, setVille] = useState(pref.lire('ville') ?? '')
+  const [listeRappels, setListeRappels] = useState<Rappel[]>([])
   const [liste, setListe] = useState<Resume[]>([])
   const [recherche, setRecherche] = useState('')
   const [courante, setCourante] = useState<Discussion | null>(null)
@@ -298,6 +523,7 @@ export function App() {
   const [vue, setVue] = useState<Vue>(null)
   const [brouillon, setBrouillon] = useState('')
   const [images, setImages] = useState<string[]>([])
+  const [documents, setDocuments] = useState<Document[]>([])
   const [avis, setAvis] = useState<string | null>(null)
   const [memoire, setMemoire] = useState<'rapide' | 'econome' | null>(null)
   const [telechargements, setTelechargements] = useState<Telechargement[]>([])
@@ -307,6 +533,7 @@ export function App() {
   const enBas = useRef(true)
   const photoRef = useRef<HTMLInputElement>(null)
   const galerieRef = useRef<HTMLInputElement>(null)
+  const documentRef = useRef<HTMLInputElement>(null)
   const saisieRef = useRef<HTMLTextAreaElement>(null)
 
   const prevenir = useCallback((t: string) => {
@@ -325,32 +552,50 @@ export function App() {
   }, [])
 
   // ---- démarrage : PC jumelé ? lien de jumelage qui a ouvert l'appli ?
-  // Un même lien peut arriver deux fois (au démarrage puis par l'événement) : un code ne sert qu'une fois
-  const liensVus = useRef(new Set<string>())
+  // Un code ne sert qu'une fois, et un même lien revient souvent : au démarrage puis par l'événement, et surtout
+  // quand Android a fermé l'appli pour libérer de la mémoire puis la relance avec le lien d'origine. Les liens déjà
+  // reçus sont donc gardés (les 20 derniers) : sans cela, l'appli retenterait un jumelage périmé.
+  const [liensVus] = useState(() => {
+    try {
+      return { current: new Set<string>(JSON.parse(pref.lire('liensVus') ?? '[]') as string[]) }
+    } catch {
+      return { current: new Set<string>() }
+    }
+  })
   useEffect(() => {
+    // Lien vers l'ordinateur déjà jumelé (même certificat) : rien à refaire, on s'y connecte
+    const memePc = (url: string, pc: Pc | null | undefined) => {
+      const l = lireLien(url)
+      return !!pc && typeof l !== 'string' && l.empreinte === pc.empreinte
+    }
     const nouveauLien = (url: string | null) => {
       if (!url?.startsWith('lumen://') || liensVus.current.has(url)) return false
       liensVus.current.add(url)
+      pref.ecrire('liensVus', JSON.stringify([...liensVus.current].slice(-20)))
       return true
     }
     void (async () => {
       const [pc, depart] = await Promise.all([pcEnregistre(), lienDeDemarrage().catch(() => null)])
       void relireListe()
-      if (nouveauLien(depart)) {
+      if (nouveauLien(depart) && !memePc(depart!, pc)) {
         setLienRecu(depart)
         setPhase('jumelage')
       } else if (pc) {
         connexion.current = new Connexion(pc)
         setPhase('pret')
+      } else if (poche.disponible && pref.lire('seul') === 'oui') {
+        setLien({ etat: 'seul' })
+        setPhase('pret')
       } else setPhase('jumelage')
     })()
     return surLienRecu((url) => {
       if (!nouveauLien(url)) return
+      if (memePc(url, connexion.current?.pc)) return prevenir(`Déjà relié à ${connexion.current?.pc.nom ?? 'cet ordinateur'}`)
       setLienRecu(url)
       setMessageJumelage(null)
       setPhase('jumelage')
     })
-  }, [relireListe])
+  }, [relireListe, liensVus, prevenir])
 
   // ---- état de l'ordinateur : au démarrage, puis toutes les 15 s quand l'appli est au premier plan
   const rafraichir = useCallback(async () => {
@@ -378,6 +623,8 @@ export function App() {
 
   useEffect(() => {
     if (phase !== 'pret') return
+    // sans ordinateur relié : rien à chercher, l'IA du téléphone répond seule
+    if (!connexion.current) return setLien({ etat: 'seul' })
     setLien({ etat: 'recherche' })
     void rafraichir().then(chargerModeles)
     const t = setInterval(() => {
@@ -391,17 +638,78 @@ export function App() {
     }
   }, [phase, rafraichir, chargerModeles])
 
+  // Réseau du téléphone changé (Wi-Fi de la maison quitté pour la 4G, ou retour à la maison) : l'adresse utilisée ne
+  // vaut peut-être plus rien. L'ordinateur est recherché tout de suite sur toutes ses adresses, avant le prochain
+  // message (sinon, le premier message attendrait 8 s une adresse morte avant de la changer)
+  useEffect(
+    () =>
+      surChangementReseau(() => {
+        const c = connexion.current
+        if (!c) return
+        c.reseauChange()
+        void rafraichir()
+      }),
+    [rafraichir],
+  )
+
   // Modèle par défaut : celui qui est déjà chargé (rien à recharger), sinon le dernier choisi, sinon le plus léger
   const charges = lien.etat === 'joint' ? lien.joint.etat.charges : []
   useEffect(() => {
-    if (!modeles.length || modeles.some((m) => m.name === modele)) return
+    if (!modeles.length || poche.estLocal(modele) || modeles.some((m) => m.name === modele)) return
     const charge = modeles.find((m) => charges.some((c) => c.name === m.name))
     const choix = charge ?? [...modeles].sort((a, b) => a.size - b.size)[0]
     setModele(choix.name)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modeles])
 
-  const infoModele = modeles.find((m) => m.name === modele)
+  const infoModele = [...locaux, ...modeles].find((m) => m.name === modele)
+
+  // Préchauffage : le modèle de l'ordinateur choisi se charge dès que l'appli est reliée (ou qu'on le choisit), et lit
+  // déjà les consignes et les outils du premier message (calculés comme dans generer) : pour un gros modèle, des
+  // dizaines de secondes de moins à attendre. Une fois par modèle et par consignes, et par tranche de 10 min ; un
+  // court délai pour ne pas préchauffer à chaque lettre tapée dans les Réglages.
+  const prechauffes = useRef(new Map<string, number>())
+  useEffect(() => {
+    const c = connexion.current
+    if (!c || lien.etat !== 'joint' || !modele || poche.estLocal(modele)) return
+    const info = modeles.find((m) => m.name === modele)
+    if (!info) return
+    const avecOutils = assistant && peutOutils(info)
+    const web = avecOutils && lien.joint.etat.web === true
+    const systeme = systemeDe(avecOutils, ville, web, consignes, undefined, avecOutils).trim()
+    const prefixe = {
+      messages: systeme ? [{ role: 'system', content: systeme }] : [],
+      ...(avecOutils ? { tools: outilsDe(web) } : {}),
+      ...(peutReflechir(info) ? { think: reflechir ? 'medium' : false } : {}),
+    }
+    const cle = `${modele}\n${JSON.stringify(prefixe)}`
+    if (Date.now() - (prechauffes.current.get(cle) ?? 0) < 10 * 60_000) return
+    const t = setTimeout(() => {
+      prechauffes.current.set(cle, Date.now())
+      void c.prechauffer(modele, prefixe).catch(() => undefined)
+    }, 1500)
+    return () => clearTimeout(t)
+  }, [modele, modeles, lien, assistant, ville, consignes, reflechir])
+
+  const lireLocaux = useCallback(async () => {
+    if (!poche.disponible) return
+    try {
+      const r = await poche.modelesLocaux()
+      setLocaux(r.modeles)
+      setMemTel(r.memoire)
+    } catch {
+      /* module absent : rien */
+    }
+  }, [])
+  useEffect(() => {
+    if (phase === 'pret') void lireLocaux()
+  }, [phase, lireLocaux])
+  // sans ordinateur : un modèle du téléphone (le plus petit) si aucun n'est choisi
+  useEffect(() => {
+    if (connexion.current || !locaux.length || locaux.some((m) => m.name === modele)) return
+    setModele([...locaux].sort((a, b) => a.size - b.size)[0].name)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [locaux])
 
   // ---- fil : rester en bas pendant que la réponse s'écrit, sauf si l'utilisateur remonte
   useLayoutEffect(() => {
@@ -447,13 +755,63 @@ export function App() {
     return () => window.removeEventListener('popstate', retour)
   }, [])
 
+  // ---- liens des réponses et des sources : navigateur du téléphone (jamais dans l'appli)
+  useEffect(() => {
+    if (!natif) return
+    const clic = (e: MouseEvent) => {
+      const a = (e.target as HTMLElement | null)?.closest?.('a[href]') as HTMLAnchorElement | null
+      if (!a || !/^https?:/i.test(a.href)) return
+      e.preventDefault()
+      void ouvrirLien(a.href)
+    }
+    document.addEventListener('click', clic)
+    return () => document.removeEventListener('click', clic)
+  }, [])
+
+  useEffect(() => {
+    if (vue === 'reglages') setListeRappels(lireRappels())
+  }, [vue])
+
   // ---- glisser depuis le bord gauche : ouvre la liste des discussions
   const glisse = useRef<{ x: number; y: number } | null>(null)
+
+  /** Texte écrit sur une image, pour un modèle qui ne voit pas : lecture du système (iPhone), sinon le modèle de
+   *  l'ordinateur qui voit (Android, ordinateur relié) ; null : rien pour lire. */
+  const lireTexte = async (b64: string) => {
+    const lignes = await lireTexteImage(b64).catch(() => null)
+    if (lignes) return lignes
+    const c = connexion.current
+    const voyant = lien.etat === 'joint' ? modeles.find((m) => peutVoir(m)) : undefined
+    if (!c || !voyant) return null
+    let t = ''
+    const ctl = new AbortController()
+    const minuterie = setTimeout(() => ctl.abort(), 90_000)
+    try {
+      await c.discuter(
+        {
+          model: voyant.name,
+          think: false,
+          options: { temperature: 0 },
+          messages: [{ role: 'user', content: 'Recopie mot pour mot tout le texte écrit sur cette image, ligne par ligne, sans rien ajouter. S’il n’y a aucun texte, réponds seulement : (aucun texte)', images: [b64] }],
+        },
+        (m) => {
+          if (m.content) t += m.content
+        },
+        ctl.signal,
+      )
+    } catch {
+      return null
+    } finally {
+      clearTimeout(minuterie)
+    }
+    return /\(aucun texte\)/i.test(t) ? '' : t.trim()
+  }
 
   // ---- réponse du modèle (nouvelle question, réponse régénérée)
   const generer = async (base: Discussion) => {
     const c = connexion.current
-    if (!c || !modele) return
+    const local = poche.estLocal(modele)
+    if ((!c && !local) || !modele) return
     const reponse: Message = { id: nouvelId(), role: 'assistant', contenu: '', date: Date.now() }
     let d: Discussion = { ...base, modele, maj: Date.now(), messages: [...base.messages, reponse] }
     setCourante(d)
@@ -462,15 +820,57 @@ export function App() {
 
     const ctl = new AbortController()
     setEnCours({ ctl, id: reponse.id })
-    const corps = {
-      model: modele,
-      messages: historique(base.messages, consignes),
-      ...(peutReflechir(infoModele) ? { think: reflechir ? 'medium' : false } : {}),
+    // Assistant : outils (si le modèle sait s'en servir), consignes, date et heure ; recherche web si Lumen la permet.
+    // Modèle du téléphone : aides de l'appli (comme le banc) : seuls les outils que la demande réclame (d'après les trois
+    // derniers messages de l'utilisateur), consignes à leur mesure, dates réparées, superviseur (une relance au plus).
+    const avecOutils = assistant && peutOutils(infoModele)
+    const web = avecOutils && lien.etat === 'joint' && lien.joint.etat.web === true
+    const aides = local && avecOutils
+    const demandes = base.messages.filter((m) => m.role === 'user').map((m) => m.contenu)
+    const demande = demandes[demandes.length - 1] ?? ''
+    // une image ou un document joint au dernier message : la réponse est dedans (pas de recherche web, pas de date)
+    const derniere = [...base.messages].reverse().find((m) => m.role === 'user')
+    const piece = !!(derniere?.images?.length || derniere?.documents?.length)
+    const outils = avecOutils ? (aides ? outilsPour(demandes.slice(-3).join('\n'), web, { piece }) : outilsDe(web)) : null
+    // aides : les repères (date, heure) seulement si la demande en a besoin : un petit modèle les récite sinon
+    const avecDate = avecOutils && (!aides || besoinDeReperes(demande, outils ?? [], piece))
+    const systeme = systemeDe(avecOutils, ville, web, consignes, aides ? (outils ?? []) : undefined, avecDate)
+    // images : ce que l'appli en voit (texte lu, formes), calculé une fois par image et gardé avec le message
+    const vision = peutVoir(infoModele)
+    if (base.messages.some((m) => m.role === 'user' && m.images?.length && m.vues?.length !== m.images.length)) {
+      const messages: Message[] = []
+      for (const m of base.messages) {
+        if (m.role !== 'user' || !m.images?.length || m.vues?.length === m.images.length) {
+          messages.push(m)
+          continue
+        }
+        const vues: NonNullable<Message['vues']> = []
+        for (const [k, b] of m.images.entries())
+          vues.push(await regarderImage(b, k + 1, vision ? lireTexteImage : lireTexte).catch(() => ({ description: `[Image ${k + 1} illisible]`, comptage: '' })))
+        messages.push({ ...m, vues })
+      }
+      base = { ...base, messages }
+      d = { ...d, messages: [...messages, reponse] }
+      setCourante(d)
+      void enregistrer(d)
     }
+    const hist = historique(base.messages, systeme, avecDate, aides, { vision, budgetDocs: local ? 7_000 : 60_000 })
+    const think = peutReflechir(infoModele) ? { think: reflechir ? 'medium' : false } : {}
 
-    // Morceaux accumulés, affichés au plus une fois par image (60 fois par seconde) ; vitesse estimée en direct
-    const tampon = { contenu: '', reflexion: '', morceaux: 0, debut: 0 }
+    // Morceaux accumulés, affichés au plus une fois par image (60 fois par seconde) ; vitesse estimée en direct.
+    // « tour » : le texte du tour en cours (entre deux séries d'outils), ce que le modèle relira de lui-même.
+    const tampon = { contenu: '', reflexion: '', tour: '', reflexionTour: '', morceaux: 0, debut: 0 }
+    const pile: MessageApi[] = []
+    const relances = new Set<MessageApi>() // messages du superviseur : relus par le modèle, jamais gardés
+    let etapes: Etape[] = []
     let image = 0
+    // l'ordinateur attend le moteur (modèle à charger, long prompt) : affiché à la place des trois points
+    let attente = ''
+    const surAttente = (a: { secondes: number; chargement: boolean }) => {
+      const nom = connexion.current?.pc.nom ?? 'L’ordinateur'
+      attente = a.chargement ? `${nom} charge le modèle… ${a.secondes} s` : `${nom} lit la demande… ${a.secondes} s`
+      image ||= requestAnimationFrame(() => afficher())
+    }
     const afficher = (fin?: Partial<Message>) => {
       image = 0
       const s = tampon.debut ? (performance.now() - tampon.debut) / 1000 : 0
@@ -479,29 +879,105 @@ export function App() {
         ...d,
         maj: Date.now(),
         messages: d.messages.map((m) =>
-          m.id === reponse.id ? { ...m, contenu: tampon.contenu, ...(tampon.reflexion ? { reflexion: tampon.reflexion } : {}), vitesse: v, ...fin } : m,
+          m.id === reponse.id
+            ? {
+                ...m,
+                contenu: tampon.contenu,
+                ...(tampon.reflexion ? { reflexion: tampon.reflexion } : {}),
+                ...(etapes.length ? { etapes } : {}),
+                ...(pile.length ? { outils: pile.filter((x) => !relances.has(x)), finale: tampon.tour } : {}),
+                vitesse: v,
+                attente: tampon.contenu || tampon.reflexion ? undefined : attente || undefined,
+                ...fin,
+              }
+            : m,
         ),
       }
       setCourante(d)
     }
+    const surMorceau = (morceau: { content?: string; thinking?: string }) => {
+      tampon.debut ||= performance.now()
+      tampon.morceaux++
+      if (morceau.thinking) {
+        tampon.reflexion += morceau.thinking
+        tampon.reflexionTour += morceau.thinking
+      }
+      if (morceau.content) {
+        tampon.contenu += morceau.content
+        tampon.tour += morceau.content
+      }
+      image ||= requestAnimationFrame(() => afficher())
+    }
     try {
-      const stats = await c.discuter(
-        corps,
-        (morceau) => {
-          tampon.debut ||= performance.now()
-          tampon.morceaux++
-          if (morceau.thinking) tampon.reflexion += morceau.thinking
-          if (morceau.content) tampon.contenu += morceau.content
-          image ||= requestAnimationFrame(() => afficher())
-        },
-        ctl.signal,
-      )
+      let stats: Fin = { appels: [] }
+      // ce que l'utilisateur a donné, pièces jointes comprises : un numéro lu sur une affiche ou dans un PDF n'est pas inventé
+      const paroles = base.messages
+        .filter((m) => m.role === 'user')
+        .map((m) => [m.contenu, ...(m.documents ?? []).map((x) => x.texte.slice(0, 20_000)), ...(m.vues ?? []).map((v) => v.description)].filter(Boolean).join('\n'))
+        .join('\n')
+      // superviseur (superviseur.ts, le même que le banc) : appels réparés d'après la partie de la demande qui les
+      // réclame ; relances (appel refusé, action oubliée, réponse qui ne donne pas ce que la demande exige) ; action
+      // simple préparée par l'appli si le modèle ne la fait toujours pas
+      const vuesDerniere = ([...base.messages].reverse().find((m) => m.role === 'user')?.vues ?? []).map((v) => `${v.description}\n${v.comptage}`).join('\n')
+      const superviseur = aides ? new Superviseur(demande, outils ?? [], new Date(), paroles, vuesDerniere) : null
+      for (let tour = 0; tour < MAX_TOURS; tour++) {
+        const dernier = tour === MAX_TOURS - 1
+        const avant = tampon.contenu.length
+        Object.assign(tampon, { tour: '', reflexionTour: '', morceaux: 0, debut: 0 })
+        const corpsTour = { model: modele, messages: [...hist, ...pile], ...(outils?.length && !dernier ? { tools: outils } : {}), ...think }
+        stats = local ? await poche.discuter(corpsTour, surMorceau, ctl.signal, { econome: pocheEconome }) : await c!.discuter(corpsTour, surMorceau, ctl.signal, surAttente)
+        let aFaire = superviseur ? superviseur.reparer(stats.appels) : stats.appels
+        const decision = superviseur && !aFaire.length && !dernier ? superviseur.apres(tampon.tour) : null
+        if (decision && 'consigne' in decision) {
+          cancelAnimationFrame(image)
+          tampon.contenu = tampon.contenu.slice(0, avant) // la réponse ratée disparaît, la nouvelle la remplace
+          const r1: MessageApi = { role: 'assistant', content: tampon.tour }
+          const r2: MessageApi = { role: 'user', content: decision.consigne }
+          pile.push(r1, r2)
+          relances.add(r1).add(r2)
+          afficher()
+          continue
+        }
+        // toujours pas fait après la relance : l'appli prépare elle-même l'action simple que la demande décrit
+        if (decision) {
+          tampon.contenu = tampon.contenu.slice(0, avant)
+          // ou la question qu'il fallait poser (« Quel est le numéro de ton frère ? »)
+          if ('texte' in decision) {
+            tampon.contenu += decision.texte
+            tampon.tour = decision.texte
+            break
+          }
+          aFaire = decision.appels
+        }
+        if (!aFaire.length || !outils?.length || dernier) break
+        // Le modèle demande des outils : on les exécute (recherche par l'ordinateur, action préparée sur le téléphone),
+        // puis on lui renvoie les résultats pour qu'il continue
+        cancelAnimationFrame(image)
+        const appels = aFaire.slice(0, 6)
+        pile.push({ role: 'assistant', content: tampon.tour, ...(tampon.reflexionTour ? { thinking: tampon.reflexionTour } : {}), tool_calls: appels })
+        for (const appel of appels) {
+          const id = nouvelId()
+          etapes = [...etapes, { id, outil: appel.function.name, titre: titreEtape(appel), etat: 'encours' }]
+          afficher()
+          const r = await executer(appel, { connexion: c ?? SANS_PC, ville: ville.trim(), signal: ctl.signal, paroles, demande })
+          superviseur?.noter(appel, r.etape.etat === 'echec' ? r.texte : null)
+          etapes = etapes.map((e) => (e.id === id ? { ...r.etape, id } : e))
+          pile.push({ role: 'tool', tool_name: appel.function.name, content: r.texte })
+          afficher()
+        }
+        if (tampon.contenu.trim()) tampon.contenu = `${tampon.contenu.trimEnd()}\n\n`
+      }
       cancelAnimationFrame(image)
+      tampon.contenu = tampon.contenu.trim()
       afficher({ jetons: stats.jetons, duree: stats.duree, vitesse: undefined })
       void vibrer('succes')
       void rafraichir()
+      // « Ouvre Spotify » : l'appli s'ouvre une fois la réponse finie (pas pendant : la réponse serait coupée)
+      const auto = etapes.find((e) => e.action?.type === 'appli' && e.action.auto)?.action
+      if (auto) setTimeout(() => void agir(auto).then((m) => m && prevenir(m)), 700)
     } catch (e) {
       cancelAnimationFrame(image)
+      etapes = etapes.map((x) => (x.etat === 'encours' ? { ...x, etat: 'echec', detail: 'Arrêté' } : x))
       if (e instanceof ErreurRevoque) {
         afficher({ erreur: 'Accès révoqué par l’ordinateur.', vitesse: undefined })
         void enregistrer(d)
@@ -519,14 +995,19 @@ export function App() {
     }
   }
 
-  const envoyer = () => {
-    const texte = brouillon.trim()
-    if (!connexion.current || enCours || (!texte && !images.length) || !modele) return
+  const envoyer = (impose?: string) => {
+    const texte = (impose ?? brouillon).trim()
+    if ((!connexion.current && !poche.estLocal(modele)) || enCours || (!texte && (impose !== undefined || (!images.length && !documents.length))) || !modele) return
     const maintenant = Date.now()
-    const question: Message = { id: nouvelId(), role: 'user', contenu: texte, ...(images.length ? { images } : {}), date: maintenant }
-    const base: Discussion = courante ?? { id: nouvelId(), titre: titreDe(texte), modele, cree: maintenant, maj: maintenant, messages: [] }
+    const jointes = impose === undefined ? images : []
+    const docs = impose === undefined ? documents : []
+    const question: Message = { id: nouvelId(), role: 'user', contenu: texte, ...(jointes.length ? { images: jointes } : {}), ...(docs.length ? { documents: docs } : {}), date: maintenant }
+    const base: Discussion = courante ?? { id: nouvelId(), titre: titreDe(texte || docs[0]?.nom || 'Image'), modele, cree: maintenant, maj: maintenant, messages: [] }
     setBrouillon('')
-    setImages([])
+    if (impose === undefined) {
+      setImages([])
+      setDocuments([])
+    }
     if (saisieRef.current) saisieRef.current.style.height = 'auto'
     void vibrer('leger')
     void generer({ ...base, messages: [...base.messages, question] })
@@ -539,6 +1020,13 @@ export function App() {
   const genererRef = useRef(generer)
   genererRef.current = generer
   const actions = useRef<Actions>({
+    agir: (a) => {
+      void vibrer('leger')
+      void agir(a).then(
+        (m) => m && prevenir(m),
+        () => prevenir('Action impossible sur ce téléphone.'),
+      )
+    },
     copier: (t) => void navigator.clipboard?.writeText(t).then(() => prevenir('Copié')),
     partager: (t) => void partager(t).catch(() => undefined),
     lire: (m) => {
@@ -565,6 +1053,7 @@ export function App() {
       const q = d.messages[i]
       setBrouillon(q.contenu)
       setImages(q.images ?? [])
+      setDocuments(q.documents ?? [])
       const nouvelle = { ...d, messages: d.messages.slice(0, i), maj: Date.now() }
       setCourante(nouvelle)
       void enregistrer(nouvelle).then(relireListe)
@@ -577,8 +1066,24 @@ export function App() {
     try {
       const nouvelles = await Promise.all([...fichiers].slice(0, 4).map(preparerImage))
       setImages((x) => [...x, ...nouvelles].slice(0, 4))
+      // modèle de l'ordinateur : les photos partent tout de suite, pendant qu'on écrit la question (le message ne
+      // portera que leur empreinte)
+      const c = connexion.current
+      if (c && lien.etat === 'joint' && modele && !poche.estLocal(modele)) void c.envoyerImages(nouvelles)
     } catch {
       prevenir('Image illisible.')
+    }
+  }
+
+  const ajouterDocuments = async (fichiers: FileList | null) => {
+    if (!fichiers?.length) return
+    for (const f of [...fichiers].slice(0, 3)) {
+      try {
+        const doc = await lireDocument(f)
+        setDocuments((x) => [...x, doc].slice(0, 3))
+      } catch (e) {
+        prevenir((e as Error).message)
+      }
     }
   }
 
@@ -590,6 +1095,73 @@ export function App() {
     enBas.current = true
     setRecherche('')
     setVue(null)
+  }
+
+  // ---- Android : mettre un modèle dans le téléphone (fichier du téléphone, ou copie depuis l'ordinateur jumelé)
+  const lireACopier = useCallback(() => {
+    const c = connexion.current
+    if (!poche.peutCopier || !c) return setACopier([])
+    void c.modelesACopier().then(setACopier, () => setACopier([]))
+  }, [])
+  useEffect(() => {
+    if (vue === 'modeles' && lien.etat === 'joint') lireACopier()
+  }, [vue, lien.etat, lireACopier])
+
+  const finCopie = async (nom: string | null, erreur?: unknown) => {
+    setCopie(null)
+    if (erreur) {
+      const e = erreur as { code?: string; message?: string }
+      prevenir(e.code === 'annule' ? 'Copie en pause : touchez « Copier » pour reprendre.' : (e.message ?? 'Copie impossible'))
+      return
+    }
+    await lireLocaux()
+    if (nom) prevenir(`${joliNom(nom)} est dans le téléphone`)
+  }
+
+  const importerModele = async () => {
+    if (copie) return
+    try {
+      const nom = await poche.importer(setCopie)
+      await finCopie(nom)
+    } catch (e) {
+      await finCopie(null, e)
+    }
+  }
+
+  const telechargerModele = async (m: ModeleCatalogue) => {
+    if (copie) return
+    const go = (m.octets / 2 ** 30).toFixed(1).replace('.', ',')
+    if (!window.confirm(`Télécharger ${m.nom} (${go} Go) depuis Hugging Face ? Mieux vaut être en Wi-Fi. Le téléchargement reprend où il s’était arrêté s’il est coupé.`)) return
+    setCopie({ nom: m.fichier, octets: 0, total: m.octets })
+    try {
+      const nom = await poche.telechargerCatalogue(m, setCopie)
+      await finCopie(nom)
+    } catch (e) {
+      await finCopie(null, e)
+    }
+  }
+
+  const copierModele = async (m: ModeleACopier) => {
+    const c = connexion.current
+    if (copie || !c) return
+    setCopie({ nom: m.fichier, octets: 0, total: m.octets })
+    try {
+      const nom = await poche.copierDepuisPc(await c.lienCopie(m.id), m, setCopie)
+      await finCopie(nom)
+    } catch (e) {
+      await finCopie(null, e)
+    }
+  }
+
+  const retirerModele = async (nom: string) => {
+    if (!window.confirm(`Retirer ${joliNom(nom)} du téléphone ? Le fichier sera effacé (il reste sur l’ordinateur s’il en vient).`)) return
+    try {
+      await poche.retirer(nom)
+      if (modele === nom) setModele('')
+      await lireLocaux()
+    } catch (e) {
+      prevenir((e as Error).message)
+    }
   }
 
   const choisirModele = (nom: string) => {
@@ -622,6 +1194,35 @@ export function App() {
     return () => clearInterval(t)
   }, [vue])
 
+  const lancerLeBanc = async () => {
+    if (!poche.estLocal(modele) || enCours) return
+    bancCtl.current?.abort()
+    const ctl = new AbortController()
+    bancCtl.current = ctl
+    setBanc({ modele, resultats: [], enCours: true })
+    setVue('banc')
+    try {
+      const t0 = performance.now()
+      await poche.charger(modele, pocheEconome)
+      const infos = poche.infosChargees()
+      const ex = infos?.experts
+      const charge = infos
+        ? `Chargé en ${((performance.now() - t0) / 1000).toFixed(1).replace('.', ',')} s · poids ${taille(infos.octets_poids)} (mmap) · état ${taille(infos.octets_etat + infos.octets_kv)} · cache ${infos.cache_kv}` +
+          (ex
+            ? ex.mode === 'flash'
+              ? ` · experts sur la flash (${taille(ex.octets)}) : cache ${taille(ex.octets_cache)}, ${ex.places} sur ${ex.nombre} par couche`
+              : ` · ${ex.nombre} experts projetés (${ex.actifs} par jeton)`
+            : '')
+        : undefined
+      setBanc((b) => (b ? { ...b, charge } : b))
+      await lancerBanc(modele, pocheEconome, (r) => setBanc((b) => (b ? { ...b, resultats: [...b.resultats, r] } : b)), ctl.signal)
+      setBanc((b) => (b ? { ...b, enCours: false } : b))
+    } catch (e) {
+      setBanc((b) => (b ? { ...b, enCours: false, erreur: (e as Error).message } : b))
+    }
+    void lireLocaux()
+  }
+
   const oublier = async () => {
     try {
       await connexion.current?.oublier()
@@ -648,24 +1249,45 @@ export function App() {
           lienRecu={lienRecu}
           surPret={(pc) => {
             connexion.current = new Connexion(pc)
+            pref.ecrire('seul', 'non')
+            setLien({ etat: 'recherche' })
             setMessageJumelage(null)
             setLienRecu(null)
             setPhase('pret')
             prevenir(`Relié à ${pc.nom}`)
           }}
+          surSeul={
+            poche.disponible
+              ? () => {
+                  pref.ecrire('seul', 'oui')
+                  setLien({ etat: 'seul' })
+                  setMessageJumelage(null)
+                  setLienRecu(null)
+                  setPhase('pret')
+                }
+              : undefined
+          }
         />
       </div>
     )
 
   const pc = connexion.current?.pc
   const etatPc: EtatPc | null = lien.etat === 'joint' ? lien.joint.etat : null
-  const ton = lien.etat === 'joint' ? 'ok' : lien.etat === 'recherche' ? 'attente' : 'ko'
+  const ton = lien.etat === 'joint' || lien.etat === 'seul' ? 'ok' : lien.etat === 'recherche' ? 'attente' : 'ko'
   const sousTitre =
-    lien.etat === 'joint' ? `${pc?.nom ?? 'Ordinateur'} · ${NOMS_VOIES[lien.joint.voie]}` : lien.etat === 'recherche' ? 'Connexion…' : 'Ordinateur injoignable'
+    lien.etat === 'joint'
+      ? `${pc?.nom ?? 'Ordinateur'} · ${NOMS_VOIES[lien.joint.voie]}`
+      : lien.etat === 'seul'
+        ? 'IA du téléphone, hors ligne'
+        : lien.etat === 'recherche'
+          ? 'Connexion…'
+          : 'Ordinateur injoignable'
   const messages = courante?.messages ?? []
   const imagesSansVision = images.length > 0 && !!infoModele && !peutVoir(infoModele)
   const dernierUtilisateur = messages.map((m) => m.role).lastIndexOf('user')
   const trouvees = chercher(liste, recherche)
+  const outilsActifs = assistant && peutOutils(infoModele)
+  const suggestions = outilsActifs ? SUGGESTIONS_ASSISTANT : SUGGESTIONS
 
   return (
     <div
@@ -687,7 +1309,7 @@ export function App() {
         <button type="button" className="icone" onClick={() => setVue('tiroir')} aria-label="Discussions">
           <Icone nom="menu" />
         </button>
-        <button type="button" className="choix-modele" onClick={() => (void chargerModeles(), setVue('modeles'))}>
+        <button type="button" className="choix-modele" onClick={() => (void chargerModeles(), void lireLocaux(), setVue('modeles'))}>
           <span className="choix-nom">
             <span>{infoModele ? joliNom(infoModele.name) : modeles.length ? 'Choisir un modèle' : 'Modèles…'}</span>
             <Icone nom="bas" taille={14} />
@@ -737,21 +1359,29 @@ export function App() {
         ) : (
           <div className="accueil">
             <Logo taille={44} />
-            <h1>Que puis-je faire pour vous ?</h1>
+            <h1>{outilsActifs ? 'Que puis-je faire pour vous aujourd’hui ?' : 'Que puis-je faire pour vous ?'}</h1>
             <p className="muet">
-              {etatPc?.charges.length
+              {poche.estLocal(modele)
+                ? `${joliNom(modele)} tourne dans ce téléphone, même sans l’ordinateur ni Internet.`
+                : etatPc?.charges.length
                 ? `${joliNom(etatPc.charges[0].name)} est prêt sur ${etatPc.pc}.`
                 : lien.etat === 'joint'
                   ? `Le modèle se chargera sur ${etatPc?.pc ?? 'l’ordinateur'} au premier message.`
                   : ' '}
             </p>
+            {poche.disponible && !locaux.length && lien.etat !== 'joint' ? (
+              <button type="button" className="bouton principal" onClick={() => setVue('modeles')}>
+                <Icone nom="telecharger" taille={18} /> Télécharger un modèle pour ce téléphone
+              </button>
+            ) : null}
             <div className="suggestions">
-              {SUGGESTIONS.map((s) => (
+              {suggestions.map((s) => (
                 <button
                   key={s.titre}
                   type="button"
                   className="puce"
                   onClick={() => {
+                    if (s.envoyer) return envoyer(s.texte)
                     setBrouillon(s.texte)
                     setTimeout(() => {
                       const t = saisieRef.current
@@ -770,8 +1400,17 @@ export function App() {
       </div>
 
       <footer className="saisie">
-        {images.length || peutReflechir(infoModele) || imagesSansVision ? (
+        {images.length || documents.length || peutReflechir(infoModele) || peutOutils(infoModele) || imagesSansVision ? (
           <div className="saisie-options">
+            {documents.map((doc, i) => (
+              <span key={`d${i}`} className="puce document-joint">
+                <Icone nom="document" taille={13} />
+                {doc.nom.length > 24 ? `${doc.nom.slice(0, 22)}…` : doc.nom}
+                <button type="button" onClick={() => setDocuments((x) => x.filter((_, j) => j !== i))} aria-label="Retirer le document">
+                  <Icone nom="fermer" taille={11} />
+                </button>
+              </span>
+            ))}
             {images.map((b, i) => (
               <span key={i} className="vignette">
                 <img src={`data:image/jpeg;base64,${b}`} alt="" />
@@ -785,8 +1424,13 @@ export function App() {
                 type="button"
                 className={`puce${reflechir ? ' active' : ''}`}
                 onClick={() => {
-                  setReflechir(!reflechir)
-                  pref.ecrire('reflechir', reflechir ? 'non' : 'oui')
+                  if (poche.estLocal(modele)) {
+                    setReflechirTel(!reflechir)
+                    pref.ecrire('reflechir.telephone', reflechir ? 'non' : 'oui')
+                  } else {
+                    setReflechirPc(!reflechir)
+                    pref.ecrire('reflechir', reflechir ? 'non' : 'oui')
+                  }
                 }}
                 aria-pressed={reflechir}
               >
@@ -794,7 +1438,21 @@ export function App() {
                 Réfléchir
               </button>
             ) : null}
-            {imagesSansVision ? <span className="avertissement">Ce modèle ne voit pas les images : choisissez un modèle « Vision ».</span> : null}
+            {peutOutils(infoModele) ? (
+              <button
+                type="button"
+                className={`puce${assistant ? ' active' : ''}`}
+                onClick={() => {
+                  setAssistant(!assistant)
+                  pref.ecrire('assistant', assistant ? 'non' : 'oui')
+                }}
+                aria-pressed={assistant}
+              >
+                <Icone nom="outils" taille={13} />
+                Outils
+              </button>
+            ) : null}
+            {imagesSansVision ? <span className="avertissement">Ce modèle ne voit pas les images : l’appli lui décrira le texte lu et les formes.</span> : null}
           </div>
         ) : null}
         <div className="saisie-ligne">
@@ -802,8 +1460,8 @@ export function App() {
             type="button"
             className="icone"
             // iPhone : iOS propose déjà Photothèque / Prendre une photo / Fichiers ; Android : notre petit menu
-            onClick={() => (plateforme === 'ios' ? galerieRef.current?.click() : setVue('images'))}
-            aria-label="Ajouter une image"
+            onClick={() => setVue('images')}
+            aria-label="Joindre une image ou un document"
             disabled={!!enCours}
           >
             <Icone nom="image" />
@@ -825,13 +1483,14 @@ export function App() {
               <Icone nom="arret" />
             </button>
           ) : (
-            <button type="button" className="envoi" onClick={envoyer} disabled={(!brouillon.trim() && !images.length) || !modele} aria-label="Envoyer">
+            <button type="button" className="envoi" onClick={() => envoyer()} disabled={(!brouillon.trim() && !images.length && !documents.length) || !modele} aria-label="Envoyer">
               <Icone nom="envoyer" />
             </button>
           )}
         </div>
         <input ref={photoRef} type="file" accept="image/*" capture="environment" hidden onChange={(e) => (void ajouterImages(e.target.files), (e.target.value = ''))} />
         <input ref={galerieRef} type="file" accept="image/*" multiple hidden onChange={(e) => (void ajouterImages(e.target.files), (e.target.value = ''))} />
+        <input ref={documentRef} type="file" accept={TYPES_DOCUMENTS} multiple hidden onChange={(e) => (void ajouterDocuments(e.target.files), (e.target.value = ''))} />
       </footer>
 
       {avis ? <div className="avis">{avis}</div> : null}
@@ -844,6 +1503,9 @@ export function App() {
             </button>
             <button type="button" onClick={() => (setVue(null), galerieRef.current?.click())}>
               <Icone nom="image" /> Choisir dans les photos
+            </button>
+            <button type="button" onClick={() => (setVue(null), documentRef.current?.click())}>
+              <Icone nom="document" /> Joindre un document (PDF, texte)
             </button>
           </div>
         </div>
@@ -900,7 +1562,117 @@ export function App() {
       ) : null}
 
       {vue === 'modeles' ? (
-        <Feuille titre={`Modèles de ${pc?.nom ?? 'l’ordinateur'}`} surFermer={() => setVue(null)}>
+        <Feuille titre="Modèles" surFermer={() => setVue(null)}>
+          {poche.disponible ? (
+            <>
+              <h3 className="titre-section">
+                Dans ce téléphone{memTel?.totale ? ` · ${taille(memTel.totale)} de mémoire` : ''}
+              </h3>
+              {locaux.length ? (
+                locaux.map((m) => (
+                  <button key={m.name} type="button" className={`ligne-modele${m.name === modele ? ' active' : ''}`} onClick={() => choisirModele(m.name)}>
+                    <span className="ligne-modele-texte">
+                      <span className="ligne-titre">{joliNom(m.name)}</span>
+                      <span className="ligne-sous">{[quantDe(m.name), taille(m.size), 'hors ligne'].filter(Boolean).join(' · ')}</span>
+                      <span className="etiquettes">
+                        <span className="etiquette ok">Téléphone</span>
+                        <span className="etiquette accent">Outils</span>
+                        {memTel?.totale && m.size > memTel.totale * 0.4 ? <span className="etiquette info">Économe conseillé</span> : null}
+                      </span>
+                    </span>
+                    {m.name === modele ? <Icone nom="ok" taille={18} /> : null}
+                  </button>
+                ))
+              ) : (
+                <p className="muet petit">
+                  {poche.peutCopier
+                    ? 'Aucun modèle dans ce téléphone : téléchargez-en un ci-dessous (le modèle conseillé est marqué), copiez-en un depuis l’ordinateur relié, ou ajoutez un fichier GGUF du téléphone.'
+                    : 'Aucun modèle dans ce téléphone. Déposez un fichier GGUF Qwen3.5 dans l’app Fichiers → Sur mon iPhone → Lumen → modeles.'}
+                </p>
+              )}
+              {poche.peutCopier ? (
+                <>
+                  {copie ? (
+                    <div className="carte telechargement">
+                      <span className="ligne-titre">{joliNom(copie.nom.replace(/\.gguf$/i, ''))}</span>
+                      <span className="ligne-sous">
+                        {copie.total > 0
+                          ? `${taille(copie.octets)} sur ${taille(copie.total)} · ${Math.floor((100 * copie.octets) / copie.total)} %`
+                          : `${taille(copie.octets)} copiés`}
+                      </span>
+                      <progress max={copie.total > 0 ? copie.total : undefined} value={copie.total > 0 ? copie.octets : undefined} />
+                      <button type="button" className="bouton" onClick={() => void poche.pauseCopie()}>
+                        Mettre en pause
+                      </button>
+                    </div>
+                  ) : (
+                    <button type="button" className="bouton nouveau" onClick={() => void importerModele()}>
+                      <Icone nom="plus" taille={18} /> Ajouter un fichier GGUF du téléphone
+                    </button>
+                  )}
+                  {locaux.length ? (
+                    <details className="retirer-modeles">
+                      <summary className="muet petit">Retirer un modèle du téléphone</summary>
+                      {locaux.map((m) => (
+                        <button key={m.name} type="button" className="bouton danger" onClick={() => void retirerModele(m.name)}>
+                          Retirer {joliNom(m.name)} · {taille(m.size)}
+                        </button>
+                      ))}
+                    </details>
+                  ) : null}
+                  {CATALOGUE.some((m) => !locaux.some((l) => l.name === poche.PREFIXE + m.fichier.replace(/\.gguf$/i, ''))) ? (
+                    <>
+                      <h3 className="titre-section">À télécharger (Internet)</h3>
+                      <p className="muet petit">Modèles testés avec Lumen, vérifiés à la fin du téléchargement ; une coupure reprend où elle s’était arrêtée.</p>
+                      {CATALOGUE.filter((m) => !locaux.some((l) => l.name === poche.PREFIXE + m.fichier.replace(/\.gguf$/i, ''))).map((m) => {
+                        const conseil = memTel?.totale ? conseille(memTel.totale) : null
+                        const tropGros = !!memTel?.totale && memTel.totale / 2 ** 30 + 0.6 < m.memoire
+                        return (
+                          <button key={m.fichier} type="button" className="ligne-modele" disabled={!!copie} onClick={() => void telechargerModele(m)}>
+                            <span className="ligne-modele-texte">
+                              <span className="ligne-titre">{m.nom}</span>
+                              <span className="ligne-sous">{`${taille(m.octets)} · ${m.memoire} Go de mémoire conseillés`}</span>
+                              <span className="ligne-sous">{m.note}</span>
+                              <span className="etiquettes">
+                                {conseil?.fichier === m.fichier ? <span className="etiquette ok">Conseillé pour ce téléphone</span> : null}
+                                {tropGros ? <span className="etiquette info">trop gros pour ce téléphone</span> : null}
+                                {m.deconseille ? <span className="etiquette info">déconseillé pour l’assistant</span> : null}
+                              </span>
+                            </span>
+                            <Icone nom="telecharger" taille={18} />
+                          </button>
+                        )
+                      })}
+                    </>
+                  ) : null}
+                  {lien.etat === 'joint' && aCopier.some((m) => !locaux.some((l) => l.name === poche.nomCopie(m))) ? (
+                    <>
+                      <h3 className="titre-section">À copier depuis {pc?.nom ?? 'l’ordinateur'}</h3>
+                      <p className="muet petit">Copie chiffrée, à la maison (même Wi-Fi) ; une copie coupée reprend où elle s’était arrêtée.</p>
+                      {aCopier
+                        .filter((m) => !locaux.some((l) => l.name === poche.nomCopie(m)))
+                        .map((m) => (
+                          <button key={m.id} type="button" className="ligne-modele" disabled={!!copie} onClick={() => void copierModele(m)}>
+                            <span className="ligne-modele-texte">
+                              <span className="ligne-titre">{joliNom(m.fichier.replace(/\.gguf$/i, ''))}</span>
+                              <span className="ligne-sous">{[quantDe(m.fichier), taille(m.octets), m.architecture].filter(Boolean).join(' · ')}</span>
+                              <span className="etiquettes">
+                                <span className="etiquette accent">Copier sur le téléphone</span>
+                                {memTel?.totale && m.octets > memTel.totale * 0.6 && m.architecture !== 'qwen3moe' && !/a\d+b/i.test(m.fichier) ? (
+                                  <span className="etiquette info">gros pour ce téléphone</span>
+                                ) : null}
+                              </span>
+                            </span>
+                            <Icone nom="telecharger" taille={18} />
+                          </button>
+                        ))}
+                    </>
+                  ) : null}
+                </>
+              ) : null}
+              {pc ? <h3 className="titre-section">Sur {pc.nom}</h3> : null}
+            </>
+          ) : null}
           {modeles.length ? (
             modeles.map((m) => {
               const charge = charges.some((c) => c.name === m.name)
@@ -915,6 +1687,7 @@ export function App() {
                       {charge ? <span className="etiquette ok">chargé</span> : null}
                       {peutVoir(m) ? <span className="etiquette violet">Vision</span> : null}
                       {peutReflechir(m) ? <span className="etiquette info">Réflexion</span> : null}
+                      {peutOutils(m) ? <span className="etiquette accent">Outils</span> : null}
                     </span>
                   </span>
                   {m.name === modele ? <Icone nom="ok" taille={18} /> : null}
@@ -922,8 +1695,52 @@ export function App() {
               )
             })
           ) : (
-            <p className="muet">{lien.etat === 'joint' ? 'Aucun modèle de discussion dans le moteur de Lumen.' : 'L’ordinateur ne répond pas.'}</p>
+            pc ? <p className="muet">{lien.etat === 'joint' ? 'Aucun modèle de discussion dans le moteur de Lumen.' : 'L’ordinateur ne répond pas.'}</p> : null
           )}
+        </Feuille>
+      ) : null}
+
+      {vue === 'banc' && banc ? (
+        <Feuille titre={`Banc : ${joliNom(banc.modele)}`} surFermer={() => (bancCtl.current?.abort(), setVue(null))}>
+          <p className="muet petit">
+            {banc.charge ?? 'Chargement du modèle…'}
+            {banc.resultats.length
+              ? ` · ${banc.resultats.filter((r) => r.bon).length}/${banc.resultats.length} justes · ${vitesse(
+                  banc.resultats.reduce((a, r) => a + r.jetonsParSeconde, 0) / banc.resultats.length,
+                )} jetons/s · appli : ${taille(Math.max(...banc.resultats.map((r) => r.memoire.occupee)))}`
+              : ''}
+          </p>
+          <div className="carte">
+            {banc.resultats.map((r) => (
+              <div className="carte-ligne banc-ligne" key={r.id}>
+                <span className={`banc-note${r.bon ? ' ok' : ''}`}>{r.bon ? '✓' : '✗'}</span>
+                <span className="carte-texte">
+                  <b>
+                    {r.theme}{' '}
+                    <span className="muet">
+                      · {vitesse(r.secondes)} s · {vitesse(r.jetonsParSeconde)} j/s
+                      {r.experts ? ` · experts : ${r.experts.lus} lus, ${r.experts.trouves} en cache` : ''}
+                    </span>
+                  </b>
+                  <span className="muet">{(r.appels ? `[${r.appels}] ` : '') + r.texte.replace(/\s+/g, ' ').slice(0, 160)}</span>
+                </span>
+              </div>
+            ))}
+            {banc.enCours ? (
+              <div className="carte-ligne">
+                <i className="tourne" />
+                <span className="muet">
+                  Question {banc.resultats.length + 1} sur {QUESTIONS_BANC.length} : {QUESTIONS_BANC[banc.resultats.length]?.theme}
+                </span>
+              </div>
+            ) : null}
+          </div>
+          {banc.erreur ? <p className="bandeau danger">{banc.erreur}</p> : null}
+          {banc.enCours ? (
+            <button type="button" className="bouton" onClick={() => bancCtl.current?.abort()}>
+              Arrêter le banc
+            </button>
+          ) : null}
         </Feuille>
       ) : null}
 
@@ -959,6 +1776,66 @@ export function App() {
             </div>
           </section>
 
+          {poche.disponible ? (
+            <section className="groupe">
+              <h3>IA du téléphone</h3>
+              <div className="segments" role="radiogroup" aria-label="Mode mémoire du téléphone">
+                {([false, true] as const).map((e) => (
+                  <button
+                    key={String(e)}
+                    type="button"
+                    role="radio"
+                    aria-checked={pocheEconome === e}
+                    className={pocheEconome === e ? 'actif' : ''}
+                    onClick={() => {
+                      setPocheEconome(e)
+                      pref.ecrire('poche.econome', e ? 'oui' : 'non')
+                    }}
+                  >
+                    {e ? 'Économe' : 'Rapide'}
+                    <span>{e ? 'cache compressé, 1 instantané' : 'cache f16, 3 instantanés'}</span>
+                  </button>
+                ))}
+              </div>
+              <p className="muet petit">
+                {memTel?.totale ? `Ce téléphone a ${taille(memTel.totale)} de mémoire ; l’appli en occupe ${taille(memTel.occupee)}. ` : ''}
+                Les poids du modèle sont lus sur le stockage (mmap) : seuls l’état de la conversation et les calculs comptent dans la mémoire de l’appli.
+              </p>
+              <h4 className="titre-section">Mémoire des experts</h4>
+              <div className="segments" role="radiogroup" aria-label="Mémoire des experts">
+                {[0, 2, 3, 4, 6].map((go) => (
+                  <button
+                    key={go}
+                    type="button"
+                    role="radio"
+                    aria-checked={pocheExperts === go}
+                    className={pocheExperts === go ? 'actif' : ''}
+                    onClick={() => {
+                      setPocheExperts(go)
+                      poche.reglerExperts(go)
+                      pref.ecrire('poche.experts', String(go))
+                    }}
+                  >
+                    {go ? `${go} Go` : 'Auto'}
+                  </button>
+                ))}
+              </div>
+              <p className="muet petit">
+                Pour les modèles à experts plus gros que la mémoire du téléphone (Qwen3 30B-A3B…) : les experts restent sur le stockage et
+                l’appli garde en mémoire les plus utilisés, dans la taille choisie (Auto : 40 % de la mémoire du téléphone). Plus de
+                mémoire, moins de lectures, réponses plus rapides.
+              </p>
+              <button
+                type="button"
+                className="bouton"
+                disabled={!poche.estLocal(modele) || !!enCours || !!banc?.enCours}
+                onClick={() => void lancerLeBanc()}
+              >
+                {poche.estLocal(modele) ? `Tester ${joliNom(modele)} (${QUESTIONS_BANC.length} questions)` : 'Choisissez un modèle du téléphone pour le tester'}
+              </button>
+            </section>
+          ) : null}
+
           <section className="groupe">
             <h3>Mémoire du moteur de Lumen</h3>
             <div className="segments" role="radiogroup" aria-label="Mode mémoire">
@@ -974,6 +1851,71 @@ export function App() {
                 ? 'Garde moins d’experts en mémoire et en relit davantage sur le SSD : un peu plus lent, de la place pour les autres applications.'
                 : 'Garde beaucoup d’experts en mémoire : le plus rapide pour les modèles géants. À choisir quand rien d’autre de lourd ne tourne.'}
             </p>
+          </section>
+
+          <section className="groupe">
+            <h3>Assistant</h3>
+            <button
+              type="button"
+              className="bascule"
+              role="switch"
+              aria-checked={assistant}
+              onClick={() => {
+                setAssistant(!assistant)
+                pref.ecrire('assistant', assistant ? 'non' : 'oui')
+              }}
+            >
+              <span className="carte-texte">
+                <b>Outils de l’assistant</b>
+                <span className="muet petit">Recherche sur Internet, météo, itinéraires, appels, SMS, e-mails, rappels, minuteurs, agenda, applis.</span>
+              </span>
+              <span className={`interrupteur${assistant ? ' actif' : ''}`}>
+                <i />
+              </span>
+            </button>
+            {assistant && etatPc && etatPc.web !== true ? (
+              <p className="muet petit">La recherche sur Internet est désactivée dans Lumen, sur l’ordinateur (Réglages → Accès depuis le téléphone).</p>
+            ) : null}
+            {assistant && infoModele && !peutOutils(infoModele) ? (
+              <p className="muet petit">{joliNom(infoModele.name)} ne sait pas utiliser d’outils : choisissez un autre modèle pour que l’assistant agisse.</p>
+            ) : null}
+            <label className="champ">
+              <span>Ma ville (météo, trajets)</span>
+              <input
+                value={ville}
+                maxLength={80}
+                placeholder="Par exemple : Lyon"
+                autoComplete="address-level2"
+                onChange={(e) => {
+                  setVille(e.target.value)
+                  pref.ecrire('ville', e.target.value)
+                }}
+              />
+            </label>
+            {listeRappels.length ? (
+              <div className="carte">
+                {listeRappels.map((r) => (
+                  <div className="carte-ligne" key={r.id}>
+                    <Icone nom="cloche" />
+                    <span className="carte-texte">
+                      <b>{r.texte}</b>
+                      <span className="muet">{joliMoment(r.quand)}</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="lien"
+                      onClick={async () => {
+                        await supprimerRappel(r.id)
+                        setListeRappels(lireRappels())
+                      }}
+                    >
+                      Annuler
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+            <p className="muet petit">Les recherches passent par l’ordinateur ; les actions (appel, SMS, mail, agenda) attendent toujours votre toucher.</p>
           </section>
 
           <section className="groupe">
@@ -1008,8 +1950,9 @@ export function App() {
           <section className="groupe">
             <h3>Ce téléphone</h3>
             <p className="muet petit">
-              Jumelé sous le nom « {pc?.appareil.nom} ». Connexion chiffrée, sans service tiers ; le téléphone n’a accès qu’aux discussions, aux
-              modèles et au mode mémoire.
+              {pc
+                ? `Jumelé sous le nom « ${pc.appareil.nom} ». Connexion chiffrée, sans service tiers ; le téléphone n’a accès qu’aux discussions, aux modèles, au mode mémoire, à la copie des modèles pour le téléphone et, si Lumen le permet, à la recherche sur Internet.`
+                : 'Aucun ordinateur relié : l’IA du téléphone répond seule, hors ligne.'}
             </p>
             <button
               type="button"
@@ -1018,11 +1961,17 @@ export function App() {
             >
               {confirmer === 'historique' ? 'Confirmer : tout effacer' : `Effacer l’historique (${liste.length})`}
             </button>
-            <button type="button" className="bouton danger" onClick={() => (confirmer === 'oublier' ? void oublier() : setConfirmer('oublier'))}>
-              {confirmer === 'oublier' ? 'Confirmer : oublier cet ordinateur' : 'Oublier cet ordinateur'}
-            </button>
+            {pc ? (
+              <button type="button" className="bouton danger" onClick={() => (confirmer === 'oublier' ? void oublier() : setConfirmer('oublier'))}>
+                {confirmer === 'oublier' ? 'Confirmer : oublier cet ordinateur' : 'Oublier cet ordinateur'}
+              </button>
+            ) : (
+              <button type="button" className="bouton principal" onClick={() => (setVue(null), setPhase('jumelage'))}>
+                Relier à un ordinateur
+              </button>
+            )}
           </section>
-          <p className="muet petit centre">Lumen mobile 0.2 · © 2026 Nixovel</p>
+          <p className="muet petit centre">Lumen mobile 0.3 · © 2026 Nixovel</p>
         </Feuille>
       ) : null}
     </div>

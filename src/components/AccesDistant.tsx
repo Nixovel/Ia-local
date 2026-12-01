@@ -236,7 +236,8 @@ export function AccesDistantSection() {
       <p className="caption muted">
         Discutez avec les modèles du moteur de Lumen depuis l’appli Lumen de votre iPhone ou Android. Connexion chiffrée (HTTPS,
         certificat propre à cet ordinateur), un jeton par téléphone, révocable. Le téléphone n’a accès qu’aux discussions, à la liste
-        des modèles, au mode mémoire et, si vous le permettez, à la recherche sur Internet : jamais aux commandes, aux fichiers ni au VPN.
+        des modèles, au mode mémoire, à la copie des petits modèles qu’il peut faire tourner lui-même (Android, à la maison
+        seulement) et, si vous le permettez, à la recherche sur Internet : jamais aux commandes, à vos fichiers ni au VPN.
       </p>
       {indispo || !etat ? (
         <p className="caption muted">{indispo ? 'Réglage indisponible : le serveur de Lumen ne répond pas sur /distant.' : 'Chargement…'}</p>

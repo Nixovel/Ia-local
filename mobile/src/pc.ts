@@ -1,10 +1,12 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 /**
  * L'ordinateur jumelé : lien de jumelage (QR code), adresses à essayer (réseau local d'abord, puis l'adresse publique
- * de la box, en direct), état, modèles, mode mémoire, discussion en flux. Aucun service tiers. Routes :
+ * de la box, en direct), état, modèles, mode mémoire, discussion en flux (avec les outils de l'assistant), recherche
+ * sur Internet par l'ordinateur. Aucun service tiers. Routes :
  * agent/distant.ts (côté ordinateur).
  */
-import { demander, ErreurLien, plateforme, secretEcrire, secretEffacer, secretLire } from './lien'
+import { demander, ErreurLien, plateforme, secretEcrire, secretEffacer, secretLire, type Reponse } from './lien'
+import type { AppelOutil, Source } from './outils'
 
 export type Pc = {
   nom: string
@@ -23,7 +25,16 @@ export type EtatPc = {
   port: number
   memoire: 'rapide' | 'econome' | null
   charges: Charge[]
+  /** Lumen permet la recherche sur Internet pour l'assistant (absent : ancienne version de Lumen, sans recherche). */
+  web?: boolean
+  /** L'ordinateur garde les photos reçues : le téléphone n'envoie ensuite que leur empreinte (« ref:… »). */
+  images_ref?: boolean
+  /** L'ordinateur accepte les corps de requête compressés (gzip). */
+  gzip?: boolean
+  /** L'ordinateur reçoit les photos en avance (POST /v1/images), dès qu'elles sont jointes. */
+  images_avance?: boolean
 }
+export type Fin = { jetons?: number; duree?: number; appels: AppelOutil[] }
 export type Modele = {
   name: string
   size: number
@@ -31,6 +42,8 @@ export type Modele = {
   details?: { quantization_level?: string; context_length?: number; parameter_size?: string }
 }
 export type Telechargement = { model: string; status: string; total?: number; completed?: number }
+/** Un modèle de l'ordinateur que le moteur du téléphone peut faire tourner (à copier sur le téléphone) */
+export type ModeleACopier = { id: string; nom: string; fichier: string; octets: number; architecture: string }
 
 /** Comment le téléphone joint l'ordinateur : réseau local (Wi-Fi, nom Bonjour), réseau privé (100.64/10), Internet en direct. */
 export type Voie = 'wifi' | 'bonjour' | 'prive' | 'internet'
@@ -47,6 +60,10 @@ export const voieDe = (adresse: string): Voie => {
 export const NOMS_VOIES: Record<Voie, string> = { wifi: 'le Wi-Fi', bonjour: 'le réseau local', prive: 'un réseau privé', internet: 'Internet (direct)' }
 /** Ordre de préférence quand plusieurs adresses répondent : le réseau local est plus rapide que le détour par la box. */
 const RANG: Record<Voie, number> = { wifi: 0, bonjour: 1, prive: 2, internet: 3 }
+
+/** Routes auxquelles l'ordinateur répond tout de suite (la discussion ouvre sa réponse avant le moteur) : sans en-têtes
+ *  au bout de quelques secondes, l'adresse est morte (réseau changé : Wi-Fi de la maison quitté pour la 4G…). */
+const RAPIDES = new Set(['/v1/etat', '/lumen/api/chat', '/v1/images', '/v1/prechauffer', '/lumen/api/tags', '/lumen/api/ps', '/lumen/api/reglages', '/lumen/api/telechargements', '/v1/oublier'])
 
 /** Le téléphone n'est plus autorisé (révoqué dans Lumen) : il faut le jumeler à nouveau. */
 export class ErreurRevoque extends Error {}
@@ -136,9 +153,19 @@ export const oublierPc = () => secretEffacer('pc')
 
 export type Joint = { adresse: string; voie: Voie; etat: EtatPc }
 
+/** Empreinte SHA-256 (hexadécimal) d'un texte : celle des photos en base64, comme l'ordinateur la calcule */
+const empreinteHex = async (t: string) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))].map((b) => b.toString(16).padStart(2, '0')).join('')
+
 export class Connexion {
   pc: Pc
   adresse: string | null = null
+  /** Photos que l'ordinateur a déjà reçues (empreintes) : renvoyées par leur empreinte seulement */
+  private imagesConnues = new Set<string>()
+  private refsImages = false
+  private imagesAvance = false
+  /** Photos en cours d'envoi en avance (empreinte → envoi) : le message les attend au lieu de les renvoyer */
+  private envois = new Map<string, Promise<void>>()
+  private gzip = false
   constructor(pc: Pc) {
     this.pc = pc
   }
@@ -148,7 +175,19 @@ export class Connexion {
    * adresse Internet qui répond attend 600 ms qu'une adresse locale réponde aussi (à la maison, la box renvoie souvent
    * vers l'ordinateur par les deux chemins : le local est plus rapide).
    */
-  async trouver(): Promise<Joint> {
+  /** Recherche en cours : un message envoyé pendant ce temps l'attend au lieu d'en lancer une autre */
+  private recherche: Promise<Joint> | null = null
+  trouver(): Promise<Joint> {
+    this.recherche ??= this.chercher().finally(() => (this.recherche = null))
+    return this.recherche
+  }
+
+  /** Réseau du téléphone changé : l'adresse utilisée ne vaut peut-être plus rien, on cherchera sur toutes. */
+  reseauChange() {
+    this.adresse = null
+  }
+
+  private async chercher(): Promise<Joint> {
     const essais = this.pc.adresses.map((adresse) =>
       demander({ url: url(adresse, this.pc.port, '/v1/etat'), jeton: this.pc.jeton, empreinte: this.pc.empreinte, delai: 5 }).then((r) => {
         if (r.statut === 401) throw new ErreurRevoque(erreurDe(r.texte, r.statut))
@@ -194,6 +233,9 @@ export class Connexion {
       throw new Error('Ordinateur injoignable')
     }
     this.adresse = joint.adresse
+    this.refsImages = joint.etat.images_ref === true
+    this.imagesAvance = joint.etat.images_avance === true
+    this.gzip = joint.etat.gzip === true
     await this.memoriserAdresses(joint.adresse, joint.etat)
     return { ...joint, voie: voieDe(joint.adresse) }
   }
@@ -207,14 +249,22 @@ export class Connexion {
     await enregistrer(this.pc)
   }
 
-  private async appel(chemin: string, options: { methode?: string; corps?: unknown; delai?: number; signal?: AbortSignal; surLigne?: (l: string) => void } = {}) {
+  private async appel(chemin: string, options: { methode?: string; corps?: unknown; delai?: number; signal?: AbortSignal; surLigne?: (l: string) => void } = {}, reprise = false): Promise<Reponse> {
     if (!this.adresse) await this.trouver()
     try {
-      const r = await demander({ url: url(this.adresse!, this.pc.port, chemin), jeton: this.pc.jeton, empreinte: this.pc.empreinte, ...options })
+      // la discussion n'ouvre sa réponse tout de suite qu'avec un Lumen récent (celui qui garde les photos)
+      const rapide = RAPIDES.has(chemin) && (chemin !== '/lumen/api/chat' || this.refsImages) ? { delaiEntetes: 8 } : {}
+      const r = await demander({ url: url(this.adresse!, this.pc.port, chemin), jeton: this.pc.jeton, empreinte: this.pc.empreinte, gzip: this.gzip, ...rapide, ...options })
       if (r.statut === 401) throw new ErreurRevoque(erreurDe(r.texte, r.statut))
       return r
     } catch (e) {
       if (e instanceof ErreurLien && e.code !== 'annule') this.adresse = null // à rechercher au prochain appel
+      // l'ordinateur n'a rien reçu (adresse morte : réseau changé) : on le cherche sur ses autres adresses et on refait
+      // la demande, une fois, sans que l'utilisateur ait à réessayer
+      if (!reprise && e instanceof ErreurLien && e.sansReponse && (e.code === 'reseau' || e.code === 'delai') && !options.signal?.aborted) {
+        await this.trouver()
+        return this.appel(chemin, options, true)
+      }
       throw e
     }
   }
@@ -235,6 +285,9 @@ export class Connexion {
   async etat(): Promise<Joint> {
     if (!this.adresse) return this.trouver()
     const etat = await this.json<EtatPc>('/v1/etat')
+    this.refsImages = etat.images_ref === true
+    this.imagesAvance = etat.images_avance === true
+    this.gzip = etat.gzip === true
     const adresse = this.adresse ?? this.pc.adresses[0]
     return { adresse, voie: voieDe(adresse), etat }
   }
@@ -244,34 +297,144 @@ export class Connexion {
   telechargements = () => this.json<{ telechargements: Telechargement[] }>('/lumen/api/telechargements').then((x) => x.telechargements)
   oublier = () => this.json<object>('/v1/oublier', { methode: 'POST', corps: {} })
 
+  /** Demande à l'ordinateur de charger ce modèle maintenant (en arrière-plan) : le premier message n'attendra pas le
+   *  chargement, long pour un gros modèle. Sans effet sur une ancienne version de Lumen. */
+  /** Le modèle se charge et lit les consignes et les outils (prefixe : messages system, tools, think) avant le premier
+   *  message : la vraie requête reprend là. */
+  async prechauffer(modele: string, prefixe: object = {}): Promise<void> {
+    const r = await this.appel('/v1/prechauffer', { methode: 'POST', corps: { ...prefixe, model: modele }, delai: 10 })
+    if (r.statut !== 202 && r.statut !== 404) throw new Error(erreurDe(r.texte, r.statut))
+  }
+
+  /** Modèles de l'ordinateur que le téléphone peut faire tourner lui-même (vide : ancienne version de Lumen). */
+  async modelesACopier(): Promise<ModeleACopier[]> {
+    const r = await this.appel('/v1/telephone/modeles')
+    if (r.statut === 404) return []
+    if (r.statut !== 200) throw new Error(erreurDe(r.texte, r.statut))
+    return (JSON.parse(r.texte) as { modeles: ModeleACopier[] }).modeles
+  }
+
+  /** Ce qu'il faut au téléphone pour copier ce modèle lui-même (téléchargement natif, certificat épinglé). */
+  async lienCopie(id: string): Promise<{ url: string; jeton: string; empreinte: string }> {
+    if (!this.adresse) await this.trouver()
+    return { url: url(this.adresse!, this.pc.port, `/v1/telephone/modele?id=${encodeURIComponent(id)}`), jeton: this.pc.jeton, empreinte: this.pc.empreinte }
+  }
+
+  /** Recherche sur Internet faite par l'ordinateur (agent/web.ts) ; `meteo` : prévisions d'Open-Meteo seulement. */
+  async rechercheWeb(q: { question: string; ville?: string; meteo?: boolean; max?: number }, signal?: AbortSignal) {
+    const r = await this.appel('/v1/web/recherche', { methode: 'POST', corps: q, delai: 30, signal })
+    if (r.statut !== 200) throw new Error(erreurDe(r.texte, r.statut))
+    return JSON.parse(r.texte) as { ok: boolean; output: string; resultats: Source[] }
+  }
+
+  /** Texte d'une page web publique, lu par l'ordinateur. */
+  async pageWeb(adresse: string, signal?: AbortSignal) {
+    const r = await this.appel('/v1/web/page', { methode: 'POST', corps: { url: adresse }, delai: 30, signal })
+    if (r.statut !== 200) throw new Error(erreurDe(r.texte, r.statut))
+    return JSON.parse(r.texte) as { ok: boolean; url?: string; titre?: string; output: string }
+  }
+
+  private requeteDiscussion(corps: object, signal: AbortSignal, surLigne: (l: string) => void) {
+    return this.appel('/lumen/api/chat', { methode: 'POST', corps, delai: 900, signal, surLigne })
+  }
+
+  /** La discussion avec les photos que l'ordinateur a déjà reçues remplacées par « ref:<empreinte> » ; nouvelles : les
+   *  empreintes des photos envoyées en entier (connues de l'ordinateur une fois la réponse reçue). */
   /**
-   * Discussion en flux : chaque morceau (texte, réflexion) dès qu'il arrive. Le moteur peut mettre plusieurs minutes
-   * à charger un gros modèle avant le premier mot : 15 min sans rien recevoir avant d'abandonner.
+   * Photos jointes au message en préparation : envoyées tout de suite, pendant qu'on écrit la question (loin de la
+   * maison, 0,5 à 2 s de montée en 4G pour une photo). Le message ne portera que leur empreinte. Sans effet si
+   * l'ordinateur ne sait pas les recevoir en avance ; un échec ne gêne rien : le message les enverra en entier.
    */
-  async discuter(corps: object, surMorceau: (m: { content?: string; thinking?: string }) => void, signal: AbortSignal): Promise<{ jetons?: number; duree?: number }> {
-    let fin: { jetons?: number; duree?: number } = {}
+  async envoyerImages(images: string[]): Promise<void> {
+    if (!this.refsImages || !this.imagesAvance || !images.length) return
+    const empreintes = await Promise.all(images.map(empreinteHex))
+    const choix = images.map((b, i) => ({ b, h: empreintes[i] })).filter(({ h }) => !this.imagesConnues.has(h) && !this.envois.has(h))
+    if (!choix.length) return
+    const hs = choix.map((x) => x.h)
+    const envoi = (async () => {
+      try {
+        const r = await this.appel('/v1/images', { methode: 'POST', corps: { images: choix.map((x) => x.b) }, delai: 120 })
+        if (r.statut !== 200) return
+        const refs = (JSON.parse(r.texte) as { refs?: string[] }).refs ?? []
+        for (const h of refs) this.imagesConnues.add(h)
+      } catch {
+        /* le message enverra les photos en entier */
+      } finally {
+        for (const h of hs) this.envois.delete(h)
+      }
+    })()
+    for (const h of hs) this.envois.set(h, envoi)
+    await envoi
+  }
+
+  private async avecRefs(corps: object): Promise<{ corps: object; nouvelles: string[] }> {
+    const c = corps as { messages?: { images?: string[] }[] }
+    if (!c.messages?.some((m) => m.images?.length)) return { corps, nouvelles: [] }
+    const nouvelles: string[] = []
+    const messages = await Promise.all(
+      c.messages.map(async (m) => {
+        if (!m.images?.length) return m
+        const images = await Promise.all(
+          m.images.map(async (b) => {
+            const h = await empreinteHex(b)
+            if (this.imagesConnues.has(h)) return `ref:${h}`
+            nouvelles.push(h)
+            return b
+          }),
+        )
+        return { ...m, images }
+      }),
+    )
+    return { corps: { ...c, messages }, nouvelles }
+  }
+
+  /**
+   * Discussion en flux : chaque morceau (texte, réflexion) dès qu'il arrive, et à la fin les appels d'outils que le
+   * modèle demande. Le moteur peut mettre plusieurs minutes à charger un gros modèle avant le premier mot : 15 min
+   * sans rien recevoir avant d'abandonner.
+   */
+  async discuter(corps: object, surMorceau: (m: { content?: string; thinking?: string }) => void, signal: AbortSignal, surAttente?: (a: { secondes: number; chargement: boolean }) => void): Promise<Fin> {
+    let fin: Fin = { appels: [] }
+    const appels: AppelOutil[] = []
     let erreur: string | null = null
     let terminee = false
-    const r = await this.appel('/lumen/api/chat', {
-      methode: 'POST',
-      corps,
-      delai: 900,
-      signal,
-      surLigne: (l) => {
-        let j: { message?: { content?: string; thinking?: string }; done?: boolean; error?: string; eval_count?: number; eval_duration?: number }
-        try {
-          j = JSON.parse(l)
-        } catch {
-          return
-        }
-        if (j.error) erreur = j.error
-        if (j.message && (j.message.content || j.message.thinking)) surMorceau(j.message)
-        if (j.done) {
-          terminee = true
-          fin = { jetons: j.eval_count, duree: j.eval_duration ? j.eval_duration / 1e9 : undefined }
-        }
-      },
-    })
+    // photos déjà reçues par l'ordinateur : leur empreinte seulement (loin de la maison, chaque photo renvoyée coûte
+    // 0,5 à 2 s de montée en 4G) ; s'il les a oubliées (409), elles repartent en entier, une fois
+    // photos encore en route vers l'ordinateur (envoyées en avance) : on attend la fin de leur envoi plutôt que de
+    // les renvoyer
+    if (this.envois.size) await Promise.all([...new Set(this.envois.values())])
+    let envoi = this.refsImages ? await this.avecRefs(corps) : { corps, nouvelles: [] as string[] }
+    let r = await this.requeteDiscussion(envoi.corps, signal, (l) => surLigne(l))
+    if (r.statut === 409) {
+      let manquantes: string[] = []
+      try {
+        manquantes = (JSON.parse(r.texte) as { manquantes?: string[] }).manquantes ?? []
+      } catch {
+        /* illisible */
+      }
+      for (const h of manquantes) this.imagesConnues.delete(h)
+      if (!manquantes.length) this.imagesConnues.clear()
+      envoi = await this.avecRefs(corps)
+      r = await this.requeteDiscussion(envoi.corps, signal, (l) => surLigne(l))
+    }
+    if (r.statut === 200) for (const h of envoi.nouvelles) this.imagesConnues.add(h)
+    function surLigne(l: string) {
+      let j: { message?: { content?: string; thinking?: string; tool_calls?: AppelOutil[] }; done?: boolean; error?: string; eval_count?: number; eval_duration?: number; lumen_attente?: number; chargement?: boolean }
+      try {
+        j = JSON.parse(l)
+      } catch {
+        return
+      }
+      // l'ordinateur attend le moteur (modèle en cours de chargement, long prompt) : signe de vie toutes les 2 s
+      if (typeof j.lumen_attente === 'number') surAttente?.({ secondes: j.lumen_attente, chargement: j.chargement === true })
+      if (j.error) erreur = j.error
+      if (j.message && (j.message.content || j.message.thinking)) surMorceau(j.message)
+      for (const a of j.message?.tool_calls ?? []) if (a?.function?.name) appels.push(a)
+      if (j.done) {
+        terminee = true
+        fin = { jetons: j.eval_count, duree: j.eval_duration ? j.eval_duration / 1e9 : undefined, appels }
+      }
+    }
     if (r.statut !== 200) throw new Error(erreurDe(r.texte, r.statut))
     if (erreur) throw new Error(erreur)
     // Flux fermé sans la ligne finale : connexion coupée en route (réseau, révocation, ordinateur arrêté)

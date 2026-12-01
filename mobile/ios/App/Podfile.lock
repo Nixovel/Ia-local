@@ -2,21 +2,27 @@ PODS:
   - Capacitor (8.6.3):
     - CapacitorCordova
   - CapacitorCordova (8.6.3)
+  - LumenPoche (0.1.0):
+    - Capacitor
 
 DEPENDENCIES:
   - "Capacitor (from `../../node_modules/@capacitor/ios`)"
   - "CapacitorCordova (from `../../node_modules/@capacitor/ios`)"
+  - LumenPoche (from `../../poche`)
 
 EXTERNAL SOURCES:
   Capacitor:
     :path: "../../node_modules/@capacitor/ios"
   CapacitorCordova:
     :path: "../../node_modules/@capacitor/ios"
+  LumenPoche:
+    :path: "../../poche"
 
 SPEC CHECKSUMS:
   Capacitor: 25815a259c80262559f9948d4e0f9513e242cea2
   CapacitorCordova: f626648e769cb79faff38be441cc1b658665985a
+  LumenPoche: 51c716ac7f04547fa9692e279ed243fdab144750
 
-PODFILE CHECKSUM: b9069f1c534530d75a6f8a7e540134de4d6d2596
+PODFILE CHECKSUM: efc402772a6de5fca726485d0e58adf178d48bb2
 
 COCOAPODS: 1.17.0

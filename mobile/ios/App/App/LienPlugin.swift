@@ -9,16 +9,23 @@
 //  - lienDeDemarrage + événement « lienRecu » : lien lumen://jumeler?… qui a ouvert l'appli (QR code scanné).
 //  - parler / taire + événement « parole » : lecture à voix haute par la synthèse vocale de l'iPhone (hors ligne) ;
 //    vibrer : retour haptique ; partager : feuille de partage du système.
+//  - outils de l'assistant (src/outils.ts) : ouvrir / peutOuvrir / lancerAppli (liens, itinéraires, appels, applis par
+//    leur schéma d'URL, déclaré dans Info.plist), programmerRappel / annulerRappel (notifications locales : rappels et
+//    minuteurs, même appli fermée), agenda (éditeur d'évènement du système, prérempli : l'utilisateur enregistre).
 
 import Foundation
 import AVFoundation
 import Capacitor
+import Vision
 import CryptoKit
+import EventKit
+import EventKitUI
 import Security
 import UIKit
+import UserNotifications
 
 @objc(LienPlugin)
-public class LienPlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDelegate {
+public class LienPlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDelegate, NotificationHandlerProtocol, EKEventEditViewDelegate {
     public let identifier = "LienPlugin"
     public let jsName = "Lien"
     public let pluginMethods: [CAPPluginMethod] = [
@@ -32,15 +39,29 @@ public class LienPlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDelegat
         CAPPluginMethod(name: "taire", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "vibrer", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "partager", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "ouvrir", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "peutOuvrir", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "chercherAppli", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "lancerAppli", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "programmerRappel", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "annulerRappel", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "agenda", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "partagerFichier", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "lireTexteImage", returnType: CAPPluginReturnPromise),
     ]
 
     private var requetes: [String: Requete] = [:]
+
+    private var aiguilleurs: [String: Aiguilleur] = [:]
     private let verrou = NSLock()
     private let voix = AVSpeechSynthesizer()
+    private var magasin: EKEventStore?
 
     override public func load() {
         NotificationCenter.default.addObserver(self, selector: #selector(lienOuvert(_:)), name: .capacitorOpenURL, object: nil)
         voix.delegate = self
+        // Rappels et minuteurs : affichés aussi quand l'appli est ouverte
+        bridge?.notificationRouter.localNotificationHandler = self
     }
 
     // MARK: lien de jumelage
@@ -73,25 +94,25 @@ public class LienPlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDelegat
         for (k, v) in call.getObject("entetes") ?? [:] {
             if let v = v as? String { r.setValue(v, forHTTPHeaderField: k) }
         }
-        if let corps = call.getString("corps") { r.httpBody = Data(corps.utf8) }
+        // corps64 : corps compressé par l'appli (gzip, en base64) ; sinon le texte
+        if let b64 = call.getString("corps64"), let d = Data(base64Encoded: b64) { r.httpBody = d }
+        else if let corps = call.getString("corps") { r.httpBody = Data(corps.utf8) }
         let delai = TimeInterval(max(1, call.getInt("delai") ?? 20))
         r.timeoutInterval = delai
 
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = delai // sans rien recevoir
-        config.timeoutIntervalForResource = 24 * 3600
-        config.waitsForConnectivity = false
-        config.urlCache = nil
-        config.httpCookieStorage = nil
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-
-        let q = Requete(id: id, empreinte: empreinte, plugin: self)
-        let session = URLSession(configuration: config, delegate: q, delegateQueue: nil)
-        q.tache = session.dataTask(with: r)
+        // Une session gardée par certificat épinglé : ses connexions vers l'ordinateur sont réutilisées (et les sessions TLS
+        // reprises) d'une requête à l'autre. Avant, une session neuve par requête : chaque message refaisait TCP + TLS
+        // (2 à 3 allers-retours, 150 à 400 ms loin de la maison, en 4G).
+        let q = Requete(id: id, plugin: self)
         verrou.lock()
+        let a = aiguilleurs[empreinte] ?? Aiguilleur(empreinte: empreinte)
+        aiguilleurs[empreinte] = a
         requetes[id] = q
         verrou.unlock()
-        q.tache?.resume()
+        let tache = a.session.dataTask(with: r)
+        q.tache = tache
+        a.ajouter(q, tache: tache)
+        tache.resume()
         call.resolve()
     }
 
@@ -165,6 +186,148 @@ public class LienPlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDelegat
         }
     }
 
+    /// Un fichier fait par l'appli (PDF, texte) : feuille du système pour l'ouvrir, l'enregistrer dans Fichiers, l'imprimer
+    /// ou le partager.
+    @objc func partagerFichier(_ call: CAPPluginCall) {
+        let nom = (call.getString("nom") ?? "document").replacingOccurrences(of: "/", with: "-")
+        guard let donnees = Data(base64Encoded: call.getString("base64") ?? "") else { return call.resolve(["ok": false, "message": "Fichier illisible"]) }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(nom)
+        do { try donnees.write(to: url, options: .atomic) } catch { return call.resolve(["ok": false, "message": "Impossible d'écrire le fichier"]) }
+        DispatchQueue.main.async {
+            guard let vc = self.bridge?.viewController else { return call.resolve(["ok": false, "message": "Partage indisponible"]) }
+            let feuille = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            feuille.popoverPresentationController?.sourceView = vc.view
+            vc.present(feuille, animated: true)
+            call.resolve(["ok": true])
+        }
+    }
+
+    /// Texte écrit sur une image (Vision, sur l'iPhone, sans réseau) : une entrée par ligne lue, avec sa place en fraction
+    /// de l'image (x, y du coin haut-gauche, largeur, hauteur). Pour les modèles du téléphone, qui ne voient pas.
+    @objc func lireTexteImage(_ call: CAPPluginCall) {
+        let b64 = (call.getString("base64") ?? "").replacingOccurrences(of: #"^data:[^,]*,"#, with: "", options: .regularExpression)
+        guard let donnees = Data(base64Encoded: b64), let image = UIImage(data: donnees), let cg = image.cgImage else { return call.resolve(["lignes": []]) }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = VNRecognizeTextRequest()
+            r.recognitionLevel = .accurate
+            r.recognitionLanguages = ["fr-FR", "en-US"]
+            r.usesLanguageCorrection = true
+            let sens: CGImagePropertyOrientation
+            switch image.imageOrientation {
+            case .down: sens = .down
+            case .left: sens = .left
+            case .right: sens = .right
+            case .upMirrored: sens = .upMirrored
+            case .downMirrored: sens = .downMirrored
+            case .leftMirrored: sens = .leftMirrored
+            case .rightMirrored: sens = .rightMirrored
+            default: sens = .up
+            }
+            try? VNImageRequestHandler(cgImage: cg, orientation: sens).perform([r])
+            let lignes: [[String: Any]] = (r.results ?? []).compactMap { o in
+                guard let t = o.topCandidates(1).first else { return nil }
+                let b = o.boundingBox
+                return ["texte": t.string, "x": Double(b.minX), "y": Double(1 - b.maxY), "w": Double(b.width), "h": Double(b.height)]
+            }
+            call.resolve(["lignes": lignes])
+        }
+    }
+
+    // MARK: outils de l'assistant
+
+    /// Liens permis : web, itinéraire, appel, SMS, e-mail, applis (schéma). Jamais javascript:, file:, data:.
+    private func urlPermise(_ texte: String?) -> URL? {
+        guard let t = texte, let u = URL(string: t), let s = u.scheme?.lowercased(), !["javascript", "file", "data", "about", "blob"].contains(s) else { return nil }
+        return u
+    }
+
+    @objc func ouvrir(_ call: CAPPluginCall) {
+        guard let u = urlPermise(call.getString("url")) else { return call.resolve(["ok": false]) }
+        DispatchQueue.main.async {
+            UIApplication.shared.open(u, options: [:]) { ok in call.resolve(["ok": ok]) }
+        }
+    }
+
+    @objc func peutOuvrir(_ call: CAPPluginCall) {
+        guard let u = urlPermise(call.getString("url")) else { return call.resolve(["ok": false]) }
+        DispatchQueue.main.async { call.resolve(["ok": UIApplication.shared.canOpenURL(u)]) }
+    }
+
+    /// iPhone : iOS ne donne pas la liste des applis installées ; on passe par les schémas connus (src/outils.ts).
+    @objc func chercherAppli(_ call: CAPPluginCall) {
+        call.resolve([:])
+    }
+
+    @objc func lancerAppli(_ call: CAPPluginCall) {
+        guard let u = urlPermise(call.getString("cible")) else { return call.resolve(["ok": false]) }
+        DispatchQueue.main.async {
+            UIApplication.shared.open(u, options: [:]) { ok in call.resolve(["ok": ok]) }
+        }
+    }
+
+    @objc func programmerRappel(_ call: CAPPluginCall) {
+        guard let id = call.getString("id"), !id.isEmpty, let quand = call.getDouble("quand") else { return call.reject("Rappel invalide") }
+        let titre = call.getString("titre") ?? "Rappel"
+        let texte = call.getString("texte") ?? ""
+        let centre = UNUserNotificationCenter.current()
+        centre.requestAuthorization(options: [.alert, .sound, .badge]) { autorise, _ in
+            guard autorise else {
+                return call.resolve(["ok": false, "message": "Notifications refusées : autorisez-les dans Réglages → Notifications → Lumen."])
+            }
+            let contenu = UNMutableNotificationContent()
+            contenu.title = titre
+            contenu.body = texte
+            contenu.sound = .default
+            // Heure absolue (date du calendrier) : juste même si l'heure du téléphone change entre-temps
+            let date = Date(timeIntervalSince1970: max(quand / 1000, Date().timeIntervalSince1970 + 1))
+            let composantes = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+            let declencheur = UNCalendarNotificationTrigger(dateMatching: composantes, repeats: false)
+            centre.add(UNNotificationRequest(identifier: id, content: contenu, trigger: declencheur)) { e in
+                if let e = e { call.resolve(["ok": false, "message": e.localizedDescription]) } else { call.resolve(["ok": true]) }
+            }
+        }
+    }
+
+    @objc func annulerRappel(_ call: CAPPluginCall) {
+        let id = call.getString("id") ?? ""
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [id])
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
+        call.resolve()
+    }
+
+    public func willPresent(notification: UNNotification) -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
+    }
+
+    public func didReceive(response: UNNotificationResponse) {}
+
+    /// Éditeur d'évènement du système (iOS 17 et plus : sans autorisation d'accès à l'agenda) ; l'utilisateur enregistre.
+    @objc func agenda(_ call: CAPPluginCall) {
+        guard let titre = call.getString("titre"), let debut = call.getDouble("debut"), let fin = call.getDouble("fin") else { return call.reject("Évènement invalide") }
+        let lieu = call.getString("lieu")
+        DispatchQueue.main.async {
+            guard let vc = self.bridge?.viewController else { return call.resolve(["ok": false, "message": "Agenda indisponible"]) }
+            let magasin = EKEventStore()
+            let evenement = EKEvent(eventStore: magasin)
+            evenement.title = titre
+            evenement.startDate = Date(timeIntervalSince1970: debut / 1000)
+            evenement.endDate = Date(timeIntervalSince1970: fin / 1000)
+            if let lieu = lieu, !lieu.isEmpty { evenement.location = lieu }
+            let editeur = EKEventEditViewController()
+            editeur.eventStore = magasin
+            editeur.event = evenement
+            editeur.editViewDelegate = self
+            self.magasin = magasin
+            vc.present(editeur, animated: true)
+            call.resolve(["ok": true])
+        }
+    }
+
+    public func eventEditViewController(_ controller: EKEventEditViewController, didCompleteWith action: EKEventEditViewAction) {
+        controller.dismiss(animated: true)
+        magasin = nil
+    }
+
     // MARK: trousseau
 
     private func cleTrousseau(_ cle: String) -> [String: Any] {
@@ -200,19 +363,90 @@ public class LienPlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDelegat
     }
 }
 
-/// Une requête en cours : épinglage du certificat, réponse transmise par lignes entières.
-private final class Requete: NSObject, URLSessionDataDelegate {
-    let id: String
+/// Les requêtes vers un même ordinateur (un même certificat épinglé) : une session gardée, dont les connexions sont
+/// réutilisées ; chaque évènement de la session va à sa requête.
+private final class Aiguilleur: NSObject, URLSessionDataDelegate {
     let empreinte: String
+    private var requetes: [Int: Requete] = [:]
+    private let verrou = NSLock()
+    lazy var session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 900 // borne haute ; chaque requête a la sienne (URLRequest.timeoutInterval)
+        config.timeoutIntervalForResource = 24 * 3600
+        config.waitsForConnectivity = false
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpMaximumConnectionsPerHost = 4
+        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
+    }()
+
+    init(empreinte: String) {
+        self.empreinte = empreinte
+    }
+
+    func ajouter(_ q: Requete, tache: URLSessionTask) {
+        verrou.lock()
+        requetes[tache.taskIdentifier] = q
+        verrou.unlock()
+    }
+
+    private func requete(_ t: URLSessionTask) -> Requete? {
+        verrou.lock()
+        defer { verrou.unlock() }
+        return requetes[t.taskIdentifier]
+    }
+
+    /// Épinglage : SHA-256 du certificat présenté (DER), en base64url, comparé à celui du QR code.
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let confiance = challenge.protectionSpace.serverTrust,
+              let chaine = SecTrustCopyCertificateChain(confiance) as? [SecCertificate],
+              let feuille = chaine.first else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        let vue = Data(SHA256.hash(data: SecCertificateCopyData(feuille) as Data)).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        if vue == empreinte {
+            completionHandler(.useCredential, URLCredential(trust: confiance))
+        } else {
+            requete(task)?.refusEmpreinte = true
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        requete(dataTask)?.entetes(response)
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        requete(dataTask)?.donnees(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let q = requete(task)
+        verrou.lock()
+        requetes[task.taskIdentifier] = nil
+        verrou.unlock()
+        q?.fin(error)
+    }
+}
+
+/// Une requête en cours : réponse transmise par lignes entières.
+private final class Requete {
+    let id: String
     weak var plugin: LienPlugin?
     var tache: URLSessionDataTask?
     private var tampon = Data()
-    private var refusEmpreinte = false
+    var refusEmpreinte = false
     private var annulee = false
 
-    init(id: String, empreinte: String, plugin: LienPlugin) {
+    init(id: String, plugin: LienPlugin) {
         self.id = id
-        self.empreinte = empreinte
         self.plugin = plugin
     }
 
@@ -227,33 +461,11 @@ private final class Requete: NSObject, URLSessionDataDelegate {
         plugin?.envoyer(x)
     }
 
-    /// Épinglage : SHA-256 du certificat présenté (DER), en base64url, comparé à celui du QR code.
-    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              let confiance = challenge.protectionSpace.serverTrust,
-              let chaine = SecTrustCopyCertificateChain(confiance) as? [SecCertificate],
-              let feuille = chaine.first else {
-            completionHandler(.cancelAuthenticationChallenge, nil)
-            return
-        }
-        let vue = Data(SHA256.hash(data: SecCertificateCopyData(feuille) as Data)).base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
-        if vue == empreinte {
-            completionHandler(.useCredential, URLCredential(trust: confiance))
-        } else {
-            refusEmpreinte = true
-            completionHandler(.cancelAuthenticationChallenge, nil)
-        }
-    }
-
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
-                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+    func entetes(_ response: URLResponse) {
         envoyer(["type": "entetes", "statut": (response as? HTTPURLResponse)?.statusCode ?? 0])
-        completionHandler(.allow)
     }
 
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    func donnees(_ data: Data) {
         tampon.append(data)
         // Jusqu'au dernier saut de ligne : des lignes entières, jamais un caractère UTF-8 coupé en deux
         guard let fin = tampon.lastIndex(of: 0x0A) else { return }
@@ -262,7 +474,7 @@ private final class Requete: NSObject, URLSessionDataDelegate {
         tampon = Data(tampon[tampon.index(after: fin)...])
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    func fin(_ error: Error?) {
         if !tampon.isEmpty {
             envoyer(["type": "donnees", "texte": String(decoding: tampon, as: UTF8.self)])
             tampon.removeAll()
@@ -273,7 +485,6 @@ private final class Requete: NSObject, URLSessionDataDelegate {
         } else {
             envoyer(["type": "fin"])
         }
-        session.finishTasksAndInvalidate()
         plugin?.terminee(id)
     }
 }

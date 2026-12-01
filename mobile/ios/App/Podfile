@@ -16,7 +16,8 @@ end
 
 target 'App' do
   capacitor_pods
-  # Add your Pods here
+  # Moteur de poche de Lumen (mobile/poche) : l'IA dans le téléphone, sans réseau
+  pod 'LumenPoche', :path => '../../poche'
 end
 
 post_install do |installer|

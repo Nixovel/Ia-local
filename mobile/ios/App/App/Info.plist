@@ -90,5 +90,42 @@
 	<string>Dark</string>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>maps</string>
+		<string>comgooglemaps</string>
+		<string>waze</string>
+		<string>whatsapp</string>
+		<string>spotify</string>
+		<string>deezer</string>
+		<string>youtube</string>
+		<string>nflx</string>
+		<string>instagram</string>
+		<string>snapchat</string>
+		<string>tiktok</string>
+		<string>fb-messenger</string>
+		<string>fb</string>
+		<string>twitter</string>
+		<string>tg</string>
+		<string>sgnl</string>
+		<string>discord</string>
+		<string>googlegmail</string>
+		<string>uber</string>
+		<string>linkedin</string>
+		<string>reddit</string>
+		<string>twitch</string>
+		<string>message</string>
+		<string>calshow</string>
+		<string>photos-redirect</string>
+		<string>music</string>
+		<string>mobilenotes</string>
+		<string>itms-apps</string>
+	</array>
+	<key>NSCalendarsWriteOnlyAccessUsageDescription</key>
+	<string>Lumen prépare les évènements que vous demandez à l’assistant ; vous les vérifiez avant de les enregistrer.</string>
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 </dict>
 </plist>
