@@ -1,10 +1,10 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import {
-  Brain, ChevronDown, ChevronRight, Code, FileCode, FileText, Gauge, Globe, Mail, Monitor, Palette, PanelLeft, PanelRight, ScanLine, Settings,
-  Share, ShieldCheck, Terminal, TriangleExclamationPoint, Upload, WifiOff, Zap,
+  Brain, Check, ChevronDown, ChevronRight, Code, FileCode, FileText, FolderInput, FolderKanban, Gauge, Globe, Mail, Monitor, Palette, PanelLeft,
+  PanelRight, ScanLine, Settings, Share, ShieldCheck, Terminal, TriangleExclamationPoint, Upload, WifiOff, Zap,
 } from 'lucide-react'
-import { useStore, type Attachment, type Conversation } from '../store'
+import { toast, useStore, type Attachment, type Conversation } from '../store'
 import { addFiles, addScreenCapture } from '../chat'
 import { canPreview, conversationFiles, type CodeFile } from '../lib/codeblocks'
 import { compact, fr, momentOfDay } from '../lib/format'
@@ -22,7 +22,7 @@ import { useVoice } from '../voice/state'
 import { ImageViewer } from '../components/ImageViewer'
 import { LabScreen } from '../components/LabScreen'
 import { useLabScreen } from '../lib/labScreen'
-import { Button, IconButton, Logo, StatusDot } from '../components/ui'
+import { Button, IconButton, Logo, StatusDot, useClickOutside } from '../components/ui'
 
 const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes('Files')
 
@@ -164,6 +164,7 @@ function Topbar({ conv, files, images }: { conv: Conversation; files: CodeFile[]
   const labMode = useStore((s) => s.labMode)
   const screenOpen = useLabScreen((s) => s.open) && !panel
   const numCtx = useStore((s) => s.settingsFor(conv.model).num_ctx)
+  const project = useStore((s) => (conv.projectId ? s.projects[conv.projectId] : undefined))
   const { toggleSidebar, openPanel, updateConversation } = useStore.getState()
   const [editing, setEditing] = useState(false)
   const last = [...conv.messages].reverse().find((m) => m.role === 'assistant' && m.stats)?.stats
@@ -188,6 +189,15 @@ function Topbar({ conv, files, images }: { conv: Conversation; files: CodeFile[]
   return (
     <header className="topbar">
       {!sidebarOpen && <IconButton icon={PanelLeft} label="Afficher la barre latérale" onClick={toggleSidebar} />}
+      {project && (
+        <>
+          <button type="button" className="topbar-project" onClick={() => useStore.getState().openProject(project.id)} title="Ouvrir le projet : consignes, documents et conversations">
+            <FolderKanban size={14} strokeWidth={1.6} />
+            <span className="ellipsis">{project.name}</span>
+          </button>
+          <ChevronRight size={14} className="muted topbar-sep" />
+        </>
+      )}
       {editing ? (
         <input
           className="input topbar-input"
@@ -221,6 +231,7 @@ function Topbar({ conv, files, images }: { conv: Conversation; files: CodeFile[]
           {compact(last.promptCount + last.evalCount)} / {formatCtx(last.ctx ?? numCtx)} ctx
         </span>
       )}
+      <ProjectMenu conv={conv} />
       <IconButton icon={Share} label="Exporter la conversation (.md)" onClick={exportMd} />
       {(labMode || screenOpen) && (
         <IconButton
@@ -238,6 +249,64 @@ function Topbar({ conv, files, images }: { conv: Conversation; files: CodeFile[]
         onClick={togglePanel}
       />
     </header>
+  )
+}
+
+/** Ranger la conversation dans un projet (ses consignes et ses documents vont alors au modèle), ou l'en retirer. */
+function ProjectMenu({ conv }: { conv: Conversation }) {
+  const projects = useStore((s) => s.projects)
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+  useClickOutside(ref, () => setOpen(false), open)
+  const list = Object.values(projects).sort((a, b) => b.updatedAt - a.updatedAt)
+
+  const move = (projectId?: string) => {
+    setOpen(false)
+    if (projectId === conv.projectId) return
+    const name = conv.projectId ? projects[conv.projectId]?.name : undefined
+    useStore.getState().updateConversation(conv.id, { projectId })
+    toast(projectId ? `Conversation rangée dans « ${projects[projectId].name} »` : `Conversation retirée du projet${name ? ` « ${name} »` : ''}`, 'success')
+  }
+
+  return (
+    <div className="picker-anchor" ref={ref}>
+      <IconButton icon={FolderInput} label={conv.projectId ? 'Changer de projet' : 'Ranger dans un projet'} active={open} onClick={() => setOpen((v) => !v)} />
+      {open && (
+        <div className="popover down proj-menu">
+          <div className="mp-group overline">Ranger dans un projet</div>
+          <div className="mp-list">
+            {list.length === 0 && <p className="mp-empty">Aucun projet pour l'instant.</p>}
+            {list.map((p) => (
+              <button type="button" key={p.id} className={`mp-row${conv.projectId === p.id ? ' is-selected' : ''}`} onClick={() => move(p.id)}>
+                <FolderKanban size={14} strokeWidth={1.6} className="muted" />
+                <span className="mp-text">
+                  <span className="label-sm ellipsis">{p.name}</span>
+                </span>
+                {conv.projectId === p.id && <Check size={14} className="accent" />}
+              </button>
+            ))}
+          </div>
+          <div className="mp-foot">
+            {conv.projectId ? (
+              <button type="button" className="link-btn" onClick={() => move(undefined)}>
+                Retirer du projet
+              </button>
+            ) : null}
+            <span className="spacer" />
+            <button
+              type="button"
+              className="link-btn"
+              onClick={() => {
+                setOpen(false)
+                useStore.getState().setView('projects')
+              }}
+            >
+              Gérer les projets <ChevronRight size={12} />
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
   )
 }
 

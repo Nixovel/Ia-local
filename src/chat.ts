@@ -1,5 +1,5 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
-import { thinkModeOf, toast, useStore, type Attachment, type Conversation, type Message, type Stats, type ToolCall } from './store'
+import { thinkModeOf, toast, useStore, type Attachment, type Conversation, type Message, type Project, type Stats, type ToolCall } from './store'
 import { draftOptions, ollama, type ApiMessage, type ApiToolCall, type ModelInfo } from './lib/ollama'
 import { formatCtx, isChatModel, prettyName, sameModel, supportsThinking, supportsTools, supportsVision } from './lib/models'
 import {
@@ -587,6 +587,10 @@ async function promptSetup(
   const tools = [...(agent ? agentTools : []), ...(lab ? LAB_TOOLS : []), ...(web ? WEB_TOOLS : []), ...metaTools]
   const numCtx = contextFor(settings.num_ctx, tools.length > 0, info, s.lowMemory)
 
+  // Projet : ses consignes et ses documents, dans chaque conversation qui lui appartient
+  const project = projectOf(conv)
+  if (project) system = [system.trim(), projectPrompt(project, numCtx)].filter(Boolean).join('\n\n')
+
   // Demande d'image : Lumen ne génère pas de photo, le modèle dessine en SVG (affiché comme une image dans le fil)
   if (ask && detectTask(ask.content, ask.images) === 'image')
     system = [
@@ -598,6 +602,52 @@ async function promptSetup(
   // Date et dossier de travail : avec chaque message de l'utilisateur (son heure d'envoi), pas dans les consignes (voir turnContext)
   const context = agent || web ? (quand: Date) => turnContext(cwd, quand) : null
   return { system, tools, numCtx, context }
+}
+
+// ---------- Projets ----------
+/** Part de la mémoire du modèle laissée aux documents d'un projet : le reste va aux consignes et à la conversation. */
+const PROJECT_DOCS_SHARE = 0.4
+
+/** Jetons estimés d'un texte (mêmes règles que le reste de Lumen). */
+export const textTokens = (s: string) => tokensOf(s)
+
+/** Projet de la conversation ; sans conversation, celui dont la page est ouverte (le 1er message y crée la conversation). */
+function projectOf(conv: Conversation | undefined): Project | undefined {
+  const s = useStore.getState()
+  const id = conv ? conv.projectId : s.view === 'project' ? s.activeProjectId : null
+  return id ? s.projects[id] : undefined
+}
+
+/** Consignes système d'un projet : son nom, ses consignes, puis ses documents tant qu'ils tiennent dans la mémoire. */
+export function projectPrompt(p: Project, numCtx: number): string {
+  const parts = [
+    [`Cette conversation fait partie du projet « ${p.name} ».`, p.description.trim() ? `Description du projet : ${p.description.trim()}` : '']
+      .filter(Boolean)
+      .join('\n'),
+  ]
+  if (p.instructions.trim()) parts.push(`Consignes du projet (à suivre dans toute la conversation) :\n${p.instructions.trim()}`)
+  let budget = Math.floor(numCtx * PROJECT_DOCS_SHARE)
+  const docs: string[] = []
+  const skipped: string[] = []
+  for (const f of p.files) {
+    if (!f.text) continue
+    const head = `<document nom="${f.name.replace(/"/g, "'")}">\n`
+    const tail = '\n</document>'
+    const cost = tokensOf(f.text) + tokensOf(head + tail)
+    if (cost <= budget) {
+      docs.push(head + f.text + tail)
+      budget -= cost
+    } else if (budget > 400) {
+      // Le début seulement, au prorata de la place qui reste
+      const keep = Math.floor((f.text.length * (budget - tokensOf(head + tail) - 40)) / tokensOf(f.text))
+      docs.push(`${head}${f.text.slice(0, Math.max(0, keep))}\n[… suite non lue : la mémoire du modèle est trop petite pour ce document entier]${tail}`)
+      budget = 0
+    } else skipped.push(f.name)
+  }
+  if (docs.length)
+    parts.push(`Documents du projet (fournis par l'utilisateur : appuie-toi dessus et cite le nom du document quand tu t'en sers) :\n\n${docs.join('\n\n')}`)
+  if (skipped.length) parts.push(`Documents du projet non lus, faute de mémoire : ${skipped.join(', ')}.`)
+  return parts.join('\n\n')
 }
 
 // ---------- Préchauffage ----------

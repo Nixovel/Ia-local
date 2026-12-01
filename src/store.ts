@@ -8,6 +8,7 @@ import type { Strength } from './lib/strengths'
 import type { Variant } from './lib/hardware'
 import { DEFAULT_VOICE_PREFS, type VoicePrefs } from './voice/catalog'
 import { uid } from './lib/format'
+import { demarrerSauvegarde, sauvegarderServeur, type Donnees } from './lib/sauvegarde'
 
 export type Attachment = {
   id: string
@@ -65,6 +66,21 @@ export type Conversation = {
   cwd?: string // dossier de travail de l'agent pour cette conversation (set_working_dir)
   /** Résumé des messages jusqu'à `uptoId` (inclus), envoyé à la place de ces messages. */
   summary?: { text: string; uptoId: string; model: string; count: number }
+  /** Projet auquel appartient la conversation (ses consignes et ses documents vont au modèle). */
+  projectId?: string
+}
+
+/** Projet : un espace qui regroupe des conversations, avec des consignes et des documents lus par le modèle. */
+export type Project = {
+  id: string
+  name: string
+  description: string
+  /** Consignes envoyées au modèle dans chaque conversation du projet. */
+  instructions: string
+  /** Connaissances : fichiers texte (notes, code, données…) donnés au modèle dans chaque conversation du projet. */
+  files: Attachment[]
+  createdAt: number
+  updatedAt: number
 }
 
 export type HandoffMode = 'full' | 'summary'
@@ -97,7 +113,8 @@ export const thinkModeOf = (v: unknown): ThinkMode =>
   v === 'on' || v === 'off' || v === 'auto' ? v : v === false ? 'off' : 'auto'
 
 export type Panel = { type: 'code'; key: string } | { type: 'image'; id: string } | null
-export type View = 'chat' | 'models' | 'library' | 'vpn'
+/** projects : liste des projets ; project : la page du projet `activeProjectId`. */
+export type View = 'chat' | 'models' | 'library' | 'vpn' | 'projects' | 'project'
 export type ToastItem = { id: string; text: string; tone: 'neutral' | 'success' | 'danger' }
 export type PullState = { status: string; completed?: number; total?: number; error?: string }
 
@@ -115,6 +132,7 @@ type Runtime = {
 type Persisted = {
   conversations: Record<string, Conversation>
   order: string[]
+  projects: Record<string, Project>
   activeId: string | null
   selectedModel: string
   modelSettings: Record<string, ModelSettings>
@@ -146,8 +164,15 @@ export type State = Persisted & {
   searchTick: number
   composerTick: number
   hydrated: boolean
+  /** Projet affiché (vue « project ») : une conversation lancée depuis sa page lui appartient. */
+  activeProjectId: string | null
 
   newChat: () => void
+  createProject: (p: { name: string; description?: string }) => string
+  updateProject: (id: string, patch: Partial<Omit<Project, 'id' | 'createdAt'>>) => void
+  /** Ses conversations sont gardées et redeviennent des conversations sans projet. */
+  deleteProject: (id: string) => void
+  openProject: (id: string) => void
   openConversation: (id: string) => void
   createConversation: (model: string) => string
   updateConversation: (id: string, patch: Partial<Conversation>) => void
@@ -196,11 +221,25 @@ export type State = Persisted & {
   patchToolCall: (convId: string, msgId: string, callId: string, patch: Partial<ToolCall>) => void
 }
 
-// --- Persistance IndexedDB, écrite au plus toutes les 600 ms (évite de sérialiser à chaque token)
+// --- Persistance IndexedDB, écrite au plus toutes les 600 ms (évite de sérialiser à chaque token),
+// avec une copie sur le disque par le serveur (lib/sauvegarde.ts → ~/.lumen/donnees) : conversations, projets, réglages.
 const STORE_KEY = 'lumen'
+/** Réglages copiés sur le disque et repris par une page qui n'a encore rien (autre port, navigateur nettoyé). */
+const REGLAGES = [
+  'selectedModel', 'modelSettings', 'sidebarOpen', 'agentMode', 'agentCwd', 'suggestModels', 'handoffMode', 'modelVariant',
+  'webSearch', 'labMode', 'userCity', 'autoTools', 'voice', 'modelStrengths', 'onboarded',
+] as const satisfies readonly (keyof Persisted)[]
+const donneesDe = (s: Persisted): Donnees => ({
+  conversations: s.conversations,
+  order: s.order,
+  projects: s.projects ?? {},
+  reglages: Object.fromEntries(REGLAGES.map((k) => [k, s[k]])),
+})
 let pending: StorageValue<Persisted> | null = null
 let pendingSince = 0
 let timer: ReturnType<typeof setTimeout> | undefined
+/** IndexedDB n'avait rien pour cette page au démarrage. */
+let pageVide = false
 const flush = () => {
   clearTimeout(timer)
   if (!pending) return
@@ -208,9 +247,14 @@ const flush = () => {
   pending = null
   pendingSince = 0
   idbSet(STORE_KEY, v).catch((e) => console.error('Sauvegarde impossible', e))
+  sauvegarderServeur(donneesDe(v.state))
 }
 const storage: PersistStorage<Persisted> = {
-  getItem: async (name) => (await idbGet<StorageValue<Persisted>>(name)) ?? null,
+  getItem: async (name) => {
+    const v = await idbGet<StorageValue<Persisted>>(name)
+    pageVide = !v
+    return v ?? null
+  },
   setItem: (_name, value) => {
     pending = value
     pendingSince ||= Date.now()
@@ -236,6 +280,8 @@ export const useStore = create<State>()(
     (set, get) => ({
       conversations: {},
       order: [],
+      projects: {},
+      activeProjectId: null,
       activeId: null,
       selectedModel: '',
       modelSettings: {},
@@ -268,7 +314,40 @@ export const useStore = create<State>()(
       composerTick: 0,
       hydrated: false,
 
-      newChat: () => set({ activeId: null, view: 'chat', panel: null, composerTick: get().composerTick + 1 }),
+      newChat: () => set({ activeId: null, activeProjectId: null, view: 'chat', panel: null, composerTick: get().composerTick + 1 }),
+
+      createProject: ({ name, description = '' }) => {
+        const id = uid()
+        const now = Date.now()
+        set((s) => ({
+          projects: { ...s.projects, [id]: { id, name: name.trim() || 'Projet sans nom', description: description.trim(), instructions: '', files: [], createdAt: now, updatedAt: now } },
+          activeProjectId: id,
+          activeId: null,
+          view: 'project',
+          panel: null,
+        }))
+        return id
+      },
+
+      updateProject: (id, patch) =>
+        set((s) => (s.projects[id] ? { projects: { ...s.projects, [id]: { ...s.projects[id], ...patch, updatedAt: Date.now() } } } : {})),
+
+      deleteProject: (id) =>
+        set((s) => {
+          const projects = { ...s.projects }
+          delete projects[id]
+          const conversations = { ...s.conversations }
+          for (const [cid, c] of Object.entries(conversations))
+            if (c.projectId === id) conversations[cid] = { ...c, projectId: undefined, updatedAt: Date.now() }
+          return {
+            projects,
+            conversations,
+            ...(s.activeProjectId === id ? { activeProjectId: null, ...(s.view === 'project' ? { view: 'projects' as const } : {}) } : {}),
+          }
+        }),
+
+      // Sa page sert aussi à démarrer une conversation : aucune conversation ouverte, sinon l'envoi y irait
+      openProject: (id) => get().projects[id] && set({ activeProjectId: id, activeId: null, view: 'project', panel: null, composerTick: get().composerTick + 1 }),
 
       openConversation: (id) => {
         const c = get().conversations[id]
@@ -281,11 +360,19 @@ export const useStore = create<State>()(
       createConversation: (model) => {
         const id = uid()
         const now = Date.now()
-        set((s) => ({
-          conversations: { ...s.conversations, [id]: { id, title: 'Nouvelle conversation', model, messages: [], createdAt: now, updatedAt: now } },
-          order: [id, ...s.order],
-          activeId: id,
-        }))
+        set((s) => {
+          // Lancée depuis la page d'un projet : elle lui appartient, et la discussion s'ouvre
+          const projectId = s.view === 'project' && s.activeProjectId && s.projects[s.activeProjectId] ? s.activeProjectId : undefined
+          return {
+            conversations: {
+              ...s.conversations,
+              [id]: { id, title: 'Nouvelle conversation', model, messages: [], createdAt: now, updatedAt: now, ...(projectId ? { projectId } : {}) },
+            },
+            order: [id, ...s.order],
+            activeId: id,
+            ...(projectId ? { view: 'chat' as const } : {}),
+          }
+        })
         return id
       },
 
@@ -452,6 +539,7 @@ export const useStore = create<State>()(
       partialize: (s): Persisted => ({
         conversations: s.conversations,
         order: s.order,
+        projects: s.projects,
         activeId: s.activeId,
         selectedModel: s.selectedModel,
         modelSettings: s.modelSettings,
@@ -475,13 +563,34 @@ export const useStore = create<State>()(
   ),
 )
 
-function onHydrated() {
+/** Copie du disque relue et fusionnée (lib/sauvegarde.ts) ; les réglages seulement si la page n'avait rien. */
+function appliquerDisque(d: Partial<Donnees>) {
   const s = useStore.getState()
-  // Une génération interrompue par un rechargement de page ne doit pas rester « en cours ».
+  const patch: Partial<Persisted> = {}
+  if (d.conversations) {
+    patch.conversations = d.conversations
+    patch.order = d.order ?? s.order
+  }
+  if (d.projects) patch.projects = d.projects
+  if (d.reglages) for (const k of REGLAGES) if (k in d.reglages) Object.assign(patch, { [k]: d.reglages[k] })
+  useStore.setState({
+    ...patch,
+    ...(s.activeId && patch.conversations && !patch.conversations[s.activeId] ? { activeId: null } : {}),
+    ...(s.activeProjectId && patch.projects && !patch.projects[s.activeProjectId] ? { activeProjectId: null } : {}),
+  })
+  stopInterrupted()
+}
+
+/** Une génération interrompue (page rechargée, serveur relancé) ne doit pas rester « en cours ». */
+function stopInterrupted() {
+  const s = useStore.getState()
   const conversations = { ...s.conversations }
   const interrupted = (t: ToolCall) => t.status === 'pending' || t.status === 'running'
+  let changed = false
   for (const [id, c] of Object.entries(conversations)) {
-    if (c.messages.some((m) => m.streaming || m.toolCalls?.some(interrupted)))
+    if (s.streaming[id]) continue // en cours pour de vrai dans cette page
+    if (c.messages.some((m) => m.streaming || m.toolCalls?.some(interrupted))) {
+      changed = true
       conversations[id] = {
         ...c,
         messages: c.messages.map((m) => ({
@@ -492,12 +601,21 @@ function onHydrated() {
             : {}),
         })),
       }
+    }
   }
-  useStore.setState({ conversations, hydrated: true })
+  if (changed) useStore.setState({ conversations })
+}
+
+async function onHydrated() {
+  // Copie du disque d'abord (2,5 s au plus : sinon la page démarre avec IndexedDB et fusionne dès que le serveur répond)
+  const disque = demarrerSauvegarde({ lire: () => donneesDe(useStore.getState()), appliquer: appliquerDisque }, pageVide)
+  await Promise.race([disque, new Promise((r) => setTimeout(r, 2500))])
+  stopInterrupted()
+  useStore.setState({ hydrated: true })
   void useStore.getState().refreshRuntime(true)
 }
-if (useStore.persist.hasHydrated()) onHydrated()
-else useStore.persist.onFinishHydration(onHydrated)
+if (useStore.persist.hasHydrated()) void onHydrated()
+else useStore.persist.onFinishHydration(() => void onHydrated())
 
 export function toast(text: string, tone: ToastItem['tone'] = 'neutral') {
   const id = uid()

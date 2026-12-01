@@ -1,6 +1,6 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Box, Command, Cpu, Folder, LoaderCircle, PanelLeft, Pencil, Plus, Search, Settings, Shield, ShieldCheck, Trash, X } from 'lucide-react'
+import { Box, Command, Cpu, Folder, FolderKanban, LoaderCircle, PanelLeft, Pencil, Plus, Search, Settings, Shield, ShieldCheck, Trash, X } from 'lucide-react'
 import { useStore, type Conversation } from '../store'
 import { dayGroup, formatBytes, fr } from '../lib/format'
 import { isGiantModel, prettyName } from '../lib/models'
@@ -41,6 +41,7 @@ export function Sidebar() {
   const streaming = useStore((s) => s.streaming)
   const searchTick = useStore((s) => s.searchTick)
   const models = useStore((s) => s.runtime.models)
+  const projects = useStore((s) => s.projects)
   const { newChat, setView, toggleSidebar, setSettingsOpen } = useStore.getState()
 
   const [query, setQuery] = useState('')
@@ -128,6 +129,16 @@ export function Sidebar() {
             </Kbd>
           </button>
         )}
+        <button
+          type="button"
+          className={`sb-item${view === 'projects' || view === 'project' ? ' is-active' : ''}`}
+          onClick={() => setView('projects')}
+        >
+          <FolderKanban size={16} strokeWidth={1.6} />
+          <span>Projets</span>
+          <span className="spacer" />
+          <span className="mono-sm muted">{Object.keys(projects).length || ''}</span>
+        </button>
         <button type="button" className={`sb-item${view === 'library' ? ' is-active' : ''}`} onClick={() => setView('library')}>
           <Folder size={16} strokeWidth={1.6} />
           <span>Fichiers & captures</span>
@@ -151,7 +162,13 @@ export function Sidebar() {
           <div key={label} className="sb-group">
             <div className="overline">{label}</div>
             {list.map((c) => (
-              <ConversationItem key={c.id} c={c} active={view === 'chat' && c.id === activeId} streaming={!!streaming[c.id]} />
+              <ConversationItem
+                key={c.id}
+                c={c}
+                project={c.projectId ? projects[c.projectId]?.name : undefined}
+                active={view === 'chat' && c.id === activeId}
+                streaming={!!streaming[c.id]}
+              />
             ))}
           </div>
         ))}
@@ -172,7 +189,7 @@ export function Sidebar() {
   )
 }
 
-function ConversationItem({ c, active, streaming }: { c: Conversation; active: boolean; streaming: boolean }) {
+function ConversationItem({ c, project, active, streaming }: { c: Conversation; project?: string; active: boolean; streaming: boolean }) {
   const [editing, setEditing] = useState(false)
   const [armed, trigger] = useArmed()
   const { openConversation, updateConversation, deleteConversation } = useStore.getState()
@@ -193,6 +210,11 @@ function ConversationItem({ c, active, streaming }: { c: Conversation; active: b
       onKeyDown={(e) => e.key === 'Enter' && !editing && openConversation(c.id)}
     >
       {streaming && <StatusDot tone="accent" pulse />}
+      {project && !streaming && (
+        <span className="conv-project" title={`Projet « ${project} »`}>
+          <FolderKanban size={13} strokeWidth={1.6} />
+        </span>
+      )}
       {editing ? (
         <input
           className="conv-input"

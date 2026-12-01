@@ -22,6 +22,7 @@ import { buildExe } from './exe'
 import { vpnRoute, vpnTool } from './vpn'
 import { lirePage, routeWeb } from './web'
 import { BIBLIOTHEQUE, enClair, lumenInstalle, MOTEUR_PY } from './bibliotheque'
+import { routeDonnees } from './donnees'
 
 const TOKEN = randomBytes(24).toString('hex')
 const MAX_OUT = 20_000
@@ -471,6 +472,11 @@ const handler: Connect.NextHandleFunction = async (req, res, next) => {
         return send(res, 409, { ok: false, output: (e as Error).message }) // labo éteint, etc.
       }
       return send(res, 200, { ok: true })
+    }
+    // Conversations, projets et réglages copiés sur le disque (agent/donnees.ts → ~/.lumen/donnees)
+    if (req.url === '/agent/donnees') {
+      if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })
+      return routeDonnees(req, res, send)
     }
     // Page « VPN » de l'interface (agent/vpn.ts)
     if (req.url === '/agent/vpn' || req.url?.startsWith('/agent/vpn/') || req.url?.startsWith('/agent/vpn?')) {

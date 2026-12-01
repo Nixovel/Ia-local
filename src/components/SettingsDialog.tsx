@@ -4,6 +4,7 @@ import { Check, Download, ExternalLink, FolderOpen, Globe, LoaderCircle, MapPin,
 import { toast, useStore } from '../store'
 import { downloadText } from '../lib/files'
 import { agentInfo } from '../lib/agent'
+import { dossierDonnees } from '../lib/sauvegarde'
 import { enregistrerClesWeb, reglagesWeb, type CleWeb, type ReglagesWeb } from '../lib/web'
 import { useHardware } from '../lib/hardware'
 import { defaultStt, defaultVoice, hasWebGPU, STT, VOICES, voiceInfo, type SttModel } from '../voice/catalog'
@@ -19,6 +20,7 @@ import { AccesDistantSection } from './AccesDistant'
 
 export function SettingsDialog() {
   const count = useStore((s) => s.order.length)
+  const projectCount = useStore((s) => Object.keys(s.projects).length)
   const runtime = useStore((s) => s.runtime)
   const suggestOn = useStore((s) => s.suggestModels)
   const handoff = useStore((s) => s.handoffMode)
@@ -390,7 +392,9 @@ export function SettingsDialog() {
         <section className="dialog-section">
           <span className="label">Données</span>
           <p className="caption muted">
-            {count} conversation{count > 1 ? 's' : ''} enregistrée{count > 1 ? 's' : ''} uniquement dans ce navigateur (IndexedDB). Rien n'est envoyé en ligne.
+            {count} conversation{count > 1 ? 's' : ''} et {projectCount} projet{projectCount > 1 ? 's' : ''} enregistré{count + projectCount > 1 ? 's' : ''} sur cette
+            machine : dans le navigateur et sur le disque ({dossierDonnees || '~/.lumen/donnees'}), pour survivre à un redémarrage de Lumen. Rien
+            n'est envoyé en ligne. « Tout effacer » supprime les conversations (gardées 30 jours dans la corbeille du dossier), pas les projets.
           </p>
           <div className="field-row">
             <Button icon={Download} onClick={exportAll} disabled={!count}>
