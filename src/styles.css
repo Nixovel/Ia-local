@@ -514,6 +514,18 @@ svg.lucide-loader-circle { animation: spin 0.9s linear infinite; }
 .att-text { display: flex; flex-direction: column; min-width: 0; }
 .att-x { width: 20px; height: 20px; display: grid; place-items: center; flex-shrink: 0; border-radius: 5px; color: var(--text-tertiary); }
 .att-x:hover { background: var(--bg-elevated); color: var(--text-primary); }
+/* Messages écrits pendant que l'IA travaille : en attente jusqu'à la fin de son étape en cours */
+.composer-queue {
+  display: flex; flex-direction: column; gap: 4px; margin-left: -4px; padding: 6px 6px 7px 10px; border-radius: 10px;
+  background: var(--bg-hover); box-shadow: inset 0 0 0 1px var(--border-default); animation: write-in-soft 0.25s ease-out both;
+}
+.queue-head { display: flex; align-items: center; gap: 6px; color: var(--text-tertiary); }
+.queue-item { display: flex; align-items: flex-start; gap: 8px; }
+.queue-text {
+  flex: 1; min-width: 0; color: var(--text-secondary); font-size: 13px; line-height: 19px; white-space: pre-wrap; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
+.msg-midturn { display: inline-flex; align-items: center; gap: 5px; color: var(--text-tertiary); }
 .composer-warn { display: flex; align-items: center; gap: 8px; margin-left: -4px; padding: 7px 10px; border-radius: 8px; background: var(--danger-soft); color: var(--danger); font-size: 12px; }
 .toggle-chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 8px; border-radius: 8px; color: var(--text-tertiary); font-size: 12px; font-weight: 500; white-space: nowrap; flex-shrink: 0; }
 .toggle-chip:hover { background: var(--bg-hover); color: var(--text-secondary); }

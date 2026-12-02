@@ -17,8 +17,9 @@ import { formatTime, uid } from './lib/format'
 import { captureScreen, isTextFile, normalizeImage, readAsDataUrl } from './lib/files'
 import { detectTask } from './lib/strengths'
 import { voiceActive } from './voice/state'
-import { wantsHostAction, wantsLab, wantsWeb } from './lib/intent'
+import { asksForUpdate, wantsHostAction, wantsLab, wantsWeb } from './lib/intent'
 import { useLabScreen } from './lib/labScreen'
+import { enqueue, takeQueue, type Queued } from './lib/queue'
 
 const controllers = new Map<string, AbortController>()
 const runs = new Map<string, Promise<void>>()
@@ -290,6 +291,48 @@ async function summarize(
 }
 
 /**
+ * Réponse arrêtée en cours de route : bouton Arrêter, ou tour d'agent fini sur des actions sans réponse finale
+ * (arrêt pendant un outil ou une validation).
+ */
+const cutShort = (m: Message) => m.role === 'assistant' && (!!m.stopped || !!m.toolCalls?.length)
+
+/**
+ * Jointe au message qui suit un arrêt. Sans elle, le modèle ne voit que son historique d'actions et la question
+ * (« t'en es où ? ») : il reprend souvent ses commandes sans répondre. Elle dépend seulement de l'historique, donc
+ * l'historique se réécrit à l'identique d'un tour à l'autre (cache du moteur intact).
+ */
+const RESUME_NOTE =
+  "(Note de Lumen, pas de l'utilisateur : ta réponse précédente a été arrêtée avant la fin, puis l'utilisateur a écrit ce message. " +
+  "Occupe-toi d'abord de lui. S'il pose une question, par exemple où tu en es, réponds-y en texte avant tout appel d'outil : " +
+  "ce qui est fait, ce qui était en cours, ce qui reste. S'il te demande d'arrêter, arrête-toi. S'il te demande autre chose, fais-le. " +
+  "Si une tâche était en cours, ne la reprends qu'après avoir répondu, et seulement s'il ne t'a pas dit d'arrêter.)"
+
+/** Jointe aux messages écrits pendant le travail (Message.midTurn) : le modèle n'a pas été arrêté, il lit et continue. */
+const MIDTURN_NOTE =
+  "(Note de Lumen, pas de l'utilisateur : l'utilisateur a écrit ce message pendant que tu travaillais, sans t'arrêter. " +
+  "Tiens-en compte maintenant. S'il pose une question, par exemple où tu en es, réponds-y d'abord en texte, en quelques phrases " +
+  "(ce qui est fait, ce qui est en cours, ce qui reste), puis, si la tâche n'est pas finie, continue-la dans le même message avec tes outils. " +
+  "S'il te corrige ou change la demande, adapte la suite. S'il te dit d'arrêter, arrête-toi et dis où tu en es.)"
+
+/** Sortie des actions mises de côté : le modèle les a lancées sans répondre à la question posée après un arrêt. */
+export const HELD_TOOL =
+  "Pas lancé : l'utilisateur t'a posé une question. Réponds-lui d'abord en texte (ce qui est fait, ce qui était en cours, " +
+  "ce qui reste), puis reprends la tâche s'il ne t'a pas demandé d'arrêter."
+
+/**
+ * Premier pas après un arrêt, ou après un message écrit pendant le travail : l'utilisateur a posé une question
+ * (« t'en es où ? ») et le modèle n'a répondu que par des actions, sans un mot. Elles ne partent pas : il répond
+ * d'abord, au pas suivant, puis peut reprendre.
+ */
+function mustAnswerFirst(convId: string, msgId: string) {
+  const msgs = useStore.getState().conversations[convId]?.messages ?? []
+  const i = msgs.findIndex((m) => m.id === msgId)
+  if (i < 2) return false
+  const [before, ask, reply] = [msgs[i - 2], msgs[i - 1], msgs[i]]
+  return ask.role === 'user' && cutShort(before) && !reply.content.trim() && asksForUpdate(ask.content)
+}
+
+/**
  * `compact` allège l'historique quand la mémoire du modèle déborde :
  * 1 = longues sorties d'outils des étapes passées raccourcies ; 2 = en plus, contenus déjà écrits par les outils réduits
  * à leur début ; 3 = en dernier recours, la dernière étape aussi (sortie gardée plus longue : le modèle en a besoin).
@@ -299,6 +342,8 @@ async function summarize(
 function buildMessages(msgs: Message[], system: string, vision: boolean, summary?: Conversation['summary'], compact = 0,
   context: ((quand: Date) => string) | null = null): ApiMessage[] {
   const out: ApiMessage[] = []
+  // Messages envoyés juste après un arrêt en pleine tâche : ils portent la consigne de répondre d'abord (RESUME_NOTE)
+  const resumed = new Set(msgs.flatMap((m, i) => (m.role === 'user' && i > 0 && cutShort(msgs[i - 1]) ? [m.id] : [])))
   // Avec un résumé, les messages qu'il couvre sont remplacés par lui.
   const cut = summary ? msgs.findIndex((m) => m.id === summary.uptoId) : -1
   const sys = [
@@ -323,6 +368,8 @@ function buildMessages(msgs: Message[], system: string, vision: boolean, summary
       const parts = files.map((f) => `Fichier joint « ${f.name} » :\n\`\`\`${langFromFilename(f.name)}\n${f.text ?? ''}\n\`\`\``)
       if (context) parts.unshift(context(new Date(m.createdAt)))
       if (m.content) parts.push(m.content)
+      if (m.midTurn) parts.push(MIDTURN_NOTE)
+      else if (resumed.has(m.id)) parts.push(RESUME_NOTE)
       const images = vision
         ? (m.attachments ?? []).filter((a) => a.kind === 'image' && a.dataUrl).map((a) => a.dataUrl!.split(',')[1])
         : []
@@ -392,7 +439,13 @@ export async function send(text_?: string, opts?: { think?: boolean }) {
     return
   }
   let convId = s.activeId && s.conversations[s.activeId] ? s.activeId : null
-  if (convId && s.streaming[convId]) return
+  // L'IA travaille : le message attend dans la file et lui est remis à sa prochaine étape, sans l'arrêter (voir generate)
+  if (convId && s.streaming[convId]) {
+    autoEnableTools(text, model)
+    enqueue(convId, { id: uid(), text, attachments })
+    if (text_ === undefined) s.setDraft({ text: '', attachments: [] })
+    return
+  }
   autoEnableTools(text, model)
   if (!convId) convId = s.createConversation(model)
   const conv = useStore.getState().conversations[convId]
@@ -440,8 +493,10 @@ export const stop = (convId: string) => controllers.get(convId)?.abort()
 
 /** Coupe la réflexion en cours et relance cette étape sans réfléchir. */
 export async function answerWithoutThinking(convId: string) {
+  const waiting = takeQueue(convId) // messages en attente : gardés pour l'étape relancée
   stop(convId)
   await runs.get(convId)
+  for (const q of waiting) enqueue(convId, q)
   await regenerate(convId, { think: false, onlyLast: true })
 }
 
@@ -478,7 +533,21 @@ function waitDecision(callId: string, signal: AbortSignal): Promise<Decision> {
   })
 }
 
-const MAX_STEPS = 12
+/**
+ * Pas de limite d'étapes : l'agent travaille jusqu'au bout (l'utilisateur l'arrête ou lui écrit quand il veut).
+ * Contre les boucles, on ne l'arrête pas : à la 3e fois de suite qu'il relance exactement les mêmes actions avec les
+ * mêmes résultats, il en est prévenu dans le résultat.
+ */
+const LOOP_AFTER = 3
+const loopNote = (n: number) =>
+  `\n\n(Note de Lumen : c'est la ${n}e fois de suite que tu lances exactement cette action et que tu obtiens le même résultat. ` +
+  "Ne la relance pas telle quelle : change d'approche, ou explique à l'utilisateur ce qui bloque et demande-lui comment continuer.)"
+
+/** Ce qu'une étape a fait (actions et résultats) : deux étapes identiques à la suite = le modèle tourne en rond. */
+function stepSignature(convId: string, msgId: string): string {
+  const calls = useStore.getState().conversations[convId]?.messages.find((m) => m.id === msgId)?.toolCalls ?? []
+  return JSON.stringify(calls.map((c) => [c.name, c.args, c.status, c.output]))
+}
 
 /** Outils exécutés par l'interface : profil matériel et installation de modèles. */
 async function runClientTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
@@ -536,6 +605,35 @@ async function runClientTool(name: string, args: Record<string, unknown>): Promi
   return { ok: false, output: `Outil inconnu : ${name}` }
 }
 
+/**
+ * Messages écrits pendant le travail : remis au modèle entre deux étapes, réunis en un seul message de l'utilisateur
+ * (certains gabarits refusent deux messages de l'utilisateur à la suite). Rend vrai s'il y en avait.
+ */
+function deliverQueued(convId: string): boolean {
+  const q = takeQueue(convId)
+  if (!q.length) return false
+  const attachments = q.flatMap((m) => m.attachments)
+  useStore.getState().appendMessage(convId, {
+    id: uid(),
+    role: 'user',
+    content: q.map((m) => m.text).filter(Boolean).join('\n\n'),
+    attachments: attachments.length ? attachments : undefined,
+    createdAt: Date.now(),
+    midTurn: true,
+  })
+  return true
+}
+
+/** Remet des messages pas encore lus par le modèle dans la zone de saisie, avant ce qui y est déjà : rien ne se perd. */
+export function backToDraft(q: Queued[]) {
+  if (!q.length) return
+  const s = useStore.getState()
+  s.setDraft({
+    text: [...q.map((m) => m.text), s.draft.text].filter((t) => t.trim()).join('\n\n'),
+    attachments: [...q.flatMap((m) => m.attachments), ...s.draft.attachments],
+  })
+}
+
 async function generate(convId: string, opts?: { think?: boolean }) {
   let release!: () => void
   runs.set(convId, new Promise<void>((r) => (release = r)))
@@ -543,16 +641,48 @@ async function generate(convId: string, opts?: { think?: boolean }) {
   controllers.set(convId, ctrl)
   useStore.getState().setStreaming(convId, true)
   try {
-    // Boucle d'agent : le modèle répond, demande des outils, reçoit les résultats, et continue.
-    for (let step = 0; step < MAX_STEPS; step++) {
+    // Boucle d'agent : le modèle répond, demande des outils, reçoit les résultats, et continue, sans limite d'étapes,
+    // jusqu'à sa réponse finale. Entre deux étapes, il reçoit les messages écrits pendant ce temps (comme dans Claude Code).
+    let lastStep = ''
+    let repeats = 1
+    for (;;) {
       const { msgId, calls } = await runGeneration(convId, ctrl.signal, opts)
-      if (!calls.length || ctrl.signal.aborted) break
-      await executeTools(convId, msgId, ctrl.signal)
       if (ctrl.signal.aborted) break
-      if (step === MAX_STEPS - 1) toast(`L'agent s'est arrêté après ${MAX_STEPS} étapes.`)
+      // Mémoire pleine (carte de choix) ou erreur : on s'arrête là, les messages en attente reviennent dans la saisie
+      const reply = useStore.getState().conversations[convId]?.messages.find((m) => m.id === msgId)
+      if (!reply || reply.error || reply.overflow) break
+      if (calls.length) {
+        // Question posée (après un arrêt ou pendant le travail) : les actions lancées sans répondre attendent
+        if (mustAnswerFirst(convId, msgId)) {
+          for (const c of calls)
+            useStore.getState().patchToolCall(convId, msgId, c.id, { status: 'denied', needsApproval: false, output: HELD_TOOL })
+        } else {
+          await executeTools(convId, msgId, ctrl.signal)
+          if (ctrl.signal.aborted) break
+          // Mêmes actions, mêmes résultats qu'à l'étape d'avant : à la 3e fois, il est prévenu (sans être arrêté)
+          const sig = stepSignature(convId, msgId)
+          repeats = sig === lastStep ? repeats + 1 : 1
+          lastStep = sig
+          const last = useStore.getState().conversations[convId]?.messages.find((m) => m.id === msgId)?.toolCalls?.at(-1)
+          if (repeats >= LOOP_AFTER && last)
+            useStore.getState().patchToolCall(convId, msgId, last.id, { output: (last.output ?? '') + loopNote(repeats) })
+        }
+      }
+      if (deliverQueued(convId)) {
+        lastStep = ''
+        opts = undefined // « sans réflexion » valait pour l'étape relancée, pas pour la suite
+        continue
+      }
+      if (!calls.length) break
     }
   } finally {
     controllers.delete(convId)
+    // Arrêté avant d'avoir lu des messages en attente : ils reviennent dans la zone de saisie
+    const unread = takeQueue(convId)
+    if (unread.length) {
+      backToDraft(unread)
+      toast(unread.length > 1 ? 'Vos messages en attente n’ont pas été lus : ils sont revenus dans la zone de saisie.' : 'Votre message en attente n’a pas été lu : il est revenu dans la zone de saisie.')
+    }
     useStore.getState().setStreaming(convId, false)
     runs.delete(convId)
     release()
@@ -821,13 +951,16 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
   const conv = s.conversations[convId]
   const vision = supportsVision(info)
   const lastUser = [...conv.messages].reverse().find((m) => m.role === 'user')
+  // La demande en cours : un message écrit pendant le travail ne la remplace pas (mêmes consignes, cache du moteur intact)
+  const task = lastUser?.midTurn ? ([...conv.messages].reverse().find((m) => m.role === 'user' && !m.midTurn) ?? lastUser) : lastUser
   const prev = conv.messages[conv.messages.length - 1]
   const mode = thinkModeOf(settings.think)
-  const think = opts?.think ?? (mode === 'auto' ? shouldThink(lastUser) : mode === 'on')
+  // Réponse à un message écrit pendant le travail : selon ce message (« t'en es où ? » : vite) ; étapes suivantes : selon la tâche
+  const think = opts?.think ?? (mode === 'auto' ? shouldThink(lastUser) || (prev?.role === 'assistant' && shouldThink(task)) : mode === 'on')
   if (!vision && lastUser?.attachments?.some((a) => a.kind === 'image') && prev?.role === 'user')
     toast("Ce modèle ne lit pas les images : elles ne lui sont pas envoyées.", 'danger')
 
-  const ask = lastUser && { content: lastUser.content, images: !!lastUser.attachments?.some((a) => a.kind === 'image') }
+  const ask = task && { content: task.content, images: !!task.attachments?.some((a) => a.kind === 'image') }
   const setup = await promptSetup(model, info, { agent: s.agentMode, web: s.webSearch, lab: s.labMode }, conv, ask, (e) =>
     toast(`Mode agent indisponible : ${e.message}`, 'danger'),
   )

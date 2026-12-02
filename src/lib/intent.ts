@@ -36,3 +36,13 @@ export const wantsHostAction = (text: string, watchingLab: boolean) =>
   watchingLab ? VPN.test(text) || TOOLMAKE.test(text) || (ACTION.test(text) && HOST.test(text)) : wantsAction(text)
 export const wantsWeb = (text: string) => WEB.test(text)
 export const wantsLab = (text: string) => LAB.test(text)
+
+// « t'en es où ? », « tu fais quoi ? », « ça avance ? », « c'est fini ? » : l'utilisateur veut une réponse, pas une action
+const UPDATE =
+  /(?:^|[^\p{L}])(?:o[uù]\s+(?:tu\s+)?en\s+es|(?:t['’]?|tu)\s*en\s+es\s+o[uù]|o[uù]\s+[çc]a\s+en\s+est|tu\s+fais\s+quoi|que\s+fais[- ]tu|qu['’]est[- ]ce\s+que\s+tu\s+fais|[çc]a\s+(?:avance|donne\s+quoi)|avancement|(?:c['’]est|t['’]as|tu\s+as)\s+(?:fini|termin[ée])|r[ée]sume|r[ée]capitule|explique)(?=$|[^\p{L}])/iu
+// « continue », « reprends », « vas-y » : il veut que le travail reprenne
+const GO_ON = /(?:^|[^\p{L}])(?:continue[rsz]?|reprends?|poursui[st]|vas[- ]?y|recommence[rsz]?|refai[st])(?=$|[^\p{L}])/iu
+
+/** Une question (où en est la tâche, pourquoi…) sans demande d'action ni de reprise : elle appelle d'abord une réponse. */
+export const asksForUpdate = (text: string) =>
+  (text.includes('?') || UPDATE.test(text)) && !GO_ON.test(text) && !wantsAction(text) && !wantsLab(text) && !wantsWeb(text)

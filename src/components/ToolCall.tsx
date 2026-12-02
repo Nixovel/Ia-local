@@ -5,7 +5,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { useStore, type ToolCall } from '../store'
-import { decideTool } from '../chat'
+import { decideTool, HELD_TOOL } from '../chat'
 import { previewCustom, toolboxTools } from '../lib/toolbox'
 import { LAB_LABELS, labAction, type LabId } from '../lib/lab'
 import { useLabScreen } from '../lib/labScreen'
@@ -107,7 +107,7 @@ export function ToolCallView({ call, msgId }: { call: ToolCall; msgId: string })
           {call.status === 'running' && <LoaderCircle size={12} />}
           {call.status === 'done' && <Check size={12} strokeWidth={2.2} />}
           {(call.status === 'error' || call.status === 'denied') && <X size={12} strokeWidth={2.2} />}
-          {STATUS[call.status]}
+          {call.output === HELD_TOOL ? 'Mis de côté' : STATUS[call.status]}
         </span>
         {!waiting && call.output && <ChevronDown size={13} className={`chev${open ? ' is-open' : ''}`} />}
       </button>

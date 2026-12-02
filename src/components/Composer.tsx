@@ -1,10 +1,11 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUp, AudioLines, Bot, Brain, ChevronDown, FileCode, FlaskConical, Folder, Globe, Lightbulb, Paperclip, ScanLine, ShieldCheck, ShieldOff, Square, TriangleExclamationPoint, X } from 'lucide-react'
+import { ArrowUp, AudioLines, Bot, Brain, ChevronDown, Clock, FileCode, FlaskConical, Folder, Globe, Lightbulb, Paperclip, ScanLine, ShieldCheck, ShieldOff, Square, TriangleExclamationPoint, X } from 'lucide-react'
 import { agentInfo } from '../lib/agent'
 import { detectTask, strengthInfo, suggestModel } from '../lib/strengths'
 import { thinkModeOf, toast, useStore, type ThinkMode } from '../store'
-import { addFiles, addScreenCapture, prewarm, send, shouldThink, stop } from '../chat'
+import { addFiles, addScreenCapture, backToDraft, prewarm, send, shouldThink, stop } from '../chat'
+import { queuedFor, unqueue, useQueue } from '../lib/queue'
 import { wantsHostAction, wantsLab, wantsWeb } from '../lib/intent'
 import { useLabScreen } from '../lib/labScreen'
 import { startConversation } from '../voice/conversation'
@@ -55,7 +56,14 @@ export function Composer({ placeholder, autoFocus }: { placeholder: string; auto
   const info = models.find((m) => m.name === selected)
   const isLoaded = running.some((r) => r.name === selected)
   const hasImages = draft.attachments.some((a) => a.kind === 'image')
-  const canSend = !!(draft.text.trim() || draft.attachments.length) && !streaming
+  // Pendant le travail aussi : le message attend dans la file et l'IA le lit à sa prochaine étape, sans s'arrêter
+  const canSend = !!(draft.text.trim() || draft.attachments.length)
+  const queued = useQueue((s) => queuedFor(s.byConv, activeId))
+  const takeBack = (id: string) => {
+    const q = activeId ? unqueue(activeId, id) : undefined
+    if (q) backToDraft([q])
+    taRef.current?.focus()
+  }
 
   // Suggestion (facultative) d'un modèle plus doué pour ce type de demande
   const suggestOn = useStore((s) => s.suggestModels)
@@ -190,11 +198,31 @@ export function Composer({ placeholder, autoFocus }: { placeholder: string; auto
         </div>
       )}
 
+      {queued.length > 0 && (
+        <div className="composer-queue" role="status">
+          <span className="queue-head caption">
+            <Clock size={12} strokeWidth={1.8} />
+            {queued.length > 1 ? `${queued.length} messages en attente` : 'En attente'} : l'IA {queued.length > 1 ? 'les' : 'le'} lira à la fin de son étape en cours, sans s'arrêter.
+          </span>
+          {queued.map((q) => (
+            <div key={q.id} className="queue-item">
+              <span className="queue-text">
+                {q.text || `${q.attachments.length} pièce${q.attachments.length > 1 ? 's' : ''} jointe${q.attachments.length > 1 ? 's' : ''}`}
+                {q.text && q.attachments.length > 0 && <span className="muted"> · {q.attachments.length} pièce{q.attachments.length > 1 ? 's' : ''} jointe{q.attachments.length > 1 ? 's' : ''}</span>}
+              </span>
+              <button type="button" className="att-x" aria-label="Reprendre ce message" title="Reprendre ce message : il quitte la file et revient dans la zone de saisie" onClick={() => takeBack(q.id)}>
+                <X size={12} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       <textarea
         ref={taRef}
         rows={1}
         value={draft.text}
-        placeholder={placeholder}
+        placeholder={streaming ? 'Écrivez-lui pendant qu’il travaille : il lira votre message à sa prochaine étape…' : placeholder}
         onChange={(e) => setDraft({ text: e.target.value })}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -330,10 +358,23 @@ export function Composer({ placeholder, autoFocus }: { placeholder: string; auto
           <IconButton icon={AudioLines} label="Conversation vocale : parlez à Lumen, il vous répond à voix haute" onClick={() => void startConversation()} />
         )}
         {streaming && activeId ? (
-          <button type="button" className="stop-btn" onClick={() => stop(activeId)} title="Arrêter la génération en cours">
-            <Square size={10} fill="currentColor" strokeWidth={0} />
-            Arrêter
-          </button>
+          <>
+            <button type="button" className="stop-btn" onClick={() => stop(activeId)} title="Arrêter la génération en cours">
+              <Square size={10} fill="currentColor" strokeWidth={0} />
+              Arrêter
+            </button>
+            {canSend && (
+              <button
+                type="button"
+                className="send-btn"
+                onClick={() => void send()}
+                aria-label="Envoyer pendant qu'il travaille"
+                title="Envoyer sans l'arrêter (Entrée) : l'IA lira votre message à la fin de son étape en cours"
+              >
+                <ArrowUp size={18} strokeWidth={2} />
+              </button>
+            )}
+          </>
         ) : (
           <button type="button" className="send-btn" disabled={!canSend} onClick={() => void send()} aria-label="Envoyer" title="Envoyer (Entrée)">
             <ArrowUp size={18} strokeWidth={2} />

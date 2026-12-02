@@ -1,6 +1,6 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { memo, useEffect, useRef, useState } from 'react'
-import { ArrowLeftRight, Brain, Check, ChevronDown, Copy, Download, ExternalLink, FastForward, FileCode, ListCollapse, LoaderCircle, Play, RefreshCw, RotateCcw, Square, TriangleExclamationPoint, Volume2 } from 'lucide-react'
+import { ArrowLeftRight, Brain, Check, ChevronDown, Clock, Copy, Download, ExternalLink, FastForward, FileCode, ListCollapse, LoaderCircle, Play, RefreshCw, RotateCcw, Square, TriangleExclamationPoint, Volume2 } from 'lucide-react'
 import { useStore, type Message } from '../store'
 import { answerWithoutThinking, regenerate, resolveOverflow } from '../chat'
 import { formatBytes, formatSeconds, formatTime, fr, compact } from '../lib/format'
@@ -51,6 +51,12 @@ function UserMessage({ msg }: Props) {
             </button>
           ))}
         </div>
+      )}
+      {msg.midTurn && (
+        <span className="caption msg-midturn" title="Envoyé sans l'arrêter : l'IA l'a lu à la fin de son étape en cours">
+          <Clock size={11} strokeWidth={1.8} />
+          Écrit pendant qu'il travaillait
+        </span>
       )}
       {msg.content && <div className="bubble">{msg.content}</div>}
       {msg.content && (
@@ -191,7 +197,7 @@ function AssistantMessage({ msg, convId, files, isLast }: Props) {
           )}
         </div>
       )}
-      {/* L'agent s'est arrêté après des outils réussis (limite d'étapes, arrêt…) : il peut continuer là où il en était */}
+      {/* L'agent s'est arrêté après des outils réussis (bouton Arrêter, page rechargée…) : il peut continuer là où il en était */}
       {isLast && !busy && !msg.error && !msg.stopped && !!msg.toolCalls?.length && (
         <div className="msg-stopped">
           <span className="caption muted">L'agent s'est arrêté ici.</span>

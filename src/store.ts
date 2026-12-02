@@ -49,6 +49,7 @@ export type Message = {
   streaming?: boolean
   toolCalls?: ToolCall[]
   agentStep?: boolean // suite d'un tour d'agent (pas de nouvel en-tête)
+  midTurn?: boolean // écrit par l'utilisateur pendant que l'IA travaillait, remis entre deux étapes (sans l'arrêter)
   /**
    * Ce que le modèle a reçu en contexte : historique complet, résumé, ou seulement la fin (« trim » : mémoire pleine,
    * les plus anciens messages oubliés) ; et depuis quel modèle il prend le relais.
