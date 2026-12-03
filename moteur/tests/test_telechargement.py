@@ -902,6 +902,21 @@ class TestOllama(AvecDossier):
         self.assertEqual(sorted(p.name for p in self.dest.iterdir()),
                          ["coder-7b", "gemma-3-4b-it-q4_k_m", "inkling-2-mini-uncensored-q4_k", "nomic-embed-text"])
 
+    def test_copie_sur_un_autre_disque_gardee(self):
+        """Bibliothèque déplacée sur un autre disque : les liens y deviennent des copies, que la reprise garde."""
+        self.rapports()
+        for p in self.dest.rglob("*.gguf"):
+            octets = p.read_bytes()
+            p.unlink()
+            p.write_bytes(octets)                                          # copie : plus le même fichier qu'Ollama
+        fiches = {p: p.stat().st_mtime_ns for p in self.dest.rglob("lumen.json")}
+        with mock.patch.object(preparation.os, "link", side_effect=OSError(errno.EXDEV, "Cross-device link")):
+            r = self.rapports()
+        self.assertEqual({x["etat"] for x in r.values()}, {"deja", "alias", "ignore"})
+        self.assertEqual({p: p.stat().st_mtime_ns for p in self.dest.rglob("lumen.json")}, fiches)
+        fiche = json.loads((self.dest / "gemma-3-4b-it-q4_k_m" / "lumen.json").read_text())
+        self.assertNotIn("reference", fiche)                               # lue sur place, pas dans le dossier d'Ollama
+
     def test_autre_volume_sans_copie(self):
         avant = self.etat_ollama()
         with mock.patch.object(preparation.os, "link", side_effect=OSError(errno.EXDEV, "Cross-device link")):

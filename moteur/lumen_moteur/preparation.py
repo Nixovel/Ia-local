@@ -647,10 +647,14 @@ def _gabarit_gguf(chemin: Path) -> str | None:
 
 
 def _lier(source: Path, cible: Path) -> str:
-    """Lien physique cible → source : « cree », ou « deja » s'il existe ; jamais de copie, jamais de remplacement."""
+    """Lien physique cible → source : « cree », ou « deja » s'il existe ; jamais de copie, jamais de remplacement.
+    Une copie de même taille compte aussi comme « deja » : bibliothèque déplacée sur un autre disque (lien physique
+    impossible), son empreinte reste contrôlée par la vérification de la fiche."""
     if cible.exists() or cible.is_symlink():
         try:
             if os.path.samefile(source, cible):
+                return "deja"
+            if cible.is_file() and not cible.is_symlink() and cible.stat().st_size == source.stat().st_size:
                 return "deja"
         except OSError:
             pass
