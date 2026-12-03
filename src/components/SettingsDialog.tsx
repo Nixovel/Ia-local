@@ -17,6 +17,7 @@ import { changerModeMemoire, MODES_MEMOIRE, ORDRE_MODES, useMemoireMoteur } from
 import { Button, IconButton, Logo, useArmed, useClickOutside } from './ui'
 import { LabSettings } from './LabSettings'
 import { AccesDistantSection } from './AccesDistant'
+import { PcDistantSection } from './PcDistant'
 
 export function SettingsDialog() {
   const count = useStore((s) => s.order.length)
@@ -120,6 +121,8 @@ export function SettingsDialog() {
         <MemoireMoteurSection />
 
         <AccesDistantSection />
+
+        <PcDistantSection />
 
         <section className="dialog-section">
           <label className="label" htmlFor="agent-cwd">

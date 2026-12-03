@@ -9,6 +9,7 @@ import { addFiles, addScreenCapture } from '../chat'
 import { canPreview, conversationFiles, type CodeFile } from '../lib/codeblocks'
 import { compact, fr, momentOfDay } from '../lib/format'
 import { formatCtx, prettyName, type Tone } from '../lib/models'
+import { isPcModel } from '../lib/ollama'
 import { basename, downloadText } from '../lib/files'
 import { langLabel } from '../lib/highlight'
 import { Composer } from '../components/Composer'
@@ -131,12 +132,15 @@ export function ChatView() {
 
 function PrivacyNote() {
   const web = useStore((s) => s.webSearch)
+  const surPc = useStore((s) => isPcModel(s.selectedModel))
   return (
     <div className="footnote">
       {web ? <Globe size={12} strokeWidth={1.6} /> : <ShieldCheck size={12} strokeWidth={1.6} />}
-      {web
-        ? 'Modèles 100 % locaux — seules les recherches web et la météo demandées par le modèle passent par Internet.'
-        : 'Exécution 100 % locale — aucune donnée ne quitte cette machine.'}
+      {surPc
+        ? `Modèle de votre PC distant — vos messages ne vont qu’à lui (connexion chiffrée, certificat épinglé)${web ? ' ; les recherches web passent par Internet' : ''}.`
+        : web
+          ? 'Modèles 100 % locaux — seules les recherches web et la météo demandées par le modèle passent par Internet.'
+          : 'Exécution 100 % locale — aucune donnée ne quitte cette machine.'}
     </div>
   )
 }
@@ -443,7 +447,9 @@ function Home() {
           <h1 className="display">
             Que construit-on <em>{momentOfDay()}</em> ?
           </h1>
-          <p className="lead">Vos modèles tournent sur cette machine. Rien ne sort, tout reste rapide.</p>
+          <p className="lead">
+            {isPcModel(selected) ? 'Ce modèle tourne sur votre PC distant : vos messages ne vont qu’à lui, chiffrés.' : 'Vos modèles tournent sur cette machine. Rien ne sort, tout reste rapide.'}
+          </p>
           {connected === false && (
             <div className="home-banner">
               <OfflineBanner />
@@ -512,7 +518,7 @@ function Home() {
 
       <div className="home-foot">
         {webSearch ? <Globe size={12} strokeWidth={1.6} /> : <ShieldCheck size={12} strokeWidth={1.6} />}
-        {webSearch ? 'Modèles locaux · recherche web activée' : 'Lumen fonctionne sans Internet'}
+        {isPcModel(selected) ? `Modèle du PC distant${webSearch ? ' · recherche web activée' : ''}` : webSearch ? 'Modèles locaux · recherche web activée' : 'Lumen fonctionne sans Internet'}
         {selected ? ` · ${prettyName(selected)}${loaded ? ' en mémoire' : ''}` : ''}
         <span className="home-credit">
           ·{' '}

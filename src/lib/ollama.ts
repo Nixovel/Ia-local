@@ -121,25 +121,32 @@ export type PullProgress = {
  * commence par leur préfixe :
  *  - le moteur de Lumen, « lumen/… » sous /lumen : TOUS les modèles (téléchargés depuis Hugging Face, repris d'une
  *    ancienne installation, rangés à la main) ;
- *  - Strata, « strata/… » sous /strata, seulement s'il est installé à part (modèles géants) ; sa liste peut manquer.
+ *  - Strata, « strata/… » sous /strata, seulement s'il est installé à part (modèles géants) ; sa liste peut manquer ;
+ *  - un PC distant jumelé (agent/pc-distant.ts), « pc/lumen/… » sous /pc : les modèles du moteur de Lumen d'un autre
+ *    ordinateur, par le réseau (à la maison ou par Internet). Sa liste peut manquer (aucun PC jumelé) ; PC injoignable :
+ *    sa dernière liste reste, ses requêtes échouent avec un message clair.
  * Lumen démarre leurs processus au premier message et les arrête après inactivité.
  */
 export const STRATA_PREFIX = 'strata/'
 export const LUMEN_ENGINE_PREFIX = 'lumen/'
+export const PC_PREFIX = 'pc/'
 const LUMEN_BASE = '/lumen'
 export const LOCAL_ENGINES = [
   { prefix: LUMEN_ENGINE_PREFIX, base: LUMEN_BASE, name: 'le moteur de Lumen' },
   { prefix: STRATA_PREFIX, base: '/strata', name: 'Strata' },
+  { prefix: PC_PREFIX, base: '/pc', name: 'le PC distant' },
 ] as const
 const engineOf = (model?: string) => LOCAL_ENGINES.find((e) => model?.startsWith(e.prefix))
 export const isStrataModel = (model?: string) => !!model?.startsWith(STRATA_PREFIX)
 export const isLumenEngineModel = (model?: string) => !!model?.startsWith(LUMEN_ENGINE_PREFIX)
+/** Modèle du PC distant (« pc/lumen/… ») : il tourne sur le PC, pas sur cet ordinateur. */
+export const isPcModel = (model?: string) => !!model?.startsWith(PC_PREFIX)
 /** Chemin du moteur qui sert `model` : le sien d'après son préfixe, sinon celui du moteur de Lumen. */
 const baseFor = (model?: string) => engineOf(model)?.base ?? LUMEN_BASE
 
 /**
  * Liste `path` de chaque moteur : celle du moteur de Lumen est obligatoire (s'il ne répond pas, l'erreur remonte et
- * l'interface l'affiche) ; celle de Strata, facultative, est vide s'il n'est pas là.
+ * l'interface l'affiche) ; celles de Strata et du PC distant, facultatives, sont vides s'ils ne sont pas là.
  */
 const enginesList = <T>(path: string): Promise<T[]> =>
   Promise.all(

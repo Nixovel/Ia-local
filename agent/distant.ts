@@ -56,32 +56,45 @@
  *                                                     lit (un seul fichier GGUF : qwen35, qwen3, qwen3moe, gemma4)
  *   GET  /v1/telephone/modele?id=…                  → le fichier, en flux (Range : reprise d'une copie coupée). À la
  *                                                     maison seulement (même réseau) : jamais depuis Internet
+ *   POST /lumen/api/show {"model"}                  → capacités et gabarit d'un modèle (réglages de la discussion)
+ *   POST /lumen/api/generate {"model", "keep_alive"} → charger un modèle sans rien générer ; keep_alive 0 : le
+ *                                                     décharger (« changer de modèle » à distance)
+ *   POST /lumen/api/pull {"model", "source", …}     → télécharger un modèle (Hugging Face seulement), progression en
+ *   DELETE /lumen/api/delete {"model"}                flux ; supprimer un modèle. SEULEMENT pour un appareil qui en a la
+ *                                                     permission (« gestion », coupée par défaut, donnée appareil par
+ *                                                     appareil dans les Réglages de cet ordinateur) : sinon 403
+ *
+ * Un autre ORDINATEUR (le Lumen d'un Mac qui se sert de ce PC comme serveur, agent/pc-distant.ts) se jumelle de la même
+ * façon, sans QR code : lien copié, ou code plus court à saisir (12 signes sans ambiguïté) et empreinte du certificat
+ * lue ici. Mêmes routes, même jeton, mêmes limites (débit plus large : son interface relit l'état toutes les 4 s) ; ses
+ * outils (commandes, fichiers) restent les siens, exécutés sur lui : ce PC ne fait que générer le texte.
  *
  * Routes de la page Réglages, sur le serveur de Lumen : connexion venue de 127.0.0.1 (adresse de la socket), Host local,
  * en-tête x-lumen-distant obligatoire (une page web tierce ne peut ni les lire ni les appeler) :
  *   GET  /distant/etat · POST /distant/activer {"actif"} · POST /distant/internet {"actif", "publique"}
- *   POST /distant/jumelage · POST /distant/revoquer {"id"} · POST /distant/web {"actif"}
+ *   POST /distant/jumelage {"ordinateur"?} · POST /distant/revoquer {"id"} · POST /distant/web {"actif"}
+ *   POST /distant/permission {"id", "gestion"}     → télécharger et supprimer des modèles depuis cet appareil
  *
- * Fichiers : ~/.lumen/distant/ — etat.json (activé, port, appareils, web), cle.pem + certificat.pem (droits 600),
- * journal.jsonl (≤ 2 Mo, puis journal.1.jsonl).
+ * Fichiers : ~/.lumen/distant/ (LUMEN_ETAT_DIR/distant si ce réglage est donné) — etat.json (activé, port, appareils,
+ * web), cle.pem + certificat.pem (droits 600), journal.jsonl (≤ 2 Mo, puis journal.1.jsonl).
  */
 import type { Connect, Plugin } from 'vite'
 import http, { type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import https from 'node:https'
 import type { Socket } from 'node:net'
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream, promises as fs } from 'node:fs'
 import { createGunzip } from 'node:zlib'
 import os from 'node:os'
 import path from 'node:path'
-import { BIBLIOTHEQUE } from './bibliotheque'
+import { BIBLIOTHEQUE, ETAT_DIR } from './bibliotheque'
 import { creerCertificat, empreinteDe } from './distant-certificat'
 import { qrSvg } from './distant-qr'
 import { adresseNonPublique, adressePublique, fermerPort, ouvrirPort, trouverBox, type Box } from './distant-upnp'
 import { lirePage, NOMS, rechercher } from './web'
 
-const DOSSIER = path.join(os.homedir(), '.lumen', 'distant')
+const DOSSIER = path.join(ETAT_DIR, 'distant')
 const F_ETAT = path.join(DOSSIER, 'etat.json')
 const F_CLE = path.join(DOSSIER, 'cle.pem')
 const F_CERT = path.join(DOSSIER, 'certificat.pem')
@@ -91,11 +104,17 @@ const PORT_DEFAUT = 5180
 const MAX_CORPS = 32 * 1024 * 1024
 const DUREE_CODE = 5 * 60_000
 const REQUETES_PAR_MINUTE = 60
+/** Un ordinateur jumelé : son interface relit les modèles chargés toutes les 4 s, la liste toutes les 30 s. */
+const REQUETES_PAR_MINUTE_ORDINATEUR = 180
 const ECHECS_PAR_MINUTE = 10
 const BLOCAGE = 15 * 60_000
 const JOURNAL_MAX = 2 * 1024 * 1024
 
 type Obj = Record<string, unknown>
+
+/** iPhone, Android, ou un autre ordinateur (le Lumen d'un Mac qui se sert de celui-ci comme serveur). */
+const PLATEFORMES = new Set(['ios', 'android', 'mac', 'windows', 'linux'])
+const ORDINATEURS = new Set(['mac', 'windows', 'linux'])
 
 type Appareil = {
   id: string
@@ -106,7 +125,11 @@ type Appareil = {
   cree: string
   vu: string | null
   ip: string | null
+  /** Permission de télécharger et de supprimer des modèles sur cet ordinateur. Coupée par défaut, donnée ici seulement. */
+  gestion?: boolean
 }
+
+const estOrdinateur = (a: Appareil) => ORDINATEURS.has(a.plateforme)
 
 type Etat = {
   actif: boolean
@@ -139,7 +162,9 @@ function lireEtat(): Promise<void> {
       etat = {
         actif: e.actif === true,
         port: Number.isInteger(e.port) && e.port! > 1023 && e.port! < 65536 ? e.port! : PORT_DEFAUT,
-        appareils: Array.isArray(e.appareils) ? e.appareils.filter((a) => a && typeof a.id === 'string' && /^[0-9a-f]{64}$/.test(a.jeton)) : [],
+        appareils: Array.isArray(e.appareils)
+          ? e.appareils.filter((a) => a && typeof a.id === 'string' && /^[0-9a-f]{64}$/.test(a.jeton)).map((a) => ({ ...a, gestion: a.gestion === true }))
+          : [],
         internet: e.internet === true,
         regle: e.regle === true,
         publique: typeof e.publique === 'string' && NOM_PUBLIC.test(e.publique) ? e.publique : '',
@@ -224,7 +249,9 @@ async function journalRecent(n: number): Promise<Ligne[]> {
 // ---------- réseau
 
 let nomEnCache = ''
-function nomDuPc(): string {
+/** Nom de cet ordinateur (celui du Mac sous macOS, sinon son nom d'hôte) : montré aux appareils jumelés, et donné au PC
+ *  quand c'est cet ordinateur qui se jumelle à un autre (agent/pc-distant.ts). */
+export function nomDuPc(): string {
   if (nomEnCache) return nomEnCache
   if (process.platform === 'darwin') {
     const r = spawnSync('scutil', ['--get', 'ComputerName'], { encoding: 'utf8', timeout: 2000 })
@@ -273,6 +300,8 @@ export function adresses(): Adresse[] {
     for (const i of interfaces[nom] ?? []) {
       if (i.family !== 'IPv4' || i.internal || i.address.startsWith('169.254.')) continue
       if (/^(docker|br-|veth|vmnet|bridge|vboxnet)/.test(nom)) continue
+      // Windows : réseaux virtuels des machines virtuelles (VMware, VirtualBox), injoignables depuis un autre appareil
+      if (/VMware Network Adapter|VirtualBox Host-Only/i.test(nom)) continue
       if (estPrive100(i.address)) prives.push({ ip: i.address, type: 'prive' })
       else reseau.push({ ip: i.address, type: 'reseau' })
     }
@@ -316,15 +345,84 @@ function echec(ip: string) {
   else if (++e.n >= ECHECS_PAR_MINUTE) e.bloqueJusqua = now + BLOCAGE
 }
 
-function depasse(id: string): boolean {
+function depasse(id: string, max = REQUETES_PAR_MINUTE): boolean {
   const now = Date.now()
   const d = debits.get(id)
   if (!d || now - d.depuis > 60_000) {
     debits.set(id, { n: 1, depuis: now })
     return false
   }
-  return ++d.n > REQUETES_PAR_MINUTE
+  return ++d.n > max
 }
+
+// ---------- matériel (état du PC pour un ordinateur jumelé : mémoire, carte graphique)
+
+type Materiel = {
+  plateforme: string
+  processeur: string
+  coeurs: number
+  /** Octets. */
+  ram_totale: number
+  ram_utilisee: number
+  carte: { nom: string; vram_totale: number | null; vram_utilisee: number | null; utilisation: number | null } | null
+}
+
+const sortieDe = (cmd: string, args: string[], delai: number) =>
+  new Promise<string>((resolve) => execFile(cmd, args, { timeout: delai, windowsHide: true }, (e, sortie) => resolve(e ? '' : String(sortie))))
+
+async function mesurerMateriel(): Promise<Materiel> {
+  const total = os.totalmem()
+  let libre = os.freemem()
+  let carte: Materiel['carte'] = null
+  if (process.platform === 'darwin') {
+    // os.freemem() ignore les caches que macOS libère à la demande : comme le Moniteur d'activité
+    const vm = await sortieDe('vm_stat', [], 3000)
+    const page = Number(/page size of (\d+)/.exec(vm)?.[1]) || 16384
+    const pages = (l: string) => Number(new RegExp(`${l}:\\s+(\\d+)`).exec(vm)?.[1] ?? 0)
+    const n = pages('Pages free') + pages('Pages inactive') + pages('Pages speculative') + pages('Pages purgeable')
+    if (n) libre = n * page
+    if (process.arch === 'arm64') carte = { nom: 'Puce Apple (mémoire unifiée)', vram_totale: null, vram_utilisee: null, utilisation: null }
+  } else {
+    if (process.platform === 'linux') {
+      const mi = await fs.readFile('/proc/meminfo', 'utf8').catch(() => '')
+      const dispo = Number(/MemAvailable:\s+(\d+)/.exec(mi)?.[1])
+      if (dispo) libre = dispo * 1024
+    }
+    const n = await sortieDe('nvidia-smi', ['--query-gpu=name,memory.total,memory.used,utilization.gpu', '--format=csv,noheader,nounits'], 4000)
+    const [nom, mt, mu, ut] = (n.trim().split('\n')[0] ?? '').split(',').map((x) => x.trim())
+    const mio = (x: string) => (Number.isFinite(Number(x)) && x !== '' ? Number(x) * 2 ** 20 : null)
+    if (nom) carte = { nom, vram_totale: mio(mt), vram_utilisee: mio(mu), utilisation: Number.isFinite(Number(ut)) && ut !== '' ? Number(ut) : null }
+  }
+  const cpus = os.cpus()
+  return {
+    plateforme: process.platform,
+    processeur: cpus[0]?.model?.trim() || 'Processeur',
+    coeurs: cpus.length,
+    ram_totale: total,
+    ram_utilisee: Math.max(0, total - libre),
+    carte,
+  }
+}
+
+/** Une mesure toutes les 3 s au plus, quel que soit le nombre d'appareils qui la demandent. */
+let materielEnCache: { quand: number; p: Promise<Materiel> } | null = null
+function materiel(): Promise<Materiel> {
+  if (!materielEnCache || Date.now() - materielEnCache.quand > 3000) materielEnCache = { quand: Date.now(), p: mesurerMateriel() }
+  return materielEnCache.p
+}
+
+// ---------- jumelage d'un ordinateur : code à saisir
+
+/** 32 signes sans ambiguïté à l'écran (ni I, O, 0, 1) : 5 bits chacun. */
+const ALPHABET_CODE = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+/** 12 signes (60 bits) : à usage unique, valable 5 min, essayé depuis le réseau local seulement, 10 échecs par minute
+ *  au plus par adresse. Montré par groupes de 4 (« ABCD-EFGH-JKLM »). */
+const codeOrdinateur = () => [...randomBytes(12)].map((x) => ALPHABET_CODE[x & 31]).join('')
+/** Code saisi à la main : casse, espaces et tirets ignorés. */
+const normaliserCode = (c: string) => c.toUpperCase().replace(/[\s-]/g, '')
+/** Empreinte du certificat en chiffres hexadécimaux par groupes de 4 (les 24 premiers : 96 bits), plus facile à lire
+ *  et à saisir que la forme base64url du lien. Le Mac en exige au moins 16 (64 bits). */
+const empreinteCourte = (e: string) => (Buffer.from(e, 'base64url').toString('hex').slice(0, 24).toUpperCase().match(/.{4}/g) ?? []).join(' ')
 
 // ---------- serveur HTTPS
 
@@ -344,8 +442,8 @@ type Instance = {
 type Global = { instance?: Instance }
 const G = ((globalThis as Obj).__lumenDistant ??= {}) as Global
 
-/** Code de jumelage en cours (un seul à la fois) : son empreinte et son échéance. */
-let codeEnCours: { empreinte: string; expire: number } | null = null
+/** Code de jumelage en cours (un seul à la fois) : son empreinte, son échéance, et s'il est à saisir (ordinateur). */
+let codeEnCours: { empreinte: string; expire: number; ordinateur: boolean } | null = null
 
 const hacher = (s: string) => createHash('sha256').update(s).digest('hex')
 
@@ -432,9 +530,10 @@ const tailleJson = (v: unknown) => {
   }
 }
 
-/** Outils décrits par le téléphone : du texte pour le modèle (nom, description, paramètres), jamais exécuté ici. */
+/** Outils décrits par le téléphone (ou l'ordinateur jumelé : son mode Agent en a davantage) : du texte pour le modèle
+ *  (nom, description, paramètres), jamais exécuté ici. */
 function nettoyerOutils(v: unknown): Obj[] | string {
-  if (!Array.isArray(v) || v.length > 24) return 'Outils invalides (24 au plus).'
+  if (!Array.isArray(v) || v.length > 64) return 'Outils invalides (64 au plus).'
   const sortie: Obj[] = []
   for (const t of v as Obj[]) {
     const f = (t && typeof t === 'object' ? t.function : null) as Obj | null
@@ -466,6 +565,43 @@ function nettoyerAppels(v: unknown): Obj[] | string {
  *  montée en 4G, et l'historique en garde deux, renvoyées à chaque message). 48 Mo au plus par téléphone, les plus
  *  anciennes oubliées d'abord ; une empreinte inconnue (Lumen redémarré) : 409, le téléphone renvoie la photo. */
 const IMAGES_PAR_APPAREIL = new Map<string, Map<string, string>>()
+/** Téléchargements en cours par appareil : arrêtés si sa permission « gestion » lui est retirée. */
+const TELECHARGEMENTS = new Map<string, Set<ServerResponse>>()
+
+/**
+ * Réponse en flux du moteur de Lumen (discussion, progression d'un téléchargement) relayée à l'appareil :
+ *  - le moteur s'arrête en pleine réponse (processus tué, erreur) : une ligne { error } termine la réponse, au lieu de
+ *    la laisser ouverte pour rien ;
+ *  - un ordinateur jumelé reçoit une ligne { lumen_vie } après 15 s de silence (appel d'outil assemblé sans rien
+ *    envoyer, préparation d'un modèle), toujours entre deux lignes : son relais (agent/pc-distant.ts) coupe une réponse
+ *    restée muette 90 s (ordinateur en veille, réseau perdu sans fermeture). Pas pour le téléphone, qui n'en a pas besoin.
+ */
+function relayerMoteur(amont: IncomingMessage, res: ServerResponse, battements: boolean): void {
+  let finDeLigne = true
+  let dernier = Date.now()
+  amont.on('data', (c: Buffer) => {
+    dernier = Date.now()
+    if (c.length) finDeLigne = c[c.length - 1] === 0x0a
+  })
+  const t = battements
+    ? setInterval(() => {
+        if (res.writableEnded || res.destroyed) return clearInterval(t!)
+        if (finDeLigne && Date.now() - dernier >= 15_000) {
+          res.write(`${JSON.stringify({ lumen_vie: Math.round((Date.now() - dernier) / 1000) })}\n`)
+          dernier = Date.now()
+        }
+      }, 5000)
+    : null
+  const arreter = () => t && clearInterval(t)
+  res.on('close', arreter)
+  amont.on('error', () => undefined) // traité par « close »
+  amont.on('close', () => {
+    arreter()
+    if (res.writableEnded || res.destroyed) return
+    res.end(`${finDeLigne ? '' : '\n'}${JSON.stringify({ error: 'Le moteur de Lumen s’est arrêté pendant la réponse.', done: true })}\n`)
+  })
+  amont.pipe(res)
+}
 /** Préchauffages en cours (modèle + empreinte des consignes) : pas deux fois le même en même temps */
 const PRECHAUFFAGES = new Set<string>()
 const MAX_IMAGES_OCTETS = 48 * 1024 * 1024
@@ -538,6 +674,7 @@ function nettoyerDiscussion(b: Obj, cache?: Map<string, string>, manquantes: str
   const options: Obj = {}
   const o = (b.options ?? {}) as Obj
   for (const k of ['temperature', 'top_p', 'top_k', 'num_predict', 'seed', 'repeat_penalty']) if (typeof o[k] === 'number' && Number.isFinite(o[k])) options[k] = o[k]
+  const garde = gardeDistante(b.keep_alive)
   return {
     model: modele,
     messages,
@@ -545,8 +682,61 @@ function nettoyerDiscussion(b: Obj, cache?: Map<string, string>, manquantes: str
     ...(outils.length ? { tools: outils } : {}),
     ...(MODES_REFLEXION.has(b.think) ? { think: b.think } : {}),
     ...(Object.keys(options).length ? { options } : {}),
+    ...(garde !== undefined ? { keep_alive: garde } : {}),
   }
 }
+
+/** Nom d'un modèle du moteur de Lumen (« lumen/… ») ; null pour tout autre nom. */
+const modeleLumen = (v: unknown): string | null => (typeof v === 'string' && v.startsWith('lumen/') && v.length > 6 && v.length <= 300 && !/[\0-\x1f]/.test(v) ? v : null)
+const ERREUR_MODELE = 'Modèle invalide : seuls les modèles du moteur de Lumen (lumen/…) sont permis.'
+
+/**
+ * keep_alive demandé par un appareil (durée de garde du modèle après la réponse, comme dans Ollama) : nombre de
+ * secondes, ou durée « 30m », « 1h30m », « 45s ». 24 h au plus : « jamais » (-1) ou plus long deviennent 24 h, pour
+ * qu'un appareil oublié ne garde pas indéfiniment la mémoire de cet ordinateur. undefined : celle par défaut (30 min).
+ */
+function gardeDistante(v: unknown): string | number | undefined {
+  const JOUR = 86_400
+  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 && v <= JOUR ? Math.round(v) : Number.isFinite(v) ? '24h' : undefined
+  if (typeof v !== 'string') return undefined
+  const s = v.trim()
+  if (/^-?\d{1,9}$/.test(s)) return gardeDistante(Number(s))
+  const d = /^(?:(\d{1,3})h)?(?:(\d{1,5})m)?(?:(\d{1,7})s)?$/.exec(s)
+  if (!s || !d) return undefined
+  const secondes = Number(d[1] ?? 0) * 3600 + Number(d[2] ?? 0) * 60 + Number(d[3] ?? 0)
+  return secondes <= JOUR ? s : '24h'
+}
+
+/** Source d'un téléchargement : Hugging Face seulement (« hf.co/auteur/dépôt:Q4_K_M » ou adresse huggingface.co). */
+const SOURCE_HF = /^(?:hf\.co\/|https:\/\/huggingface\.co\/)[^\s\0-\x1f"'<>\\]{3,1900}$/
+
+/** Téléchargement demandé par un appareil qui en a la permission, reconstruit champ par champ (agent/telechargement.ts). */
+function nettoyerTelechargement(b: Obj): Obj | string {
+  const model = modeleLumen(b.model)
+  if (!model) return ERREUR_MODELE
+  const source = typeof b.source === 'string' ? b.source.trim() : model.slice('lumen/'.length)
+  if (!SOURCE_HF.test(source)) return 'Source invalide : un modèle de Hugging Face (hf.co/auteur/dépôt:Q4_K_M ou adresse huggingface.co).'
+  const sortie: Obj = { model, source, stream: true }
+  if (b.fichier !== undefined) {
+    if (typeof b.fichier !== 'string' || !/^[\w.+-]{1,200}\.gguf$/i.test(b.fichier)) return 'Fichier invalide.'
+    sortie.fichier = b.fichier
+  }
+  if (b.sha256 !== undefined) {
+    const s = b.sha256 as Obj
+    if (!s || typeof s !== 'object' || Array.isArray(s) || Object.keys(s).length > 16) return 'Empreintes invalides.'
+    for (const [k, v] of Object.entries(s)) if (!/^[\w.+-]{1,200}$/.test(k) || typeof v !== 'string' || !/^[0-9a-f]{64}$/i.test(v)) return 'Empreintes invalides.'
+    sortie.sha256 = { ...s }
+  }
+  if (typeof b.vision === 'boolean') sortie.vision = b.vision
+  if (b.identifiant !== undefined) {
+    if (typeof b.identifiant !== 'string' || !b.identifiant.trim() || b.identifiant.length > 200 || /[\0-\x1f]/.test(b.identifiant)) return 'Identifiant invalide.'
+    sortie.identifiant = b.identifiant
+  }
+  return sortie
+}
+
+const SANS_PERMISSION =
+  'Cet appareil n’a pas la permission de télécharger ni de supprimer des modèles sur l’ordinateur : elle se donne sur l’ordinateur lui-même (Réglages → Accès depuis le téléphone, sous le nom de l’appareil).'
 
 // ---------- modèles pour le moteur du téléphone (copiés sur le téléphone par le jumelage)
 
@@ -627,16 +817,18 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
       // Jamais depuis Internet : le QR code se scanne à la maison, sur le réseau de l'ordinateur
       if (!estAdresseLocale(ip)) return envoyer(res, 403, { error: 'Le jumelage se fait à la maison, sur le même réseau que l’ordinateur.' })
       const b = await lireCorps(req, 4096)
-      const code = typeof b.code === 'string' ? b.code : ''
+      const brut = typeof b.code === 'string' ? b.code.slice(0, 200) : ''
+      // Code d'un ordinateur : saisi à la main, casse, espaces et tirets ignorés ; celui du QR code : tel quel
+      const code = codeEnCours?.ordinateur ? normaliserCode(brut) : brut
       if (!codeEnCours || codeEnCours.expire < Date.now() || hacher(code) !== codeEnCours.empreinte) {
         echec(ip)
-        return envoyer(res, 401, { error: 'Code de jumelage invalide ou expiré : affichez un nouveau QR code dans Lumen (Réglages).' })
+        return envoyer(res, 401, { error: 'Code de jumelage invalide ou expiré : affichez un nouveau code dans Lumen sur l’ordinateur (Réglages → Accès depuis le téléphone).' })
       }
       codeEnCours = null // usage unique
       const jeton = randomBytes(32).toString('base64url')
-      const nom = (typeof b.nom === 'string' && b.nom.trim() ? b.nom.trim() : 'Téléphone').slice(0, 60)
-      const plateforme = b.plateforme === 'ios' || b.plateforme === 'android' ? b.plateforme : 'autre'
-      const a: Appareil = { id: randomBytes(6).toString('hex'), nom, plateforme, jeton: hacher(jeton), cree: new Date().toISOString(), vu: new Date().toISOString(), ip }
+      const plateforme = typeof b.plateforme === 'string' && PLATEFORMES.has(b.plateforme) ? b.plateforme : 'autre'
+      const nom = (typeof b.nom === 'string' && b.nom.trim() ? b.nom.trim() : ORDINATEURS.has(plateforme) ? 'Ordinateur' : 'Téléphone').slice(0, 60)
+      const a: Appareil = { id: randomBytes(6).toString('hex'), nom, plateforme, jeton: hacher(jeton), cree: new Date().toISOString(), vu: new Date().toISOString(), ip, gestion: false }
       etat.appareils.push(a)
       await ecrireEtat()
       ligne.appareil = a.id
@@ -649,11 +841,12 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
     const appareil = m ? etat.appareils.find((x) => x.jeton === hacher(m[1])) : undefined
     if (!appareil) {
       echec(ip)
-      return envoyer(res, 401, { error: 'Ce téléphone n’est plus autorisé par l’ordinateur : jumelez-le à nouveau depuis Lumen (Réglages).', revoque: true })
+      return envoyer(res, 401, { error: 'Cet appareil n’est plus autorisé par l’ordinateur : jumelez-le à nouveau depuis Lumen (Réglages).', revoque: true })
     }
     ligne.appareil = appareil.id
     ligne.nom = appareil.nom
-    if (depasse(appareil.id)) return envoyer(res, 429, { error: 'Trop de requêtes : patientez une minute.' }, { 'Retry-After': '60' })
+    if (depasse(appareil.id, estOrdinateur(appareil) ? REQUETES_PAR_MINUTE_ORDINATEUR : REQUETES_PAR_MINUTE))
+      return envoyer(res, 429, { error: 'Trop de requêtes : patientez une minute.' }, { 'Retry-After': '60' })
     noterVu(appareil, ip)
     let actives = inst.actives.get(appareil.id)
     if (!actives) inst.actives.set(appareil.id, (actives = new Set()))
@@ -662,7 +855,7 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
     res.on('close', () => miennes.delete(res))
 
     if (route === '/v1/etat' && methode === 'GET') {
-      const [ps, reglages] = await Promise.all([jsonDeLumen(inst, 'GET', '/lumen/api/ps'), jsonDeLumen(inst, 'GET', '/lumen/api/reglages')])
+      const [ps, reglages, mat] = await Promise.all([jsonDeLumen(inst, 'GET', '/lumen/api/ps'), jsonDeLumen(inst, 'GET', '/lumen/api/reglages'), materiel()])
       const charges = Array.isArray(ps.json.models)
         ? (ps.json.models as Obj[]).map((x) => ({ name: x.name, size: x.size, size_vram: x.size_vram, expires_at: x.expires_at, context_length: x.context_length, attente: x.lumen_attente ?? 0 }))
         : []
@@ -673,6 +866,10 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
         port: etat.port,
         memoire: reglages.json.memoire ?? null,
         charges,
+        // mémoire et carte graphique de cet ordinateur (octets), pour l'ordinateur jumelé qui s'en sert comme serveur
+        materiel: mat,
+        // ce que cet appareil peut faire en plus de discuter et de changer de modèle (donné sur cet ordinateur seulement)
+        permissions: { gestion: appareil.gestion === true },
         web: etat.web,
         // le téléphone peut n'envoyer qu'une fois chaque photo (puis « ref:<empreinte> ») et demander le préchauffage
         images_ref: true,
@@ -693,7 +890,21 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
     if (route === '/lumen/api/tags' && methode === 'GET') {
       const r = await jsonDeLumen(inst, 'GET', '/lumen/api/tags')
       const modeles = Array.isArray(r.json.models)
-        ? (r.json.models as Obj[]).map((x) => ({ name: x.name, model: x.model, size: x.size, modified_at: x.modified_at, details: x.details, capabilities: x.capabilities, memoire: x.memoire }))
+        ? (r.json.models as Obj[]).map((x) => ({
+            name: x.name,
+            model: x.model,
+            size: x.size,
+            modified_at: x.modified_at,
+            details: x.details,
+            capabilities: x.capabilities,
+            memoire: x.memoire,
+            // pour l'interface d'un ordinateur jumelé : nom d'origine (nom lisible), empreinte du fichier, alias, réglages
+            // par défaut de la fiche (température…) ; rien d'autre de la fiche
+            ...(typeof x.digest === 'string' ? { digest: x.digest } : {}),
+            ...(typeof x.identifiant === 'string' ? { identifiant: x.identifiant } : {}),
+            ...(typeof x.alias_de === 'string' ? { alias_de: x.alias_de } : {}),
+            ...(x.params && typeof x.params === 'object' ? { params: Object.fromEntries(Object.entries(x.params as Obj).filter(([, v]) => typeof v === 'number')) } : {}),
+          }))
         : []
       return envoyer(res, r.statut, r.statut === 200 ? { models: modeles } : r.json)
     }
@@ -701,9 +912,80 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
     if (route === '/lumen/api/ps' && methode === 'GET') {
       const r = await jsonDeLumen(inst, 'GET', '/lumen/api/ps')
       const modeles = Array.isArray(r.json.models)
-        ? (r.json.models as Obj[]).map((x) => ({ name: x.name, model: x.model, size: x.size, size_vram: x.size_vram, expires_at: x.expires_at, context_length: x.context_length, details: x.details }))
+        ? (r.json.models as Obj[]).map((x) => ({ name: x.name, model: x.model, size: x.size, size_vram: x.size_vram, expires_at: x.expires_at, context_length: x.context_length, details: x.details, lumen_attente: x.lumen_attente ?? 0 }))
         : []
       return envoyer(res, r.statut, r.statut === 200 ? { models: modeles } : r.json)
+    }
+
+    // Capacités et gabarit d'un modèle (l'interface d'un ordinateur jumelé y règle sa discussion : réflexion, contexte)
+    if (route === '/lumen/api/show' && methode === 'POST') {
+      const b = await lireCorps(req, 4096)
+      const modele = modeleLumen(b.model)
+      if (!modele) return envoyer(res, 400, { error: ERREUR_MODELE })
+      const r = await jsonDeLumen(inst, 'POST', '/lumen/api/show', { model: modele })
+      if (r.statut !== 200) return envoyer(res, r.statut, { error: String(r.json.error ?? `Erreur ${r.statut} du moteur de Lumen.`) })
+      const j = r.json
+      return envoyer(res, 200, {
+        ...(typeof j.template === 'string' ? { template: j.template.slice(0, 200_000) } : {}),
+        details: j.details,
+        model_info: j.model_info,
+        capabilities: j.capabilities,
+        modified_at: j.modified_at,
+        ...(typeof j.parameters === 'string' ? { parameters: j.parameters.slice(0, 4000) } : {}),
+        ...(typeof j.identifiant === 'string' ? { identifiant: j.identifiant } : {}),
+      })
+    }
+
+    // Changer de modèle à distance : charger un modèle (son processus démarre, rien n'est généré ; la réponse attend
+    // qu'il soit prêt) ou le décharger (keep_alive 0 : son processus s'arrête et rend sa mémoire). Un modèle chargé
+    // ainsi reste gardé keep_alive (30 min par défaut, 24 h au plus) ; le moteur décharge lui-même le moins récemment
+    // utilisé s'il manque de mémoire
+    if (route === '/lumen/api/generate' && methode === 'POST') {
+      const b = await lireCorps(req, 8192)
+      const modele = modeleLumen(b.model)
+      if (!modele) return envoyer(res, 400, { error: ERREUR_MODELE })
+      if (b.prompt !== undefined && b.prompt !== '') return envoyer(res, 400, { error: 'Seuls le chargement et le déchargement d’un modèle passent par ici ; la discussion passe par /lumen/api/chat.' })
+      ligne.modele = modele
+      const decharger = b.keep_alive === 0 || b.keep_alive === '0'
+      if (!decharger) {
+        const tags = await jsonDeLumen(inst, 'GET', '/lumen/api/tags')
+        if (!(Array.isArray(tags.json.models) ? (tags.json.models as Obj[]) : []).some((x) => x.name === modele)) return envoyer(res, 404, { error: 'Modèle inconnu de Lumen sur cet ordinateur.' })
+      }
+      const garde = decharger ? 0 : gardeDistante(b.keep_alive)
+      const r = await jsonDeLumen(inst, 'POST', '/lumen/api/generate', { model: modele, ...(garde !== undefined ? { keep_alive: garde } : {}) })
+      if (r.statut !== 200) return envoyer(res, r.statut, { error: String(r.json.error ?? `Erreur ${r.statut} du moteur de Lumen.`) })
+      return envoyer(res, 200, { model: modele, created_at: new Date().toISOString(), response: '', done: true, done_reason: decharger ? 'unload' : 'load' })
+    }
+
+    // Télécharger ou supprimer un modèle : seulement si cet appareil en a la permission (coupée par défaut)
+    if ((route === '/lumen/api/pull' && methode === 'POST') || (route === '/lumen/api/delete' && methode === 'DELETE')) {
+      if (!appareil.gestion) return envoyer(res, 403, { error: SANS_PERMISSION, permission: 'gestion' })
+      if (route === '/lumen/api/delete') {
+        const b = await lireCorps(req, 4096)
+        const modele = modeleLumen(b.model)
+        if (!modele) return envoyer(res, 400, { error: ERREUR_MODELE })
+        ligne.modele = modele
+        const r = await jsonDeLumen(inst, 'DELETE', '/lumen/api/delete', { model: modele })
+        return envoyer(res, r.statut, r.statut === 200 ? {} : { error: String(r.json.error ?? `Erreur ${r.statut} du moteur de Lumen.`) })
+      }
+      const d = nettoyerTelechargement(await lireCorps(req, 64 * 1024))
+      if (typeof d === 'string') return envoyer(res, 400, { error: d })
+      ligne.modele = String(d.model)
+      const amont = await versLumen(inst, 'POST', '/lumen/api/pull', d)
+      // Progression relayée telle quelle (NDJSON). Appareil parti (« Annuler », réseau perdu, révocation) ou permission
+      // retirée : le téléchargement s'arrête comme dans Lumen, et reprendra là où il s'est arrêté
+      let miens = TELECHARGEMENTS.get(appareil.id)
+      if (!miens) TELECHARGEMENTS.set(appareil.id, (miens = new Set()))
+      const enCours = miens
+      enCours.add(res)
+      res.on('close', () => {
+        enCours.delete(res)
+        if (!res.writableEnded) amont.destroy()
+      })
+      res.writeHead(amont.statusCode ?? 502, { 'Content-Type': String(amont.headers['content-type'] ?? 'application/x-ndjson'), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' })
+      res.flushHeaders()
+      relayerMoteur(amont, res, estOrdinateur(appareil))
+      return
     }
 
     // Préchauffage : le téléphone demande le modèle avant d'écrire (modèle choisi, appli ouverte). Un simple chargement
@@ -828,7 +1110,7 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
       }
       amont.once('data', arreterAttente)
       amont.on('end', arreterAttente)
-      amont.pipe(res)
+      relayerMoteur(amont, res, estOrdinateur(appareil))
       return
     }
 
@@ -884,7 +1166,7 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
       return
     }
 
-    return envoyer(res, 404, { error: 'Route inconnue ou interdite depuis le téléphone.' })
+    return envoyer(res, 404, { error: 'Route inconnue ou interdite à distance.' })
   } catch (e) {
     const statut = (e as { statut?: number }).statut
     if (statut) return envoyer(res, statut, { error: (e as Error).message })
@@ -1003,7 +1285,8 @@ const messagePort = (e: Error & { code?: string }) => (e.code === 'EADDRINUSE' ?
 const LOCAL = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/
 const BOUCLE = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 
-function estLocal(req: IncomingMessage): boolean {
+/** Requête de la page Réglages de Lumen sur cet ordinateur (aussi pour celles du PC distant, agent/pc-distant.ts). */
+export function estLocal(req: IncomingMessage): boolean {
   // La connexion elle-même vient de cet ordinateur (adresse de la socket : un en-tête Host se falsifie, elle non),
   // même si le serveur de Lumen écoutait un jour sur le réseau (vite --host)
   if (!BOUCLE.has(req.socket.remoteAddress ?? '')) return false
@@ -1031,7 +1314,17 @@ async function vueEtat(inst: Instance) {
     adresses: adresses(),
     empreinte,
     erreur: inst.erreur,
-    appareils: etat.appareils.map((a) => ({ id: a.id, nom: a.nom, plateforme: a.plateforme, cree: a.cree, vu: a.vu, ip: a.ip, enLigne: enLigne(a) })),
+    appareils: etat.appareils.map((a) => ({
+      id: a.id,
+      nom: a.nom,
+      plateforme: a.plateforme,
+      ordinateur: estOrdinateur(a),
+      gestion: a.gestion === true,
+      cree: a.cree,
+      vu: a.vu,
+      ip: a.ip,
+      enLigne: enLigne(a),
+    })),
     web: etat.web,
     internet: {
       demande: etat.internet,
@@ -1085,8 +1378,10 @@ async function routeReglages(inst: Instance, req: Connect.IncomingMessage, res: 
     if (route === '/jumelage') {
       if (!inst.serveur) return envoyer(res, 409, { error: 'Activez d’abord l’accès depuis le téléphone.' })
       const { empreinte } = await certificat()
-      const code = randomBytes(16).toString('base64url')
-      codeEnCours = { empreinte: hacher(code), expire: Date.now() + DUREE_CODE }
+      // Un ordinateur (le Lumen d'un Mac) : code court à saisir ; un téléphone : code du QR code
+      const ordinateur = b.ordinateur === true
+      const code = ordinateur ? codeOrdinateur() : randomBytes(16).toString('base64url')
+      codeEnCours = { empreinte: hacher(code), expire: Date.now() + DUREE_CODE, ordinateur }
       const lien = new URL('lumen://jumeler')
       lien.searchParams.set('v', '1')
       lien.searchParams.set('n', nomDuPc().slice(0, 40))
@@ -1105,7 +1400,36 @@ async function routeReglages(inst: Instance, req: Connect.IncomingMessage, res: 
       lien.searchParams.set('e', empreinte)
       lien.searchParams.set('c', code)
       const texte = lien.toString()
-      return envoyer(res, 200, { lien: texte, svg: qrSvg(texte), expire: new Date(codeEnCours.expire).toISOString() })
+      const expire = new Date(codeEnCours.expire).toISOString()
+      if (ordinateur) {
+        // À recopier sur l'autre ordinateur (Réglages → PC distant), ou le lien à coller
+        return envoyer(res, 200, {
+          lien: texte,
+          expire,
+          code: (code.match(/.{4}/g) ?? [code]).join('-'),
+          empreinte,
+          empreinte_courte: empreinteCourte(empreinte),
+          adresses: choisies,
+          port: etat.port,
+          pc: nomDuPc(),
+        })
+      }
+      return envoyer(res, 200, { lien: texte, svg: qrSvg(texte), expire })
+    }
+
+    // Permission de télécharger et de supprimer des modèles depuis cet appareil (coupée par défaut)
+    if (route === '/permission') {
+      const a = etat.appareils.find((x) => x.id === b.id)
+      if (!a) return envoyer(res, 404, { error: 'Appareil inconnu' })
+      if (typeof b.gestion !== 'boolean') return envoyer(res, 400, { error: 'Permission attendue : {"id", "gestion": true|false}.' })
+      a.gestion = b.gestion
+      await ecrireEtat()
+      // Retirée : ses téléchargements en cours s'arrêtent tout de suite (ils reprendront si on la lui redonne)
+      if (!a.gestion) {
+        for (const r of TELECHARGEMENTS.get(a.id) ?? []) r.destroy()
+        TELECHARGEMENTS.delete(a.id)
+      }
+      return envoyer(res, 200, await vueEtat(inst))
     }
 
     if (route === '/web') {

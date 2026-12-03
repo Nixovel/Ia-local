@@ -3,7 +3,7 @@ import { useMemo, useRef, useState } from 'react'
 import { Box, Check, ChevronRight, Search } from 'lucide-react'
 import { useStore } from '../store'
 import { capabilityTags, formatCtx, isChatModel, isGiantModel, prettyName } from '../lib/models'
-import type { ModelInfo } from '../lib/ollama'
+import { isPcModel, type ModelInfo } from '../lib/ollama'
 import { FIT_INFO, fitHint, fitOf, memoryGB, useHardware } from '../lib/hardware'
 import { LetterTile, Tag, useClickOutside } from './ui'
 import { MemoireBadge } from './MemoireMoteur'
@@ -19,13 +19,18 @@ export function ModelPicker({ placement = 'down', onClose }: { placement?: 'up' 
   const ref = useRef<HTMLDivElement>(null)
   useClickOutside(ref, onClose)
 
-  const { inMemory, installed } = useMemo(() => {
+  const { inMemory, installed, onPc } = useMemo(() => {
     const query = q.trim().toLowerCase()
     const list = models
       .filter(isChatModel)
       .filter((m) => !query || m.name.toLowerCase().includes(query) || prettyName(m.name).toLowerCase().includes(query))
     const loaded = new Set(running.map((r) => r.name))
-    return { inMemory: list.filter((m) => loaded.has(m.name)), installed: list.filter((m) => !loaded.has(m.name)) }
+    return {
+      // En mémoire : ici ou sur le PC distant (« PC · … »)
+      inMemory: list.filter((m) => loaded.has(m.name)),
+      installed: list.filter((m) => !loaded.has(m.name) && !isPcModel(m.name)),
+      onPc: list.filter((m) => !loaded.has(m.name) && isPcModel(m.name)),
+    }
   }, [models, running, q])
 
   const pick = (m: ModelInfo) => {
@@ -50,8 +55,9 @@ export function ModelPicker({ placement = 'down', onClose }: { placement?: 'up' 
             {t.label}
           </Tag>
         ))}
-        {isGiantModel(m) && <MemoireBadge />}
-        {hw && fitOf(memoryGB(m), hw) !== 'fluide' && (
+        {isGiantModel(m) && !isPcModel(m.name) && <MemoireBadge />}
+        {/* Mémoire de CET ordinateur : sans objet pour un modèle qui tourne sur le PC distant */}
+        {hw && !isPcModel(m.name) && fitOf(memoryGB(m), hw) !== 'fluide' && (
           <span title={fitHint(fitOf(memoryGB(m), hw), hw)}>
             <Tag tone={FIT_INFO[fitOf(memoryGB(m), hw)].tone}>{FIT_INFO[fitOf(memoryGB(m), hw)].label}</Tag>
           </span>
@@ -69,11 +75,13 @@ export function ModelPicker({ placement = 'down', onClose }: { placement?: 'up' 
       </div>
       <div className="mp-list">
         {!connected && <p className="mp-empty">Le moteur de Lumen ne répond pas. Relancez Lumen (« lumen » ou « npm run dev »).</p>}
-        {connected && !inMemory.length && !installed.length && <p className="mp-empty">Aucun modèle trouvé.</p>}
+        {connected && !inMemory.length && !installed.length && !onPc.length && <p className="mp-empty">Aucun modèle trouvé.</p>}
         {inMemory.length > 0 && <div className="overline mp-group">En mémoire</div>}
         {inMemory.map(row)}
         {installed.length > 0 && <div className="overline mp-group">Installés</div>}
         {installed.map(row)}
+        {onPc.length > 0 && <div className="overline mp-group">Sur le PC distant</div>}
+        {onPc.map(row)}
       </div>
       <button
         type="button"

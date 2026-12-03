@@ -1,6 +1,6 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { thinkModeOf, toast, useStore, type Attachment, type Conversation, type Message, type Project, type Stats, type ToolCall } from './store'
-import { draftOptions, ollama, type ApiMessage, type ApiToolCall, type ModelInfo } from './lib/ollama'
+import { draftOptions, isPcModel, ollama, type ApiMessage, type ApiToolCall, type ModelInfo } from './lib/ollama'
 import { formatCtx, isChatModel, prettyName, sameModel, supportsThinking, supportsTools, supportsVision } from './lib/models'
 import {
   agentInfo, agentSystemPrompt, callTool, CLIENT_TOOLS, LAB_TOOL_NAMES, LAB_TOOLS, labSystemPrompt, needsApproval, parseTextToolCalls, TOOL_NAMES, TOOLS, turnContext, WEB_TOOL_NAMES, WEB_TOOLS, webSystemPrompt,
@@ -553,8 +553,10 @@ function stepSignature(convId: string, msgId: string): string {
 async function runClientTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
   if (name === 'system_info') {
     const hw = await fetchHardware()
-    const tous = useStore.getState().runtime.models
+    // Les modèles du PC distant tournent sur le PC : listés à part, sans les juger d'après la mémoire de cet ordinateur
+    const tous = useStore.getState().runtime.models.filter((m) => !isPcModel(m.name))
     const models = tous.filter(isChatModel)
+    const surPc = useStore.getState().runtime.models.filter((m) => isPcModel(m.name) && isChatModel(m))
     const lim = fluidLimit(hw)
     const pref = useStore.getState().modelVariant
     const deja = (c: (typeof CATALOG)[number]) => (catalogueInstalle(c, tous) ? ' — déjà installé' : '')
@@ -567,6 +569,7 @@ async function runClientTool(name: string, args: Record<string, unknown>): Promi
       ...(models.length
         ? models.map((m) => `- ${prettyName(m.name)} [${m.name}] (${GiB(m.size).toFixed(1)} Go) : ${FIT_INFO[fitOf(memoryGB(m), hw)].label}`)
         : ['- aucun']),
+      ...(surPc.length ? ['', 'Sur le PC distant jumelé (ils tournent sur le PC, pas sur cette machine) :', ...surPc.map((m) => `- ${prettyName(m.name)} [${m.name}] (${GiB(m.size).toFixed(1)} Go)`)] : []),
       '',
       `Préférence de l'utilisateur : versions ${VARIANT_LABEL[pref].toLowerCase()}s.`,
       ...(['standard', 'uncensored'] as Variant[]).flatMap((v) => [

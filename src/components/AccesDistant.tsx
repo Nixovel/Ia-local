@@ -5,7 +5,7 @@
  * L'appli du téléphone est dans mobile/.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Ban, Copy, QrCode, Smartphone } from 'lucide-react'
+import { Ban, Copy, Laptop, QrCode, Smartphone } from 'lucide-react'
 import { toast } from '../store'
 import { Button, StatusDot, Tag, useCopy } from './ui'
 
@@ -21,7 +21,7 @@ type Internet = {
   publique: string
   ipLocale: string | null
 }
-type Appareil = { id: string; nom: string; plateforme: string; cree: string; vu: string | null; ip: string | null; enLigne: boolean }
+type Appareil = { id: string; nom: string; plateforme: string; ordinateur?: boolean; gestion?: boolean; cree: string; vu: string | null; ip: string | null; enLigne: boolean }
 type Ligne = { t: string; ip: string; appareil: string | null; nom?: string; methode: string; route: string; statut: number; ms: number; modele?: string; internet?: boolean }
 type Etat = {
   actif: boolean
@@ -37,6 +37,10 @@ type Etat = {
   journal: Ligne[]
 }
 type Jumelage = { lien: string; svg: string; expire: string }
+/** Jumelage d'un autre ordinateur (le Lumen d'un Mac, agent/pc-distant.ts) : sans QR code, à recopier ou à coller. */
+type JumelageOrdinateur = { lien: string; expire: string; code: string; empreinte: string; empreinte_courte: string; adresses: Adresse[]; port: number; pc: string }
+
+const PLATEFORMES: Record<string, string> = { ios: 'iPhone', android: 'Android', mac: 'Mac', windows: 'PC Windows', linux: 'Linux' }
 
 async function appel<T>(chemin: string, corps?: unknown): Promise<T> {
   const r = await fetch(`/distant${chemin}`, {
@@ -156,6 +160,8 @@ export function AccesDistantSection() {
   const [indispo, setIndispo] = useState(false)
   const [occupe, setOccupe] = useState(false)
   const [qr, setQr] = useState<Jumelage | null>(null)
+  const [ordi, setOrdi] = useState<JumelageOrdinateur | null>(null)
+  const [confirmerGestion, setConfirmerGestion] = useState<string | null>(null)
   const [copie, copier] = useCopy()
   const nbAppareils = useRef(-1)
 
@@ -164,9 +170,10 @@ export function AccesDistantSection() {
       const e = await appel<Etat>('/etat')
       setIndispo(false)
       setEtat(e)
-      // Un nouvel appareil vient de se jumeler : le QR code (à usage unique) disparaît
+      // Un nouvel appareil vient de se jumeler : le QR code (ou le code d'un ordinateur, à usage unique) disparaît
       if (nbAppareils.current >= 0 && e.appareils.length > nbAppareils.current) {
         setQr(null)
+        setOrdi(null)
         toast(`« ${e.appareils[e.appareils.length - 1].nom} » est jumelé`, 'success')
       }
       nbAppareils.current = e.appareils.length
@@ -187,6 +194,11 @@ export function AccesDistantSection() {
     const t = setTimeout(() => setQr(null), Math.max(0, Date.parse(qr.expire) - Date.now()))
     return () => clearTimeout(t)
   }, [qr])
+  useEffect(() => {
+    if (!ordi) return
+    const t = setTimeout(() => setOrdi(null), Math.max(0, Date.parse(ordi.expire) - Date.now()))
+    return () => clearTimeout(t)
+  }, [ordi])
 
   const basculer = async () => {
     if (!etat) return
@@ -215,6 +227,28 @@ export function AccesDistantSection() {
   const jumeler = async () => {
     try {
       setQr(await appel<Jumelage>('/jumelage', {}))
+      setOrdi(null)
+    } catch (err) {
+      toast((err as Error).message, 'danger')
+    }
+  }
+
+  // Un autre ordinateur (Lumen sur un Mac) : code court et empreinte à recopier, ou lien à coller
+  const jumelerOrdinateur = async () => {
+    try {
+      setOrdi(await appel<JumelageOrdinateur>('/jumelage', { ordinateur: true }))
+      setQr(null)
+    } catch (err) {
+      toast((err as Error).message, 'danger')
+    }
+  }
+
+  // Télécharger et supprimer des modèles depuis cet appareil : coupé par défaut, donné ici seulement
+  const permettre = async (a: Appareil, gestion: boolean) => {
+    setConfirmerGestion(null)
+    try {
+      setEtat(await appel<Etat>('/permission', { id: a.id, gestion }))
+      toast(gestion ? `« ${a.nom} » peut télécharger et supprimer des modèles ici` : `« ${a.nom} » ne peut plus télécharger ni supprimer de modèles`, 'success')
     } catch (err) {
       toast((err as Error).message, 'danger')
     }
@@ -238,6 +272,11 @@ export function AccesDistantSection() {
         certificat propre à cet ordinateur), un jeton par téléphone, révocable. Le téléphone n’a accès qu’aux discussions, à la liste
         des modèles, au mode mémoire, à la copie des petits modèles qu’il peut faire tourner lui-même (Android, à la maison
         seulement) et, si vous le permettez, à la recherche sur Internet : jamais aux commandes, à vos fichiers ni au VPN.
+      </p>
+      <p className="caption muted">
+        Le Lumen d’un autre ordinateur (votre Mac) peut aussi s’en servir comme serveur : choisir, charger, décharger et préchauffer un
+        modèle d’ici, discuter avec lui, voir la mémoire et la carte graphique. Télécharger ou supprimer des modèles seulement si vous le
+        lui permettez ci-dessous (coupé par défaut).
       </p>
       {indispo || !etat ? (
         <p className="caption muted">{indispo ? 'Réglage indisponible : le serveur de Lumen ne répond pas sur /distant.' : 'Chargement…'}</p>
@@ -280,7 +319,36 @@ export function AccesDistantSection() {
                 <Button icon={QrCode} onClick={() => void jumeler()}>
                   {qr ? 'Nouveau QR code' : 'Jumeler un téléphone'}
                 </Button>
+                <Button icon={Laptop} onClick={() => void jumelerOrdinateur()}>
+                  {ordi ? 'Nouveau code' : 'Jumeler un ordinateur'}
+                </Button>
               </div>
+              {ordi ? (
+                <div className="field-row" style={{ alignItems: 'flex-start' }}>
+                  <span className="toggle-text">
+                    <span className="label-sm">Sur l’autre ordinateur : Lumen → Réglages → « PC distant »</span>
+                    <span className="caption muted">Collez-y le lien (le plus simple), ou recopiez, à la maison (même réseau que cet ordinateur) :</span>
+                    <span className="mono-sm">
+                      Adresse : {ordi.adresses.filter((a) => a.type !== 'internet').map((a) => a.ip).join(' ou ') || 'aucune adresse réseau'} · port {ordi.port}
+                    </span>
+                    <span className="mono-sm">
+                      Code : <b>{ordi.code}</b>
+                    </span>
+                    <span className="mono-sm">
+                      Empreinte : <b>{ordi.empreinte_courte}</b>
+                    </span>
+                    <span className="caption muted">
+                      Code à usage unique, valable 5 minutes. L’empreinte prouve à l’autre ordinateur qu’il parle bien à celui-ci : sans elle, rien
+                      ne part. Gardez le code pour vous : il donne accès à vos modèles.
+                    </span>
+                    <span>
+                      <Button small variant="ghost" icon={Copy} onClick={() => void copier(ordi.lien)}>
+                        {copie ? 'Copié' : 'Copier le lien'}
+                      </Button>
+                    </span>
+                  </span>
+                </div>
+              ) : null}
               {qr ? (
                 <div className="field-row" style={{ alignItems: 'flex-start', gap: 16 }}>
                   <img
@@ -310,25 +378,65 @@ export function AccesDistantSection() {
 
           {etat.appareils.length ? (
             etat.appareils.map((a) => (
-              <div className="field-row" key={a.id}>
-                <span className="toggle-text">
-                  <span className="label-sm">
-                    <Smartphone size={14} style={{ verticalAlign: '-2px' }} /> {a.nom}{' '}
-                    {a.enLigne ? <Tag tone="success">en ligne</Tag> : null}
+              <div key={a.id}>
+                <div className="field-row">
+                  <span className="toggle-text">
+                    <span className="label-sm">
+                      {a.ordinateur ? <Laptop size={14} style={{ verticalAlign: '-2px' }} /> : <Smartphone size={14} style={{ verticalAlign: '-2px' }} />} {a.nom}{' '}
+                      {a.enLigne ? <Tag tone="success">en ligne</Tag> : null}
+                    </span>
+                    <span className="caption muted">
+                      {PLATEFORMES[a.plateforme] ?? 'Appareil'} · jumelé {quand(a.cree)} · vu {quand(a.vu)}
+                      {a.ip ? ` · ${a.ip}` : ''}
+                    </span>
                   </span>
-                  <span className="caption muted">
-                    {a.plateforme === 'ios' ? 'iPhone' : a.plateforme === 'android' ? 'Android' : 'Appareil'} · jumelé{' '}
-                    {quand(a.cree)} · vu {quand(a.vu)}
-                    {a.ip ? ` · ${a.ip}` : ''}
-                  </span>
-                </span>
-                <Button small variant="danger" icon={Ban} onClick={() => void revoquer(a)}>
-                  Révoquer
-                </Button>
+                  <Button small variant="danger" icon={Ban} onClick={() => void revoquer(a)}>
+                    Révoquer
+                  </Button>
+                </div>
+                {a.ordinateur ? (
+                  <button
+                    type="button"
+                    className="toggle-row"
+                    // Permettre demande une confirmation ; retirer est immédiat
+                    onClick={() => (a.gestion ? void permettre(a, false) : setConfirmerGestion(a.id))}
+                    aria-pressed={!!a.gestion}
+                  >
+                    <span className="toggle-text">
+                      <span className="label-sm">Télécharger et supprimer des modèles depuis « {a.nom} »</span>
+                      <span className="caption muted">
+                        {a.gestion
+                          ? 'Permis : il peut télécharger des modèles sur cet ordinateur (depuis Hugging Face) et en supprimer.'
+                          : 'Non permis (par défaut) : il discute, change de modèle, charge, décharge et préchauffe, mais ne télécharge ni ne supprime rien ici.'}
+                      </span>
+                    </span>
+                    <span className={`switch${a.gestion ? ' is-on' : ''}`}>
+                      <i />
+                    </span>
+                  </button>
+                ) : null}
+                {confirmerGestion === a.id && !a.gestion ? (
+                  <div className="field-row" style={{ alignItems: 'flex-start' }}>
+                    <span className="toggle-text">
+                      <span className="caption danger">
+                        « {a.nom} » pourra télécharger des modèles sur le disque de cet ordinateur (souvent plusieurs dizaines de Go) et en
+                        supprimer, y compris depuis Internet si l’accès depuis Internet est activé. Retirez cette permission quand vous voulez.
+                      </span>
+                      <span>
+                        <Button small variant="danger" onClick={() => void permettre(a, true)}>
+                          Permettre
+                        </Button>{' '}
+                        <Button small variant="ghost" onClick={() => setConfirmerGestion(null)}>
+                          Annuler
+                        </Button>
+                      </span>
+                    </span>
+                  </div>
+                ) : null}
               </div>
             ))
           ) : (
-            <p className="caption muted">Aucun téléphone jumelé.</p>
+            <p className="caption muted">Aucun appareil jumelé.</p>
           )}
 
           {etat.journal.length ? (

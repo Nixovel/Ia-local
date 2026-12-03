@@ -4,6 +4,7 @@ import { Box, Command, Cpu, Folder, FolderKanban, LoaderCircle, PanelLeft, Penci
 import { useStore, type Conversation } from '../store'
 import { dayGroup, formatBytes, fr } from '../lib/format'
 import { isGiantModel, prettyName } from '../lib/models'
+import { isPcModel } from '../lib/ollama'
 import { conversationFiles } from '../lib/codeblocks'
 import { IconButton, Kbd, Logo, Meter, StackMeter, StatusDot, Tag, useArmed } from './ui'
 import { GiB, useLiveUsage } from '../lib/hardware'
@@ -256,10 +257,12 @@ function RuntimeCard() {
   const runtime = useStore((s) => s.runtime)
   const tps = useStore((s) => s.tpsHistory[s.tpsHistory.length - 1])
   const setView = useStore((s) => s.setView)
-  const loaded = runtime.running[0]
+  // Les modèles chargés sur le PC distant (« PC · … ») ne prennent pas la mémoire de cet ordinateur : ceux d'ici d'abord
+  const ici = runtime.running.filter((r) => !isPcModel(r.name))
+  const loaded = ici[0] ?? runtime.running[0]
   const gpu = loaded?.size ? loaded.size_vram / loaded.size : 0
   const live = useLiveUsage(3000)
-  const models = GiB(runtime.running.reduce((n, r) => n + r.size, 0))
+  const models = GiB(ici.reduce((n, r) => n + r.size, 0))
   const other = live ? Math.max(0, live.ramUsedGB - models) : 0
   const state = runtime.connected === null ? 'Connexion…' : runtime.connected ? 'Moteur local actif' : 'Moteur injoignable'
 
@@ -294,7 +297,7 @@ function RuntimeCard() {
           )}
           <div className="caption muted rt-usage">
             {/* Modèle géant : le mode mémoire du moteur, à côté de la mémoire en direct (le nom du modèle garde sa place) */}
-            {isGiantModel(runtime.models.find((m) => m.name === loaded.name)) && <MemoireBadge compact />}
+            {!isPcModel(loaded.name) && isGiantModel(runtime.models.find((m) => m.name === loaded.name)) && <MemoireBadge compact />}
             <span>
               {live ? `${fr(live.ramUsedGB, 1)} / ${fr(live.ramTotalGB, 0)} Go` : `${Math.round(gpu * 100)} % en VRAM`}
               {live?.gpuPct != null ? ` · GPU ${live.gpuPct} %` : ''}

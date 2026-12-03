@@ -61,6 +61,8 @@ const ECRITURE_PRECHAUFFAGE = Number(arg('--ecriture-prechauffage', '10')) * 100
 // dossier personnel temporaire : l'état et le certificat du banc ne touchent pas ceux de l'utilisateur
 const MAISON = fs.mkdtempSync(path.join(os.tmpdir(), 'lumen-banc-jumelage-'))
 process.env.HOME = MAISON
+// Windows : os.homedir() lit USERPROFILE, pas HOME ; agent/distant.ts range son état dans LUMEN_ETAT_DIR
+process.env.LUMEN_ETAT_DIR = path.join(MAISON, '.lumen')
 process.env.LUMEN_DISTANT_HOTE = '127.0.0.1'
 fs.mkdirSync(path.join(MAISON, '.lumen', 'distant'), { recursive: true })
 fs.writeFileSync(

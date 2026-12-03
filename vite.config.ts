@@ -5,6 +5,7 @@ import { agentBridge } from './agent/bridge'
 import { voiceAssets } from './agent/voice-assets'
 import { localEngines } from './agent/strata'
 import { accesDistant } from './agent/distant'
+import { pcDistant } from './agent/pc-distant'
 
 const BANNER = '/*! Lumen — © 2026 Nixovel — https://github.com/Nixovel/Ia-local — Tous droits réservés (voir LICENSE). */'
 
@@ -20,7 +21,9 @@ export default defineConfig({
   // un autre serveur de modèles.
   // accesDistant : accès depuis l'appli du téléphone (mobile/), ARRÊTÉ par défaut ; serveur HTTPS à part, activé dans
   // Réglages → « Accès depuis le téléphone » (agent/distant.ts).
-  plugins: [react(), agentBridge(), voiceAssets(), localEngines(), accesDistant()],
+  // pcDistant : l'inverse, se servir d'un PC distant comme serveur (son Lumen, par son accès distant) : ses modèles
+  // « pc/lumen/… » sous /pc, jumelage dans Réglages → « PC distant » (agent/pc-distant.ts). Rien sans jumelage.
+  plugins: [react(), agentBridge(), voiceAssets(), localEngines(), accesDistant(), pcDistant()],
   // Seule la page de Lumen : l'appli du téléphone (mobile/index.html) a ses propres dépendances, hors de l'optimiseur
   optimizeDeps: { entries: ['index.html'] },
   // Cache des dépendances : node_modules/.vite, sauf pour les serveurs de scripts/test-moteurs.mjs (LUMEN_VITE_CACHE),

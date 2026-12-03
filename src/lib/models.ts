@@ -1,5 +1,5 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
-import type { ModelInfo } from './ollama'
+import { PC_PREFIX, type ModelInfo } from './ollama'
 
 export type Tone = 'neutral' | 'accent' | 'success' | 'info' | 'violet' | 'danger'
 
@@ -85,6 +85,13 @@ export function retenirModeles(models: ModelInfo[]) {
  * (« lumen/lumen-hf.co-huihui-ai-huihui-qwen3.8-27b-… » → « Qwen3.8 27B abliterated »), sinon le nom lui-même.
  */
 export function prettyName(name: string): string {
+  // Modèle du PC distant (« pc/lumen/… ») : « PC · » et le nom du même modèle ici (titre du catalogue d'abord), sinon
+  // son nom d'origine donné par le PC (gardé sous « pc/… »)
+  if (name.startsWith(PC_PREFIX)) {
+    const interne = name.slice(PC_PREFIX.length)
+    const origine = origines.get(name)
+    return `PC · ${titres.get(interne) ?? (origine ? lisible(origine) : prettyName(interne))}`
+  }
   const titre = titres.get(name)
   if (titre) return titre
   const origine = origines.get(name)
@@ -135,15 +142,17 @@ export const isChatModel = (m: ModelInfo) => {
 }
 
 const TONES: Tone[] = ['violet', 'info', 'accent', 'success', 'danger']
+/** Nom affiché sans « PC · » : le même modèle, ici ou sur le PC distant, a la même couleur et la même lettre. */
+const nomSansPc = (name: string) => prettyName(name).replace(/^PC · /, '')
 export function toneFor(name: string): Tone {
-  const key = prettyName(name).toLowerCase().replace(/[^a-z]/g, '').slice(0, 6)
+  const key = nomSansPc(name).toLowerCase().replace(/[^a-z]/g, '').slice(0, 6)
   let h = 0
   for (const c of key) h = (h * 31 + c.charCodeAt(0)) >>> 0
   return TONES[h % TONES.length]
 }
 
 export const letterFor = (name: string) =>
-  (prettyName(name).replace(/[^A-Za-z0-9]/g, '')[0] ?? '?').toUpperCase()
+  (nomSansPc(name).replace(/[^A-Za-z0-9]/g, '')[0] ?? '?').toUpperCase()
 
 export const formatCtx = (n?: number) => (!n ? '—' : n >= 1024 ? `${Math.round(n / 1024)}k` : String(n))
 

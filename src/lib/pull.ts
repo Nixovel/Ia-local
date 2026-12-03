@@ -7,7 +7,7 @@
 import { toast, useStore } from '../store'
 import { CATALOGUE_MOTEUR, demandeMoteur } from './hardware'
 import { formatBytes } from './format'
-import { ollama, type PullProgress } from './ollama'
+import { isPcModel, ollama, PC_PREFIX, type PullProgress } from './ollama'
 import { prettyName } from './models'
 
 const controllers = new Map<string, AbortController>()
@@ -33,8 +33,12 @@ function statutMoteur(p: PullProgress): string {
   return `${base} · ${formatBytes(p.vitesse)}/s${reste}`
 }
 
-/** Titre à afficher pour un téléchargement : celui du catalogue du moteur, sinon le nom du modèle simplifié. */
-export const pullTitle = (name: string) => CATALOGUE_MOTEUR.find((m) => m.name === name)?.titre ?? prettyName(name)
+/** Titre à afficher pour un téléchargement : celui du catalogue du moteur, sinon le nom du modèle simplifié. Sur le PC
+ *  distant (« pc/… ») : « PC · » devant. */
+export const pullTitle = (name: string): string => {
+  if (isPcModel(name)) return `PC · ${pullTitle(name.slice(PC_PREFIX.length))}`
+  return CATALOGUE_MOTEUR.find((m) => m.name === name)?.titre ?? prettyName(name)
+}
 
 /** L'entrée du catalogue que désigne `name` : son nom dans Lumen, son titre (« Qwen3.5 4B ») ou son dépôt. */
 export const entreeCatalogue = (name: string) => {
@@ -60,8 +64,11 @@ async function doPull(name: string): Promise<PullResult> {
   const ctrl = new AbortController()
   controllers.set(name, ctrl)
   setPull(name, { status: 'Préparation…' })
-  // Catalogue : sa source Hugging Face figée et ses empreintes ; sinon le nom tel quel (source pour le module)
-  const moteur = CATALOGUE_MOTEUR.find((m) => m.name === name)
+  // Catalogue : sa source Hugging Face figée et ses empreintes ; sinon le nom tel quel (source pour le module). Sur le
+  // PC distant (« pc/lumen/… », s'il le permet à cet ordinateur) : la même entrée du catalogue, téléchargée par le PC
+  const surPc = isPcModel(name)
+  const nomMoteur = surPc ? name.slice(PC_PREFIX.length) : name
+  const moteur = CATALOGUE_MOTEUR.find((m) => m.name === nomMoteur)
   let lastPct = -1
   let lastStatus = ''
   try {
@@ -79,7 +86,7 @@ async function doPull(name: string): Promise<PullResult> {
       moteur ? demandeMoteur(moteur) : undefined,
     )
     setPull(name, null)
-    toast(`${moteur?.titre ?? prettyName(name)} est prêt pour le moteur de Lumen`, 'success')
+    toast(surPc ? `${moteur?.titre ?? prettyName(name)} est prêt sur le PC distant` : `${moteur?.titre ?? prettyName(name)} est prêt pour le moteur de Lumen`, 'success')
     await refreshRuntime(true)
     return { ok: true }
   } catch (e) {

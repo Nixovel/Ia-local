@@ -5,7 +5,8 @@ import {
   Search, Sparkles, Square, Target, Trash, X, Zap, type LucideIcon,
 } from 'lucide-react'
 import { thinkModeOf, toast, useStore } from '../store'
-import { isStrataModel, ollama, type ModelInfo, type RunningModel } from '../lib/ollama'
+import { isPcModel, isStrataModel, ollama, type ModelInfo, type RunningModel } from '../lib/ollama'
+import { PcDistantVue } from '../components/PcDistant'
 import { useMemoireMoteur } from '../lib/moteurMemoire'
 import { MemoireBadge, MemoireBascule } from '../components/MemoireMoteur'
 import { capabilityTags, formatCtx, isGiantModel, modelSubtitle, prettyName, supportsThinking } from '../lib/models'
@@ -26,7 +27,7 @@ export function ModelsView() {
   const selectedModel = useStore((s) => s.selectedModel)
   const pulls = useStore((s) => s.pulls)
   const sidebarOpen = useStore((s) => s.sidebarOpen)
-  const [tab, setTab] = useState<'installed' | 'discover' | 'moteur'>('installed')
+  const [tab, setTab] = useState<'installed' | 'discover' | 'moteur' | 'pc'>('installed')
   const [filter, setFilter] = useState('')
   const [pullName, setPullName] = useState('')
   const [focus, setFocus] = useState('')
@@ -36,21 +37,25 @@ export function ModelsView() {
 
   const running = useMemo(() => new Map(runtime.running.map((r) => [r.name, r])), [runtime.running])
   const q = filter.trim().toLowerCase()
-  const models = runtime.models.filter((m) => !q || m.name.toLowerCase().includes(q) || prettyName(m.name).toLowerCase().includes(q))
+  // Les modèles du PC distant (« pc/… ») ont leur onglet : ni dans la liste, ni dans le disque, ni dans la mémoire d'ici
+  const locaux = runtime.models.filter((m) => !isPcModel(m.name))
+  const chargesIci = runtime.running.filter((r) => !isPcModel(r.name))
+  const models = locaux.filter((m) => !q || m.name.toLowerCase().includes(q) || prettyName(m.name).toLowerCase().includes(q))
   // Espace occupé par les modèles du moteur : une fois chaque fichier (un alias, comme « mon-ia », ne prend rien en plus ;
   // Strata lit ses propres fichiers, souvent les mêmes que ceux du moteur)
-  const fichiers = runtime.models.filter((m) => !isStrataModel(m.name) && !m.alias_de)
+  const fichiers = locaux.filter((m) => !isStrataModel(m.name) && !m.alias_de)
   const disk = [...new Map(fichiers.map((m) => [m.digest || m.name, m.size])).values()].reduce((n, x) => n + x, 0)
   const moteur = runtime.moteur
-  const vram = runtime.running.reduce((n, r) => n + r.size_vram, 0)
-  const loadedSize = runtime.running.reduce((n, r) => n + r.size, 0)
+  const vram = chargesIci.reduce((n, r) => n + r.size_vram, 0)
+  const loadedSize = chargesIci.reduce((n, r) => n + r.size, 0)
   const recent = tpsHistory.slice(-20)
   const avgTps = recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : 0
   const spark = tpsHistory.slice(-18)
   const maxSpark = Math.max(1, ...spark)
   const hw = useHardware()
   const limit = hw ? fluidLimit(hw) : null
-  const heavy = hw ? runtime.models.filter((m) => fitOf(memoryGB(m), hw) === 'lourd').length : 0
+  const heavy = hw ? locaux.filter((m) => fitOf(memoryGB(m), hw) === 'lourd').length : 0
+  const surPc = runtime.models.length - locaux.length
 
   return (
     <div className="page">
@@ -106,11 +111,11 @@ export function ModelsView() {
         )}
 
         <div className="stats">
-          <LiveUsageCard modelsBytes={loadedSize} vramBytes={vram} loadedCount={runtime.running.length} />
+          <LiveUsageCard modelsBytes={loadedSize} vramBytes={vram} loadedCount={chargesIci.length} />
           <div className="stat">
             <div className="stat-label"><HardDrive size={14} /><span className="overline">Espace disque</span></div>
             <div className="stat-value"><b>{formatBytes(disk)}</b><span className="caption muted">{fichiers.length} modèles</span></div>
-            <Meter value={hw?.diskFreeGB != null && disk ? disk / (disk + hw.diskFreeGB * 2 ** 30) : runtime.models.length ? 1 : 0} tone="info" />
+            <Meter value={hw?.diskFreeGB != null && disk ? disk / (disk + hw.diskFreeGB * 2 ** 30) : locaux.length ? 1 : 0} tone="info" />
             <span className="caption muted">
               ~/.lumen/modeles et dossiers du moteur{hw?.diskFreeGB != null ? ` · ${fr(hw.diskFreeGB, 0)} Go libres` : ''}
             </span>
@@ -136,13 +141,16 @@ export function ModelsView() {
 
         <div className="tabs">
           <button type="button" className={`tab${tab === 'installed' ? ' is-on' : ''}`} onClick={() => setTab('installed')}>
-            Installés <Tag tone={tab === 'installed' ? 'accent' : 'neutral'}>{runtime.models.length}</Tag>
+            Installés <Tag tone={tab === 'installed' ? 'accent' : 'neutral'}>{locaux.length}</Tag>
           </button>
           <button type="button" className={`tab${tab === 'discover' ? ' is-on' : ''}`} onClick={() => setTab('discover')}>
             Découvrir
           </button>
           <button type="button" className={`tab${tab === 'moteur' ? ' is-on' : ''}`} onClick={() => setTab('moteur')}>
             Ton moteur
+          </button>
+          <button type="button" className={`tab${tab === 'pc' ? ' is-on' : ''}`} onClick={() => setTab('pc')}>
+            PC distant {surPc > 0 && <Tag tone={tab === 'pc' ? 'accent' : 'neutral'}>{surPc}</Tag>}
           </button>
           <span className="spacer" />
           {tab === 'discover' && (
@@ -191,9 +199,11 @@ export function ModelsView() {
           </div>
         )}
 
-        {tab === 'installed' && runtime.models.some(isGiantModel) && <MoteurMemoireBand />}
+        {tab === 'installed' && locaux.some(isGiantModel) && <MoteurMemoireBand />}
 
-        {tab === 'moteur' ? (
+        {tab === 'pc' ? (
+          <PcDistantVue />
+        ) : tab === 'moteur' ? (
           <TonMoteur hw={hw} />
         ) : tab === 'installed' ? (
           <div className="table">
@@ -240,7 +250,7 @@ export function ModelsView() {
                       hw={hw}
                       kicker={CATEGORY_LABEL[category]}
                       note={primary ? undefined : CATEGORY_HINT[category]}
-                      installe={catalogueInstalle(model, runtime.models)}
+                      installe={catalogueInstalle(model, locaux)}
                       pull={pulls[model.name]}
                     />
                   ))}
@@ -259,7 +269,7 @@ export function ModelsView() {
             {cat !== 'all' && <span className="caption muted">{CATEGORY_HINT[cat]}{cat === 'image' ? '. ' + IMAGE_NOTE : ''}</span>}
             <div className="discover-grid">
               {CATALOG.filter((d) => variantOf(d) === variant && (cat === 'all' || d.category === cat || d.alsoFor?.includes(cat))).map((d) => (
-                <MoteurCard key={d.name} m={d} hw={hw} kicker={CATEGORY_LABEL[d.category]} installe={catalogueInstalle(d, runtime.models)} pull={pulls[d.name]} />
+                <MoteurCard key={d.name} m={d} hw={hw} kicker={CATEGORY_LABEL[d.category]} installe={catalogueInstalle(d, locaux)} pull={pulls[d.name]} />
               ))}
             </div>
           </>
@@ -277,7 +287,7 @@ export function ModelsView() {
  */
 function MoteurMemoireBand() {
   const { etat } = useMemoireMoteur()
-  const tourne = useStore((s) => s.runtime.running.some((r) => isGiantModel(s.runtime.models.find((m) => m.name === r.name))))
+  const tourne = useStore((s) => s.runtime.running.some((r) => !isPcModel(r.name) && isGiantModel(s.runtime.models.find((m) => m.name === r.name))))
   const texte =
     etat === 'indisponible'
       ? 'Réglage indisponible : le serveur de Lumen ne répond pas sur /lumen.'
