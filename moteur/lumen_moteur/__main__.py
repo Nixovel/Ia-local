@@ -110,9 +110,11 @@ def main() -> None:
     p.add_argument("--vision-max-jetons", type=int, default=None,
                    help="jetons par image au plus (défaut : variable LUMEN_VISION_MAX_JETONS, sinon 1024) ; une plus "
                         "grande image est réduite avant l'encodeur")
-    p.add_argument("--mtp", choices=("auto", "non"), default=None,
+    p.add_argument("--mtp", choices=("auto", "oui", "non"), default=None,
                    help="prédiction multi-jetons (décodage spéculatif) : auto (défaut : active si le modèle a une tête "
-                        "MTP) ou non (tête ni chargée ni utilisée) ; sans l'option : variable LUMEN_MTP")
+                        "MTP, sauf avec une carte graphique qui laisse des couches au processeur, où elle ne paie pas), "
+                        "oui (active même alors) ou non (tête ni chargée ni utilisée) ; sans l'option : variable "
+                        "LUMEN_MTP")
     a = p.parse_args()
     _sorties_utf8()
     if a.lister is not None:
@@ -127,8 +129,10 @@ def main() -> None:
     if memoire not in ("rapide", "econome"):
         p.error(f"LUMEN_MEMOIRE = « {memoire} » : valeurs possibles rapide ou econome")
     mtp = a.mtp or os.environ.get("LUMEN_MTP", "").strip().lower() or "auto"
-    if mtp not in ("auto", "non"):
-        p.error(f"LUMEN_MTP = « {mtp} » : valeurs possibles auto ou non")
+    if mtp not in ("auto", "oui", "non"):
+        p.error(f"LUMEN_MTP = « {mtp} » : valeurs possibles auto, oui ou non")
+    mtp_force = mtp == "oui"
+    mtp = "non" if mtp == "non" else "auto"           # le générateur ne connaît que auto (tête utilisée) et non
 
     from . import architectures, calcul, embeddings, outils_appel
     from .catalogue import ModeleNonPrisEnCharge, nom_modele
@@ -160,7 +164,7 @@ def main() -> None:
                 regler_memoire(memoire)
             tok, gabarit = Tokeniseur(g.meta), Gabarit(g.meta)
             modele = architectures.ouvrir(g, F, architectures.Plan(contexte=a.contexte, memoire=memoire,
-                                                                   mtp=mtp == "auto"))
+                                                                   mtp=mtp == "auto", mtp_force=mtp_force))
     except (ModeleNonPrisEnCharge, calcul.CalculIndisponible, FileNotFoundError) as e:
         # Message clair (Lumen le montre tel quel, depuis la fin du journal) au lieu d'une trace Python
         print(f"Le moteur de Lumen ne peut pas lire {os.path.basename(chemin)} : {e}", file=sys.stderr, flush=True)

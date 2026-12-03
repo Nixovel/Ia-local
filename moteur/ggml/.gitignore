@@ -1,1 +1,3 @@
 travail/
+# bibliothèques CUDA compilées sur place (outils/compiler_ggml_cuda.ps1) : cuBLAS pèse ≈ 750 Mo, pas dans git
+build-*-cuda/

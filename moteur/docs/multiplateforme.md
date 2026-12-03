@@ -866,6 +866,62 @@ l'utilisateur**
 **P3 · CUDA** · M, puis la session de test · Puce : non · Dépend de : C2, C3
 - *Critère* : compilation en intégration continue ; sur une vraie carte, au moins la vitesse de Vulkan sur le même
   modèle, sinon Vulkan reste le choix par défaut. MLX-CUDA est mesuré en passant, pour mémoire.
+- *État (03/12/2026, PC Windows 11, Ryzen 7 9800X3D, 32 Go, RTX 5080 16 Go)* : `LUMEN_CALCUL=ggml-cuda` marche, avec
+  déchargement partiel par couches (`calcul/ggml/carte.py`, en-têtes de `graphe.py` et `calcul.py`). ggml compilé
+  sur place avec MSVC + nvcc 12.9 (`outils/compiler_ggml_cuda.ps1`, dossier `build-windows-x64-cuda`, hors de git).
+  Mesures (`outils/mesure_carte.py`, question courte, décodage glouton, MTP coupé) :
+
+  | Modèle | Processeur seul | Carte + processeur | Couches sur la carte |
+  |---|---|---|---|
+  | Qwen3.8 27B UD-Q4_K_XL : génération | 2,7 jetons/s | 7,2 jetons/s | 49 sur 64, tête de sortie comprise |
+  | idem : lecture d'un prompt de 2 317 jetons | 38,5 s (60 jetons/s) | 6,4 s (365 jetons/s) | idem |
+  | idem, serveur du moteur, MTP actif, 200 jetons en stream | 4,4 jetons/s | 9,5 jetons/s | idem : 12,1 Gio de poids en VRAM, ≈ 4,1 Gio en RAM |
+
+  Justesse : logits à 0,3 près de ceux du processeur sur la même suite imposée, et premier écart au 6ᵉ jeton sur une
+  quasi-égalité (deux mots à 0,09 de logit). `tests/test_parite.py` passe avec `LUMEN_PARITE=numpy,ggml-cuda`, toutes
+  couches ou moitié sur la carte.
+- *Optimisation (03/12/2026, même machine)* : jeton de génération rejoué sur F-ggml (`F.rejouable`, processeur et
+  carte) pour gemma4 (`_etape`, caches linéaires lus jusqu'au palier de 1 024 places) et qwen35 (`_etape`, états GDN
+  et caches KV écrits sur place ; vérification MTP rejouée, `_etape_verif`) ; ggml recompilé avec `GGML_CUDA_GRAPHS=ON`
+  (`LUMEN_GGML_REJEU=0` et `GGML_CUDA_DISABLE_GRAPHS=1` pour comparer). Les tampons de la carte ne sont jamais
+  rebranchés dans un graphe rejoué (graphe.py : sinon le CUDA graph capturé lirait les anciennes adresses), les copies
+  de sortie suivent leur source (0,35 Gio de VRAM de moins en génération, 0,5 au pic d'un long prompt), et nos
+  tenseurs laissent toujours 768 Mio libres (au-delà, en RAM : pas de débordement du pilote). Répartition recalibrée
+  sur les mesures (carte.py) : 50 couches au lieu de 49. Justesse : mêmes jetons au bit près avec et sans rejeu, avec
+  et sans MTP, sur trois réponses de suite (27B : 80 jetons sur la carte, 40 sur le processeur) ; avec le MTP, un
+  quasi-ex-aequo (0,06 de logit au 36ᵉ jeton) peut basculer selon que le réglage automatique le calcule seul ou dans une
+  vérification groupée, comme avant ce travail.
+
+  | Qwen3.8 27B, RTX 5080 | Avant (49 couches) | Après (50 couches) |
+  |---|---|---|
+  | génération, `mesure_carte.py` (MTP coupé) | 7,2 jetons/s (136 ms) | 11,4 jetons/s (86 ms) |
+  | serveur du moteur, MTP actif, 200 jetons (2ᵉ requête) | 9,5 jetons/s | 10,6 jetons/s (premier jeton 0,27 s) |
+  | serveur, MTP coupé | — | 11,4 jetons/s |
+  | prompt de 2 317 jetons | 6,4 s | 3,25 s (49 couches) |
+  | VRAM (nvidia-smi, bureau compris) / RAM du moteur | 15,0 Go / 4,4 Go | 14,7 à 14,9 Go / 3,8 à 4,8 Go |
+  | pic de VRAM, prompt de 4 096 jetons (vu par CUDA) | 15,88 Gio sur 15,89 | 15,13 Gio |
+
+  Repères : processeur seul 2,7 jetons/s (glouton), 3,5 via Lumen ; Mac M5 ≈ 7. Le 27B reste limité par ses 14 couches
+  sur le processeur (≈ 5,4 ms chacune). 52 couches donnent 12,9 jetons/s mais montaient à 16,55 Go pendant un long
+  prompt ; 51 renvoyaient déjà des instantanés en RAM sous Lumen (10,2 jetons/s). Avec le MTP, une vérification de
+  3 jetons coûte 1,2 à 1,6 fois un jeton (couches du processeur) : sous Lumen, le MTP ne rapporte presque plus rien.
+  Adresses stables d'une requête à l'autre (qwen35 `_adopter`) : les états du jeton en cours vivent dans une mémoire
+  fixe où chaque requête recopie le sien ; les graphes rejoués ne sont tracés qu'une fois (1 pour le jeton seul, 4 pour
+  les vérifications de 2 à 5 jetons, sur trois requêtes de suite), et le réglage du MTP n'apprend plus des tours « de
+  chauffe » (`Architecture.chauffe`, `Reglage.noter(mesure=False)`). Temps qu'il mesure alors : jeton seul 100 à
+  110 ms, vérification de 2 à 5 jetons 168 / 182 / 209 / 236 ms ; il ne propose presque plus de brouillon, et le MTP
+  coûte encore ≈ 7 % (sa tête relit l'état caché de chaque jeton : 10,6 jetons/s contre 11,4 sans MTP).
+  Vérification MTP écrite sur place (`_etape_verif`, états d'avant la passe sauvegardés par `_sauvegarder` pour
+  retenir) : juste (mêmes jetons sur trois requêtes), mais sans gain mesurable (vérification de 2 à 5 jetons 162 à
+  172 / 165 à 175 / 226 / 225 ms ; serveur MTP actif 10,6 jetons/s) : la vérification est limitée par le calcul des
+  14 couches du processeur, dont les noyaux quantifiés ne lisent pas plus vite un lot de 2 à 5 lignes qu'autant de
+  lignes seules (un jeton de plus coûte presque un jeton entier).
+  D'où, par défaut (`--mtp auto`), la tête MTP de qwen35 n'est plus chargée quand la carte sert et que des couches
+  restent sur le processeur (`--mtp oui` ou `LUMEN_MTP=oui` la garde ; en processeur seul elle reste, 4,4 jetons/s
+  avec contre 2,7 sans) : 27B sous Lumen 11,4 à 11,5 jetons/s et 3,9 Go de RAM, contre 10,4 à 10,9 et 4,6 Go avec.
+  Reste : un produit en petits lots plus rapide sur le processeur (le réarrangement de ggml, essayé, faisait moins
+  bien : 8,8 jetons/s) ; le planificateur (`placement.py`) branché au chargement au lieu de `carte.py` ; la tête MTP sur
+  la carte ; compilation CUDA en intégration continue ; Vulkan (P2) pour comparer.
 
 **P4 · Modèles géants sur PC (A6 + § 5)** · XL · Puce : non (processeur), créneau pour la non-régression Mac ·
 Dépend de : C2, C3, S2

@@ -57,14 +57,30 @@ lecture est bornée par le calcul). Moteur.regler_fils(n, lecture) règle UN ré
 plus grand des deux (aucune création de fil par graphe), et le fil de calcul donne à chaque graphe le nombre de son
 genre ; banc.py sait choisir le meilleur nombre pour la génération.
 
-Pour la carte graphique (lots P2 et P3), ce qui reste à faire ici
-  - Moteur : ajouter le backend de la carte AVANT celui du processeur dans _backends (ggml_backend_sched donne la
-    priorité aux premiers) ; l'ordonnanceur partagé et ceux des traces le prennent tels quels ;
-  - Stockage sur la carte : ggml_backend_buft_alloc_buffer(ggml_backend_dev_buffer_type(dev)) au lieu de la RAM ;
-    lecture et écriture par ggml_backend_tensor_get / _set au lieu de vue_hote et memmove (vers_numpy, entree,
-    ecrire) ; poids copiés une fois sur la carte selon le Plan (couches_carte), les autres restent en mmap ;
-  - feuilles rebranchées : passer par ggml_backend_tensor_alloc (init_tensor de certains tampons de carte) au lieu
-    de l'écriture directe de data et buffer.
+Carte graphique (lot P3, CUDA : Moteur(carte="cuda"), répartition des couches dans carte.py)
+  - Moteur : le backend de la carte AVANT celui du processeur dans _backends (ggml_backend_sched donne la priorité
+    aux premiers), tampons de calcul du processeur en RAM épinglée (type de tampon hôte de la carte : copies DMA) ;
+    l'ordonnanceur partagé et ceux des traces viennent de nouvel_ordonnanceur.
+  - Stockage sur la carte (puce = 1) : bloc d'une ReserveCarte (tampon du type de la carte, réutilisé d'un jeton à
+    l'autre : un cudaFree synchronise la carte) ou place dans une AreneCarte (poids copiés une fois) ; lecture et
+    écriture par ggml_backend_tensor_get / _set (Stockage.lire, Stockage.ecrire) au lieu de vue_hote et memmove.
+  - Où se calcule une opération : ggml_backend_sched le décide d'après les tampons. Avec une carte, tous les
+    tampons de poids (mmap, CPU_REPACK, arène de la carte) sont marqués GGML_BACKEND_BUFFER_USAGE_WEIGHTS : une
+    opération qui lit un poids va sur la puce du poids (« 1.wgt »), et un produit d'au moins 32 lignes par un poids
+    en RAM part sur la carte avec une copie du poids (« 1.off » : lecture des prompts).
+  - Où se range un tenseur matérialisé : Noeud.puce, l'affinité du nœud (la puce des poids qu'il lit, sinon la plus
+    haute de ses sources). Un cache KV (CalculGgml.cache_kv) va sur la puce du dernier poids lu par le Python
+    (puce_courante, remise à 0 à chaque calcul soumis). Sans carte tout vaut 0 : rien ne change.
+  - Construction.verifier : un nœud rangé sur la carte doit être pris en charge par la carte (sinon ggml s'arrête :
+    « pre-allocated tensor … that cannot run the operation »).
+  - Graphes rejoués : la puce de chaque argument entre dans la signature (l'ordonnanceur place les copies entre
+    puces une fois pour toutes, à l'allocation, et réécrit pour cela les sources du graphe tracé). CUDA graphs
+    (ggml compilé avec GGML_CUDA_GRAPHS) : ggml_backend_sched numérote chaque morceau à l'allocation, et ggml-cuda
+    rejoue ensuite le graphe capturé sans rien revérifier. Un tampon de la carte n'est donc JAMAIS rebranché : l'adresse
+    d'un argument rangé sur la carte entre aussi dans la signature (adresse neuve : graphe neuf ; caches et états
+    écrits sur place gardent la leur d'un jeton à l'autre), et les sorties neuves d'un graphe rejoué vont en RAM (le
+    cpy se fait dans un morceau du processeur, hors du graphe capturé). Au plus TRACES_MAX graphes par fonction.
+  - Feuilles rebranchées d'un graphe rejoué (en RAM seulement, voir ci-dessus) : écriture directe de data et buffer.
 """
 from __future__ import annotations
 
@@ -96,8 +112,15 @@ ALIGNEMENT = 64                       # octets ; ggml en demande 32 (TENSOR_ALIG
 RESERVE_MAX = 512 << 20               # octets gardés au plus dans la réserve de blocs
 TAILLE_ORDONNANCEUR = 16384           # tenseurs par graphe dans l'ordonnanceur partagé (agrandi au besoin)
 LOT_LECTURE = 32                      # lignes d'activations d'un produit à partir desquelles un graphe « lit un lot »
+TRACES_MAX = 8                        # graphes rejoués gardés par fonction (signatures : paliers de cache, puces…)
 PART_BUDGET_REARRANGE = 0.85          # poids réarrangés : au plus 85 % de la mémoire disponible au premier poids
 MARGE_HYBRIDE = 2 << 30               # mode hybride : place laissée au cache KV, aux instantanés et aux tampons
+RESERVE_CARTE_MAX = 1 << 30           # octets de la carte gardés au plus dans la réserve de blocs
+LIBRE_CARTE = 768 << 20               # octets laissés libres sur la carte par nos tenseurs (voir ReserveCarte) : les
+                                      # tampons de ggml montent d'≈ 0,6 Gio pendant un prompt de 4 096 jetons (27B)
+ALIGNEMENT_CARTE = 256                # octets ; CUDA en demande 128
+BOURRAGE_CARTE = 1024                 # octets en fin de bloc : ggml-cuda complète les lignes quantifiées jusqu'à un
+                                      # multiple de 512 valeurs (get_alloc_size), au plus ≈ 550 octets
 _TENSEUR_ = L.ggml_tensor
 
 
@@ -378,6 +401,30 @@ def rendre_pages(adresse: int, octets: int) -> bool:
         return False
 
 
+def retirer_pages(adresse: int, octets: int) -> bool:
+    """Pages d'une projection mmap (lecture seule) qui ne servent plus : sous Windows, retirées de l'ensemble de travail
+    du processus par VirtualUnlock (sur des pages non verrouillées, l'appel les retire et rend ERROR_NOT_LOCKED :
+    comportement documenté) ; elles restent dans le cache du fichier (liste d'attente), une relecture les reprend.
+    Ailleurs : rendre_pages (madvise). Sert aux poids copiés sur la carte (CalculGgml._poids_carte)."""
+    if os.name != "nt":
+        return rendre_pages(adresse, octets)
+    if octets <= 0:
+        return False
+    try:
+        page = 4096
+        debut = (adresse + page - 1) // page * page
+        fin = (adresse + octets) // page * page
+        if fin <= debut:
+            return False
+        noyau = ctypes.WinDLL("kernel32", use_last_error=True)
+        noyau.VirtualUnlock.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        noyau.VirtualUnlock.restype = ctypes.c_int
+        noyau.VirtualUnlock(debut, fin - debut)
+        return ctypes.get_last_error() in (0, 158)             # 158 : ERROR_NOT_LOCKED (pages retirées)
+    except (OSError, AttributeError, ValueError):
+        return False
+
+
 class _Bloc:
     """RAM alignée (tableau NumPy) et son tampon ggml : l'unité de la réserve."""
     __slots__ = ("tableau", "adresse", "octets", "tampon")
@@ -432,6 +479,111 @@ class Reserve:
             self.octets_libres = 0
 
 
+class _BlocCarte:
+    """Un tampon de la carte (ggml_backend_buft_alloc_buffer du type de la carte) : l'unité de la ReserveCarte."""
+    __slots__ = ("adresse", "octets", "tampon")
+
+    def __init__(self, G, type_tampon: int, octets: int):
+        self.tampon = G.ggml_backend_buft_alloc_buffer(type_tampon, octets)
+        if not self.tampon:
+            raise MemoryError(f"carte : tampon de {octets} octets refusé (mémoire de la carte pleine ?)")
+        self.adresse = int(G.ggml_backend_buffer_get_base(self.tampon))
+        self.octets = octets
+
+
+class ReserveCarte(Reserve):
+    """Comme Reserve, sur la carte : blocs libres par taille (multiple de ALIGNEMENT_CARTE, plus BOURRAGE_CARTE),
+    au plus RESERVE_CARTE_MAX octets gardés. Les tenseurs matérialisés à chaque jeton (états des couches, logits)
+    reprennent ainsi les mêmes tampons au lieu d'un cudaMalloc et d'un cudaFree chacun.
+    Garde-fou : un bloc neuf n'est pris que s'il laisse au moins `libre_min` octets libres sur la carte (LIBRE_CARTE,
+    ou LUMEN_GGML_LIBRE_CARTE en Mio) ; sinon MemoryError, et le tenseur va en RAM (Moteur.allouer, Stockage.vers_carte).
+    Sous Windows, le pilote NVIDIA ne refuse pas une allocation de trop : il « déborde » en RAM partagée, et tout
+    ralentit ; un cache KV qui grandit ou un instantané de plus ne peuvent donc plus pousser la carte jusque-là. La
+    place laissée sert aux tampons que ggml prend lui-même (ordonnanceur, réserve de ggml-cuda) pendant un long prompt."""
+
+    def __init__(self, G, type_tampon: int, memoire: Callable[[], tuple[int, int]] | None = None):
+        super().__init__(G)
+        self.type_tampon = type_tampon
+        self.memoire = memoire
+        env = os.environ.get("LUMEN_GGML_LIBRE_CARTE", "").strip()
+        self.libre_min = int(env) << 20 if env.isdigit() else LIBRE_CARTE
+
+    def _place(self, taille: int) -> bool:
+        return self.memoire is None or self.memoire()[0] - taille >= self.libre_min
+
+    def prendre(self, octets: int) -> _BlocCarte:
+        taille = (max(octets, 1) + BOURRAGE_CARTE + ALIGNEMENT_CARTE - 1) // ALIGNEMENT_CARTE * ALIGNEMENT_CARTE
+        with self.verrou:
+            pile = self.libres.get(taille)
+            if pile:
+                self.octets_libres -= taille
+                return pile.pop()
+        if not self._place(taille):
+            self.vider()                                 # blocs libres d'autres tailles : rendus à la carte
+            if not self._place(taille):
+                raise MemoryError(f"carte : {taille / 2**20:.0f} Mio de plus laisseraient moins de "
+                                  f"{self.libre_min >> 20} Mio libres")
+        try:
+            return _BlocCarte(self.G, self.type_tampon, taille)
+        except MemoryError:
+            self.vider()
+            return _BlocCarte(self.G, self.type_tampon, taille)      # un dernier essai
+
+    def rendre(self, bloc) -> None:
+        with self.verrou:
+            if self.octets_libres + bloc.octets <= RESERVE_CARTE_MAX:
+                self.libres.setdefault(bloc.octets, []).append(bloc)
+                self.octets_libres += bloc.octets
+                return
+        self.liberer(bloc)
+
+
+class AreneCarte:
+    """Poids copiés sur la carte : un tampon (marqué « poids » pour l'ordonnanceur) découpé à la suite, jamais rendu
+    morceau par morceau (les poids vivent autant que le modèle). Un tampon par appel de `reserver` (la place prévue
+    par la répartition, carte.py) ; ce qui n'y tient plus prend un tampon à part. place() rend (tampon, adresse)."""
+
+    def __init__(self, G, type_tampon: int):
+        self.G, self.type_tampon = G, type_tampon
+        self.tampons: list[int] = []
+        self.tampon = None
+        self.base = self.fin = self.suivant = 0
+        self.octets = 0                                  # octets placés
+
+    def _nouveau(self, octets: int) -> int:
+        t = self.G.ggml_backend_buft_alloc_buffer(self.type_tampon, octets)
+        if not t:
+            raise MemoryError(f"carte : arène de {octets / 2**30:.2f} Gio refusée")
+        self.G.ggml_backend_buffer_set_usage(t, L.GGML_BACKEND_BUFFER_USAGE_WEIGHTS)
+        self.tampons.append(t)
+        return t
+
+    def reserver(self, octets: int) -> None:
+        """Un tampon de `octets` pour les poids qui suivent (les places de l'ancien tampon restent prises)."""
+        self.tampon = self._nouveau(int(octets))
+        self.base = self.suivant = int(self.G.ggml_backend_buffer_get_base(self.tampon))
+        self.fin = self.base + int(octets)
+
+    def place(self, octets: int) -> tuple[int, int]:
+        besoin = (int(octets) + BOURRAGE_CARTE + ALIGNEMENT_CARTE - 1) // ALIGNEMENT_CARTE * ALIGNEMENT_CARTE
+        if self.tampon is None or self.suivant + besoin > self.fin:
+            t = self._nouveau(besoin)                    # hors de la place prévue : un tampon à part
+            self.octets += besoin
+            return t, int(self.G.ggml_backend_buffer_get_base(t))
+        adresse = self.suivant
+        self.suivant += besoin
+        self.octets += besoin
+        return self.tampon, adresse
+
+    def __del__(self):
+        try:
+            for t in self.tampons:
+                self.G.ggml_backend_buffer_free(t)
+            self.tampons = []
+        except Exception:                                # fin de l'interpréteur
+            pass
+
+
 class Stockage:
     """
     Mémoire d'un seul tenant pour des tenseurs : adresse, octets, tampon ggml. Soit un bloc de la réserve (rendu à la
@@ -440,17 +592,31 @@ class Stockage:
     la mort du Stockage. ecrivain : dernier Travail qui écrit ici (une lecture par le Python l'attend). extra : le
     tensor->extra que ggml donne aux tenseurs de ce tampon (poids réarrangés : leur format entrelacé), remis à chaque
     rebranchement d'un graphe rejoué ; 0 ailleurs.
+    Sur la carte (puce = 1) : un bloc de la ReserveCarte (`reserve` est alors elle), ou une place d'une AreneCarte
+    (`dans` = (tampon, adresse), gardée vivante par `externe`). Les octets ne se lisent et ne s'écrivent que par
+    lire et ecrire (ggml_backend_tensor_get / _set), jamais par vue_hote.
     """
-    __slots__ = ("bloc", "adresse", "octets", "tampon", "garde", "ecrivain", "extra", "_reserve", "__weakref__")
+    __slots__ = ("bloc", "adresse", "octets", "tampon", "garde", "ecrivain", "extra", "puce", "cache", "_reserve",
+                 "__weakref__")
 
     def __init__(self, reserve: Reserve, octets: int, *, zero: bool = False, externe=None, adresse: int = 0,
-                 type_tampon: int | None = None):
+                 type_tampon: int | None = None, dans: tuple[int, int] | None = None):
         self._reserve = reserve
         self.ecrivain = None
         self.garde = externe
         self.extra = 0
         self.bloc = None
-        if type_tampon is not None:
+        self.puce = 1 if isinstance(reserve, ReserveCarte) else 0
+        self.cache = 0                  # cache KV (CalculGgml.cache_kv) : 1 tant que rien n'y est écrit, puis 2
+        if dans is not None:                             # place dans un tampon d'autrui (arène de la carte)
+            self.tampon, self.adresse = dans
+            self.octets = octets
+        elif self.puce:
+            self.bloc = reserve.prendre(octets)
+            self.adresse, self.octets, self.tampon = self.bloc.adresse, octets, self.bloc.tampon
+            if zero:
+                reserve.G.ggml_backend_buffer_clear(self.tampon, 0)
+        elif type_tampon is not None:
             self.tampon = reserve.G.ggml_backend_buft_alloc_buffer(type_tampon, max(int(octets), 1))
             if not self.tampon:
                 raise MemoryError(f"ggml : tampon {reserve.G.ggml_backend_buft_name(type_tampon).decode()} de "
@@ -471,16 +637,84 @@ class Stockage:
             t.attendre()
 
     def vue_hote(self, decalage: int = 0, octets: int | None = None) -> np.ndarray:
-        """Les octets en RAM (tableau np.uint8 sans copie)."""
+        """Les octets en RAM (tableau np.uint8 sans copie). Pas pour un Stockage de la carte : voir lire."""
+        if self.puce:
+            raise ErreurCalcul("vue_hote d'un tenseur rangé sur la carte (passer par Stockage.lire)")
         n = self.octets - decalage if octets is None else octets
         return np.ctypeslib.as_array((ctypes.c_uint8 * n).from_address(self.adresse + decalage))
+
+    def _tenseur_octets(self, ctx, decalage: int, octets: int) -> int:
+        """Un tenseur I8 de `octets` octets posé à `decalage` dans ce tampon (pour ggml_backend_tensor_get / _set)."""
+        G = self._reserve.G
+        t = G.ggml_new_tensor_1d(ctx, L.GGML_TYPE_I8, octets)
+        if G.ggml_backend_tensor_alloc(self.tampon, t, self.adresse + decalage) != L.GGML_STATUS_SUCCESS:
+            raise ErreurCalcul("ggml_backend_tensor_alloc a refusé une lecture ou une écriture de la carte")
+        return t
+
+    def lire(self, decalage: int = 0, octets: int | None = None) -> np.ndarray:
+        """Les octets (np.uint8) : une vue sans copie en RAM, une copie depuis la carte (ggml_backend_tensor_get).
+        L'appelant attend d'abord l'écrivain (attendre)."""
+        n = self.octets - decalage if octets is None else int(octets)
+        if not self.puce:
+            return self.vue_hote(decalage, n)
+        sortie = np.empty(max(n, 1), np.uint8)
+        if n:
+            G = self._reserve.G
+            ctx = G.ggml_init(L.ggml_init_params(mem_size=G.ggml_tensor_overhead() + 256, mem_buffer=None,
+                                                 no_alloc=True))
+            try:
+                G.ggml_backend_tensor_get(self._tenseur_octets(ctx, decalage, n), sortie.ctypes.data, 0, n)
+            finally:
+                G.ggml_free(ctx)
+        return sortie[:n]
+
+    def ecrire(self, decalage: int, donnees: np.ndarray) -> None:
+        """Copie des octets (tableau contigu) à `decalage` : memmove en RAM, ggml_backend_tensor_set sur la carte.
+        L'appelant s'assure qu'aucun calcul en cours ne lit ni n'écrit ici."""
+        brut = np.ascontiguousarray(donnees).reshape(-1).view(np.uint8)
+        if not brut.size:
+            return
+        if decalage < 0 or decalage + brut.size > self.octets:
+            raise ValueError(f"ecrire : [{decalage}, {decalage + brut.size}) hors d'un stockage de {self.octets} "
+                             f"octets")
+        if not self.puce:
+            ctypes.memmove(self.adresse + decalage, brut.ctypes.data, brut.size)
+            return
+        G = self._reserve.G
+        ctx = G.ggml_init(L.ggml_init_params(mem_size=G.ggml_tensor_overhead() + 256, mem_buffer=None, no_alloc=True))
+        try:
+            G.ggml_backend_tensor_set(self._tenseur_octets(ctx, decalage, brut.size), brut.ctypes.data, 0, brut.size)
+        finally:
+            G.ggml_free(ctx)
+
+    def vers_carte(self, reserve_carte: "ReserveCarte") -> bool:
+        """Déplace ce Stockage (bloc de la réserve en RAM) sur la carte, contenu compris (rien à copier pour un cache
+        encore vierge : des zéros). C'est le même objet : les nœuds qui le lisent suivent. L'appelant a attendu tous
+        les calculs en cours (Moteur.synchroniser). Faux si la carte est pleine (il reste alors en RAM)."""
+        if self.puce or self.bloc is None:
+            return False
+        try:
+            bloc = reserve_carte.prendre(self.octets)
+        except MemoryError:
+            return False
+        ancien, reserve = self.bloc, self._reserve
+        hote = np.ctypeslib.as_array((ctypes.c_uint8 * self.octets).from_address(self.adresse))
+        self.bloc, self.adresse, self.tampon = bloc, bloc.adresse, bloc.tampon
+        self._reserve, self.puce = reserve_carte, 1
+        if self.cache == 1:
+            reserve_carte.G.ggml_backend_buffer_clear(bloc.tampon, 0)
+        else:
+            self.ecrire(0, hote)
+        del hote
+        reserve.rendre(ancien)
+        return True
 
     def __del__(self):
         try:
             if self.bloc is not None:
                 self._reserve.rendre(self.bloc)
                 self.bloc = None
-            elif self.tampon:
+            elif self.tampon and not isinstance(self.garde, AreneCarte):     # une place d'arène n'a rien à rendre
                 self._reserve.G.ggml_backend_buffer_free(self.tampon)
                 self.tampon = None
         except Exception:                                    # fin de l'interpréteur : ggml peut être déjà parti
@@ -501,7 +735,7 @@ class Noeud:
     de traçage (Rejouable).
     """
     __slots__ = ("ordre", "type", "ne", "nb", "forme", "op", "srcs", "stockage", "decalage", "poignee", "trace",
-                 "effet", "copie", "arg", "cout", "__weakref__")
+                 "effet", "copie", "arg", "cout", "puce", "poids", "__weakref__")
 
     def __init__(self, type_: int, forme: tuple, ne: tuple, nb: tuple):
         self.ordre = next(_ORDRE)
@@ -516,6 +750,8 @@ class Noeud:
         self.copie = False              # copie de srcs[0] (contigu, copier, convertir) : matérialisable par un cpy
         self.arg = -1
         self.cout = 4                   # tenseurs ggml que op crée au plus
+        self.puce = 0                   # carte : puce où ranger ce tenseur s'il est matérialisé (0 RAM, 1 carte)
+        self.poids = False              # poids du modèle (sa puce décide de celle des nœuds qui le lisent)
 
     @property
     def en_attente(self) -> bool:
@@ -523,6 +759,7 @@ class Noeud:
 
     def materialiser(self, stockage: Stockage, decalage: int, nb: tuple | None = None) -> None:
         self.stockage, self.decalage = stockage, decalage
+        self.puce = stockage.puce
         if nb is not None:
             self.nb = nb
         self.op, self.srcs = None, ()
@@ -749,16 +986,31 @@ class Construction:
         return gf
 
     def verifier(self, gf: int) -> None:
-        """Chaque nœud est accepté par le backend (sinon ggml s'arrêterait au calcul)."""
-        G, be = self.G, self.m.be
+        """Chaque nœud est accepté par le backend (sinon ggml s'arrêterait au calcul). Avec une carte : un nœud rangé
+        dans un tampon de la carte (destination d'une copie, set_rows sur un cache de la carte, vue d'un tenseur de la
+        carte) doit être pris en charge par la carte, les autres par le processeur ou la carte."""
+        G, be, carte = self.G, self.m.be, self.m.be_carte
         for i in range(G.ggml_graph_n_nodes(gf)):
             t = G.ggml_graph_node(gf, i)
-            if not G.ggml_backend_supports_op(be, t):
-                s = struct(t)
-                op = G.ggml_op_desc(t).decode()
-                types = [G.ggml_type_name(struct(x).type).decode() for x in s.src if x]
-                raise ErreurCalcul(f"opération ggml {op} non prise en charge par le processeur (types {types}, "
-                                   f"forme {list(s.ne)})")
+            s = struct(t)
+            if carte:
+                tampon = struct(s.view_src).buffer if s.view_src else s.buffer
+                if tampon and self.m.est_sur_carte(tampon):
+                    if G.ggml_backend_supports_op(carte, t):
+                        continue
+                    puce = "la carte"
+                elif G.ggml_backend_supports_op(be, t) or G.ggml_backend_supports_op(carte, t):
+                    continue
+                else:
+                    puce = "le processeur ni la carte"
+            elif G.ggml_backend_supports_op(be, t):
+                continue
+            else:
+                puce = "le processeur"
+            op = G.ggml_op_desc(t).decode()
+            types = [G.ggml_type_name(struct(x).type).decode() for x in s.src if x]
+            raise ErreurCalcul(f"opération ggml {op} non prise en charge par {puce} (types {types}, forme "
+                               f"{list(s.ne)})")
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -797,10 +1049,12 @@ def _brancher_journal(G, moteur) -> object:
 # Le moteur
 
 class Moteur:
-    """La bibliothèque, le backend processeur, l'ordonnanceur, le fil de calcul et la réserve de mémoire."""
+    """La bibliothèque, le backend processeur (et celui de la carte), l'ordonnanceur, le fil de calcul et les réserves
+    de mémoire. carte : « cuda » pour calculer aussi sur une carte NVIDIA ; si elle manque (bibliothèque, pilote,
+    aucune carte), le moteur reste sur le processeur et `raison_carte` dit pourquoi."""
 
-    def __init__(self, fils: int | None = None):
-        G = self.G = L.charger()
+    def __init__(self, fils: int | None = None, carte: str | None = None):
+        G = self.G = L.charger(L.dossier_pour(carte) if carte else None)
         G.backend("cpu")
         self.messages: list[str] = []
         self._journal = _brancher_journal(G, self)
@@ -815,14 +1069,30 @@ class Moteur:
             if code < L.GGML_TYPE_COUNT:
                 self.blocs[code] = (int(G.ggml_blck_size(code)), int(G.ggml_type_size(code)))
         self.reserve = Reserve(G)
+        # Carte graphique (lot P3) : backend, type de tampon, réserve et arène ; None sans carte
+        self.be_carte = self.dev_carte = self.buft_carte = None
+        self.reserve_carte: ReserveCarte | None = None
+        self.arene_carte: AreneCarte | None = None
+        self.nom_carte = ""
+        self.raison_carte = "" if carte else "processeur seulement"
+        self.puce_courante = 0          # puce du dernier poids lu par le Python (caches KV : CalculGgml.cache_kv)
+        if carte:
+            self._brancher_carte(carte)
         self.fils = 0                   # fils d'un graphe de génération (un jeton : borné par la mémoire)
         self.fils_lecture = 0           # fils d'un graphe qui lit un lot de jetons (prompt : borné par le calcul)
         self._fils_actifs = 0           # réglage courant du backend (changé dans le fil de calcul seulement)
         self.reservoir = None
         self._taille_reservoir = 0
-        self._backends = (ctypes.c_void_p * 1)(self.be)
+        if self.be_carte:
+            self._backends = (ctypes.c_void_p * 2)(self.be_carte, self.be)
+            hote = G.ggml_backend_dev_host_buffer_type(self.dev_carte)
+            self._bufts = (ctypes.c_void_p * 2)(self.buft_carte,
+                                                hote or G.ggml_backend_get_default_buffer_type(self.be))
+        else:
+            self._backends = (ctypes.c_void_p * 1)(self.be)
+            self._bufts = None
         self.taille_sched = TAILLE_ORDONNANCEUR
-        self.sched = G.ggml_backend_sched_new(self._backends, None, 1, self.taille_sched, False, True)
+        self.sched = self.nouvel_ordonnanceur(self.taille_sched)
         self.travailleur = Travailleur()
         self.travailleur.start()
         self.trace_courante = 0
@@ -837,6 +1107,85 @@ class Moteur:
         self.budget_rearrange: int | None = None     # octets au plus (None : fixé au premier poids, voir rearranger)
         self.memoire = "rapide"         # mode de mémoire du moteur (CalculGgml.regler_memoire) : borne ce budget
         self.regler_fils(fils or fils_par_defaut())
+
+    # ---------- carte graphique (lot P3)
+
+    def _brancher_carte(self, nom: str) -> None:
+        """Charge le module ggml-<nom>, prend la première carte qu'il voit et son backend. En cas d'échec : rien
+        (le moteur reste sur le processeur), raison_carte dit pourquoi et un avertissement part sur stderr."""
+        G = self.G
+        try:
+            reg = G.backend(nom, puce=True)
+        except L.GgmlIndisponible as e:
+            return self._sans_carte(f"module ggml-{nom} absent ou pas chargeable ({e})")
+        dev = None
+        for i in range(G.ggml_backend_dev_count()):
+            d = G.ggml_backend_dev_get(i)
+            if (G.ggml_backend_dev_type(d) == L.GGML_BACKEND_DEVICE_TYPE_GPU
+                    and G.ggml_backend_dev_backend_reg(d) == reg):
+                dev = d
+                break
+        if dev is None:
+            return self._sans_carte(f"ggml-{nom} ne voit aucune carte (pilote absent ou trop ancien ?)")
+        be = G.ggml_backend_dev_init(dev, None)
+        if not be:
+            return self._sans_carte(f"ggml-{nom} : la carte refuse de s'initialiser")
+        self.dev_carte, self.be_carte = dev, be
+        self.buft_carte = G.ggml_backend_dev_buffer_type(dev)
+        self.reserve_carte = ReserveCarte(G, self.buft_carte, self.memoire_carte)
+        self.arene_carte = AreneCarte(G, self.buft_carte)
+        self.nom_carte = (G.ggml_backend_dev_description(dev) or G.ggml_backend_dev_name(dev) or b"").decode()
+
+    def _sans_carte(self, raison: str) -> None:
+        self.raison_carte = raison
+        sys.stderr.write(f"[lumen] carte graphique indisponible : {raison} ; calcul sur le processeur seul\n")
+
+    def memoire_carte(self) -> tuple[int, int]:
+        """(libre, totale) en octets sur la carte (ggml_backend_dev_memory) ; (0, 0) sans carte."""
+        if self.dev_carte is None:
+            return 0, 0
+        libre, totale = ctypes.c_size_t(0), ctypes.c_size_t(0)
+        self.G.ggml_backend_dev_memory(self.dev_carte, ctypes.byref(libre), ctypes.byref(totale))
+        return int(libre.value), int(totale.value)
+
+    def octets_sur_carte(self, type_: int, ne: tuple) -> int:
+        """Octets qu'un tenseur prend dans un tampon de la carte : ggml-cuda complète les lignes quantifiées jusqu'à
+        un multiple de 512 valeurs (ggml_backend_buft_get_alloc_size)."""
+        G = self.G
+        ctx = G.ggml_init(L.ggml_init_params(mem_size=G.ggml_tensor_overhead() + 256, mem_buffer=None, no_alloc=True))
+        try:
+            t = G.ggml_new_tensor_4d(ctx, type_, *ne)
+            return int(G.ggml_backend_buft_get_alloc_size(self.buft_carte, t))
+        finally:
+            G.ggml_free(ctx)
+
+    def est_sur_carte(self, tampon: int) -> bool:
+        return self.buft_carte is not None and self.G.ggml_backend_buffer_get_type(tampon) == self.buft_carte
+
+    def nouvel_ordonnanceur(self, taille: int) -> int:
+        """Un ggml_backend_sched sur les backends du moteur (la carte d'abord, s'il y en a une), sans copies
+        parallèles, avec le déchargement des gros produits vers la carte (op_offload)."""
+        sched = self.G.ggml_backend_sched_new(self._backends, self._bufts, len(self._backends), taille, False, True)
+        if not sched:
+            raise ErreurCalcul("ggml_backend_sched_new a échoué")
+        return sched
+
+    def marquer_poids(self, S: Stockage) -> None:
+        """Avec une carte : le tampon d'un poids est marqué « poids » (l'ordonnanceur calcule là où il est)."""
+        if self.be_carte is not None and S.tampon:
+            self.G.ggml_backend_buffer_set_usage(S.tampon, L.GGML_BACKEND_BUFFER_USAGE_WEIGHTS)
+
+    def _rangeable_sur_carte(self, n: Noeud) -> bool:
+        """Un tenseur matérialisé peut-il aller sur la carte ? Types flottants seulement, et pour une copie (cpy), une
+        source que ggml-cuda sait copier vers ce type (sinon ggml s'arrêterait)."""
+        if self.reserve_carte is None or n.puce == 0 or n.type not in (L.GGML_TYPE_F32, L.GGML_TYPE_F16,
+                                                                     L.GGML_TYPE_BF16):
+            return False
+        if n.copie and n.srcs:
+            s = n.srcs[0].type
+            return s in (L.GGML_TYPE_F32, L.GGML_TYPE_F16, L.GGML_TYPE_BF16) or (s == L.GGML_TYPE_Q8_0
+                                                                               and n.type == L.GGML_TYPE_F32)
+        return True
 
     # ---------- fils
 
@@ -977,6 +1326,7 @@ class Moteur:
         n.stockage.attendre()
         G = self.G
         S = Stockage(self.reserve, octets, type_tampon=self.type_rearrange)
+        self.marquer_poids(S)                            # carte : un poids réarrangé se calcule sur le processeur
         ctx = G.ggml_init(L.ggml_init_params(mem_size=G.ggml_tensor_overhead() * 2 + 1024, mem_buffer=None,
                                              no_alloc=True))
         try:
@@ -1039,6 +1389,10 @@ class Moteur:
         n = Noeud(type_, forme, ne, nb if nb is not None else self.nb_contigu(type_, ne))
         n.op, n.srcs, n.cout, n.effet, n.copie = op, tuple(srcs), cout, effet, copie
         n.trace = self.trace_courante
+        if self.be_carte is not None and n.srcs:         # affinité : la puce des poids lus, sinon la plus haute
+            poids = [s.puce for s in n.srcs if s.poids]
+            n.puce = max(poids) if poids else max(s.stockage.puce if s.stockage is not None else s.puce
+                                                  for s in n.srcs)       # (un cache a pu passer sur la carte)
         if effet and self._effets_trace is not None:
             self._effets_trace.append(n)
         return Tenseur(n)
@@ -1071,7 +1425,15 @@ class Moteur:
 
         return self.noeud(x.type, forme, op, (x,), nb=nb, cout=2)
 
-    def allouer(self, octets: int, zero: bool = False) -> Stockage:
+    def allouer(self, octets: int, zero: bool = False, puce: int = 0) -> Stockage:
+        """Un Stockage neuf, en RAM ou (puce = 1, s'il y a une carte) sur la carte ; carte pleine : en RAM."""
+        if puce and self.reserve_carte is not None:
+            try:
+                return Stockage(self.reserve_carte, int(octets), zero=zero)
+            except MemoryError as e:
+                if not getattr(self, "_carte_pleine", False):
+                    self._carte_pleine = True
+                    sys.stderr.write(f"[lumen] {e} : tenseurs suivants en RAM\n")
         return Stockage(self.reserve, int(octets), zero=zero)
 
     def externe(self, octets: int, adresse: int, garde) -> Stockage:
@@ -1113,6 +1475,7 @@ class Moteur:
                     if n.stockage is not None:
                         n.stockage.attendre()
             return None
+        self.puce_courante = 0
         graphe, _ = self.sous_graphe(demandes)
         ids_demandes = {id(n) for n in demandes}
         a_garder = {id(n) for n in graphe
@@ -1123,7 +1486,7 @@ class Moteur:
             for n in graphe:
                 if n.copie and id(n) in a_garder:
                     # copie directe vers son Stockage (contigu, copier, convertir) : un seul cpy
-                    S = self.allouer(max(self.octets(n.type, n.ne), 1))
+                    S = self.allouer(max(self.octets(n.type, n.ne), 1), puce=self._rangeable_sur_carte(n))
                     t = b.G.ggml_cpy(b.ctx, b.de(n.srcs[0]), b.destination(n, S))
                     b.t[id(n)] = t
                     b.noeuds.append(n)
@@ -1169,7 +1532,7 @@ class Moteur:
         if racine in b.feuilles:
             S, dec = b.feuilles[racine]
             return (n, S, dec + offs, None)
-        S = self.allouer(max(self.octets(n.type, n.ne), 1))
+        S = self.allouer(max(self.octets(n.type, n.ne), 1), puce=self._rangeable_sur_carte(n))
         d = b.destination(n, S)
         b.racines.append(b.G.ggml_cpy(b.ctx, t, d))
         return (n, S, 0, self.nb_contigu(n.type, n.ne))
@@ -1183,7 +1546,7 @@ class Moteur:
             G.ggml_backend_sched_free(self.sched)
             while self.taille_sched < n:
                 self.taille_sched *= 2
-            self.sched = G.ggml_backend_sched_new(self._backends, None, 1, self.taille_sched, False, True)
+            self.sched = self.nouvel_ordonnanceur(self.taille_sched)
         G.ggml_backend_sched_reset(self.sched)
         if not G.ggml_backend_sched_alloc_graph(self.sched, gf):
             raise ErreurCalcul("allocation du graphe refusée (mémoire ?)")
@@ -1205,6 +1568,8 @@ class Moteur:
         self.travailleur.file.put(None)
         self._sonde = None
         self.reserve.vider()
+        if self.reserve_carte is not None:
+            self.reserve_carte.vider()
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -1266,6 +1631,7 @@ class Trace:
         self.alloue = False
         self.ecrits: set[int] = set()              # arguments écrits sur place (set_rows)
         self.n_noeuds = 0
+        self.appels = 0                            # appels de ce graphe (les deux premiers : tracé, puis CUDA graph)
         self.lot = False                           # lit un lot de jetons : fils de lecture (Moteur.est_un_lot)
 
     def liberer(self):
@@ -1286,17 +1652,38 @@ class Rejouable:
         self.traces: dict[tuple, Trace] = {}
         self.appels = 0
         self.tracages = 0
+        self.chauffe = False             # le dernier appel a tracé un graphe ou capturé son CUDA graph
 
     def __call__(self, *args):
         feuilles: list[Noeud] = []
         constantes: list = []
         squelette = aplatir(args, feuilles, constantes)
-        sig = (squelette, tuple(constantes), tuple((n.type, n.ne, n.nb) for n in feuilles))
-        trace = self.traces.get(sig)
+        if self.m.be_carte is not None:
+            # carte : arguments matérialisés d'abord ; leur puce, et pour ceux de la carte leur adresse, entrent dans la
+            # signature. ggml_backend_sched numérote chaque morceau du graphe à l'allocation, et ggml-cuda rejoue
+            # alors son CUDA graph capturé sans plus rien vérifier : un tenseur de la carte rebranché ailleurs serait lu
+            # et écrit à l'ANCIENNE adresse. Une adresse neuve (caches et états d'une nouvelle requête) donne donc un
+            # graphe neuf ; d'un jeton à l'autre, caches et états sont écrits sur place et l'adresse ne change pas.
+            attente = [n for n in feuilles if n.en_attente]
+            if attente:
+                self.m.calculer(attente, attendre=False)
+            sig = (squelette, tuple(constantes),
+                   tuple((n.type, n.ne, n.nb, n.stockage.puce, n.stockage.adresse + n.decalage if n.stockage.puce else 0)
+                         for n in feuilles))
+        else:
+            sig = (squelette, tuple(constantes), tuple((n.type, n.ne, n.nb) for n in feuilles))
+        trace = self.traces.pop(sig, None)
         if trace is None:
             trace = self._tracer(squelette, constantes, feuilles)
-            self.traces[sig] = trace
+            if len(self.traces) >= TRACES_MAX:               # la plus ancienne (un palier de cache dépassé…) part
+                self.m.synchroniser()
+                self.traces.pop(next(iter(self.traces))).liberer()
+        self.traces[sig] = trace                             # en dernier : l'ordre du dict est celui des usages
         self.appels += 1
+        trace.appels += 1
+        # appel « de chauffe » : graphe tracé et alloué (1er appel), ou CUDA graph capturé (2e) ; plus lent qu'un
+        # appel ordinaire, il ne doit pas servir de mesure (réglage du MTP, speculation.Reglage)
+        self.chauffe = trace.appels <= 2
         return self._lancer(trace, feuilles)
 
     def liberer(self):
@@ -1325,6 +1712,7 @@ class Rejouable:
         for i, n in enumerate(feuilles):
             p = Noeud(n.type, n.forme, n.ne, n.nb)
             p.arg, p.trace = i, ident
+            p.puce, p.poids = (n.stockage.puce if n.stockage is not None else n.puce), n.poids    # affinités
             places.append(p)
         # reconstruire() refait la structure des arguments (les Poids redeviennent des PoidsGgml)
         args_feuilles = list(reversed([Tenseur(p) for p in places]))
@@ -1356,8 +1744,15 @@ class Rejouable:
                 if n.effet:
                     b.racines.append(t)
             trace.args = [b.base_args.get(i, 0) for i in range(len(places))]
+            ordre = {r: n.ordre for n in graphe if n.effet for r in (b.t[id(n)],)}
             for n in sorties:
+                avant = len(b.racines)
                 trace.sorties.append(self._plan_sortie(b, trace, n, places))
+                for r in b.racines[avant:]:
+                    ordre[r] = n.ordre
+            # chaque copie de sortie juste après sa source (et non toutes à la fin) : l'allocateur libère ces tenseurs
+            # au fur et à mesure (vérification MTP du 27B : 140 Mio de moins sur la carte par graphe)
+            b.racines.sort(key=lambda r: ordre.get(r, -1))
             gf = b.graphe()
             b.verifier(gf)
             trace.lot = m.est_un_lot(gf)
@@ -1373,7 +1768,7 @@ class Rejouable:
             if s.op == L.GGML_OP_SET_ROWS and s.view_src in b.args:
                 trace.ecrits.add(b.args[s.view_src])
         taille = G.ggml_graph_size(gf) + G.ggml_graph_n_nodes(gf) + 64
-        trace.sched = G.ggml_backend_sched_new(m._backends, None, 1, taille, False, True)
+        trace.sched = m.nouvel_ordonnanceur(taille)
         return trace
 
     def _plan_sortie(self, b: Construction, trace: Trace, n: Noeud, places: list[Noeud]) -> tuple:
@@ -1391,11 +1786,13 @@ class Rejouable:
         if racine in b.feuilles:
             S, dec = b.feuilles[racine]
             return ("constante_vue", S, dec + offs, n.type, n.forme, n.nb)
-        # copie vers une destination rebranchable (Stockage neuf à chaque appel)
+        # copie vers une destination rebranchable (Stockage neuf à chaque appel), toujours en RAM : avec une carte, un
+        # tampon de la carte ne se rebranche jamais (CUDA graphs, voir _lancer) ; le cpy vers la RAM se fait dans un
+        # morceau du processeur, hors du graphe capturé
         octets = max(self.m.octets(n.type, n.ne), 1)
         d = b.G.ggml_new_tensor_4d(b.ctx, n.type, *n.ne)
         b.racines.append(b.G.ggml_cpy(b.ctx, t, d))
-        return ("copie", d, octets, n.type, n.forme)
+        return ("copie", d, octets, n.type, n.forme, 0)
 
     # ---------- appel
 
@@ -1436,8 +1833,10 @@ class Rejouable:
                 _, S, dec, type_, forme, nb = s
                 sorties_n.append(m.feuille(type_, forme, S, dec, nb))
             else:
-                _, d, octets, type_, forme = s
-                S = m.allouer(octets)
+                _, d, octets, type_, forme, puce = s
+                S = m.allouer(octets, puce=puce)
+                if S.puce != puce:                   # carte pleine : le graphe a rangé ce cpy sur la carte
+                    raise ErreurCalcul("rejouable : plus de place sur la carte pour une sortie du graphe")
                 garde.append(S)
                 nouveaux.append((S, d))
                 if trace.adresses.get(d) != S.adresse:

@@ -145,17 +145,20 @@ class Reglage:
         self.t_verif[1] = t if 1 not in self.t_verif else 0.8 * self.t_verif[1] + 0.2 * t
         self.mesures[1] = self.mesures.get(1, 0) + 1
 
-    def noter(self, propose: int, accepte: int, t_brouillon: float, t_verif: float) -> None:
-        """Un tour : `propose` jetons de brouillon, `accepte` gardés ; temps du brouillon et de la vérification."""
+    def noter(self, propose: int, accepte: int, t_brouillon: float, t_verif: float, mesure: bool = True) -> None:
+        """Un tour : `propose` jetons de brouillon, `accepte` gardés ; temps du brouillon et de la vérification.
+        mesure=False (vérification « de chauffe » : graphe rejoué tracé ou capturé, voir Architecture.chauffe) :
+        l'acceptation compte, pas les temps, qui fausseraient longtemps la moyenne glissante."""
         if propose < 1:
             return
         self.succes = self.succes * OUBLI + accepte
         self.echecs = self.echecs * OUBLI + (1 if accepte < propose else 0)
-        par_etape = t_brouillon / propose
-        self.t_brouillon = par_etape if self.t_brouillon is None else 0.8 * self.t_brouillon + 0.2 * par_etape
-        T = propose + 1
-        self.t_verif[T] = t_verif if T not in self.t_verif else 0.8 * self.t_verif[T] + 0.2 * t_verif
-        self.mesures[T] = self.mesures.get(T, 0) + 1
+        if mesure:
+            par_etape = t_brouillon / propose
+            self.t_brouillon = par_etape if self.t_brouillon is None else 0.8 * self.t_brouillon + 0.2 * par_etape
+            T = propose + 1
+            self.t_verif[T] = t_verif if T not in self.t_verif else 0.8 * self.t_verif[T] + 0.2 * t_verif
+            self.mesures[T] = self.mesures.get(T, 0) + 1
         self.proposes += propose
         self.acceptes += accepte
         self.tours += 1

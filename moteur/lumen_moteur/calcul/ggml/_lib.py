@@ -35,7 +35,7 @@ from pathlib import Path
 
 ETIQUETTE_GGML = "v1.1.1"
 COMMIT_GGML = "bb877c0c51f38c52ee2d5e41d58e3d0c20f3fed4"
-EMPREINTE_ENTETES = "6852a220c26930fdc94b75cbe81e71d68ce6883f5b1de90074449117946cc09a"
+EMPREINTE_ENTETES = "f159cbb8ca65cc8c99f994908b8cc0a101f8bc60e6db3b9220e5aae97f86132c"
 
 # -------------------------------------------------------------------------------------------------------------- constantes (#define entiers)
 
@@ -1134,6 +1134,9 @@ def _fichier_bib(dossier: Path, nom: str) -> Path | None:
 
 
 def dossiers_candidats() -> list[Path]:
+    """LUMEN_GGML_LIB s'il est donné ; sinon build-<système>-<arch>, puis les autres build-<système>-* — en tête, avec
+    LUMEN_CALCUL=ggml-<carte> (ggml-cuda…), le dossier de cette carte (build-<système>-<arch>-<carte>) : tout le
+    processus charge alors le même jeu de bibliothèques, processeur compris (jamais deux ggml-base différentes)."""
     env = os.environ.get(VARIABLE, "").strip()
     if env:
         p = Path(env).expanduser()
@@ -1141,12 +1144,23 @@ def dossiers_candidats() -> list[Path]:
     s, a = systeme()
     racine = MOTEUR / "ggml"
     d = [racine / f"build-{s}-{a}"]
+    calcul = os.environ.get("LUMEN_CALCUL", "").strip().lower()
+    if calcul.startswith("ggml-") and calcul[5:] in PUCES_GRAPHIQUES:
+        d.insert(0, racine / f"build-{s}-{a}-{calcul[5:]}")
     d += [p for p in sorted(racine.glob(f"build-{s}-*")) if p not in d]
     return d
 
 
 def trouver() -> Path | None:
     return next((d for d in dossiers_candidats() if _fichier_bib(d, "ggml-base") and _fichier_bib(d, "ggml")), None)
+
+
+def dossier_pour(nom: str) -> Path | None:
+    """Le premier dossier candidat qui a ggml-base, ggml ET le module ggml-<nom> (une carte : cuda, vulkan…) ; None
+    sinon (charger() prend alors le dossier ordinaire, et le moteur reste sur le processeur)."""
+    pre, ext = _prefixe_ext()
+    return next((d for d in dossiers_candidats() if _fichier_bib(d, "ggml-base") and _fichier_bib(d, "ggml")
+                 and (d / f"{pre}ggml-{nom}{ext}").exists()), None)
 
 
 def raison() -> str:
@@ -1232,10 +1246,16 @@ class Ggml:
             else:
                 raise GgmlIndisponible(f"aucun module « {nom} » utilisable dans {self.dossier} "
                                        f"(variantes : {scores or 'aucune'})")
+            # ouvert d'abord par ctypes, qui cherche ses dépendances dans son dossier (cudart, cuBLAS… à côté de
+            # ggml-cuda.dll) ; ggml_backend_load (LoadLibraryW sous Windows, qui ne le fait pas) le retrouve chargé
+            try:
+                module = ctypes.CDLL(str(chemin))
+            except OSError as e:
+                raise GgmlIndisponible(f"{chemin.name} pas chargeable : {e}") from e
             reg = self.ggml_backend_load(str(chemin).encode())
             if not reg:
                 raise GgmlIndisponible(f"ggml_backend_load a refusé {chemin}")
-            self.modules[nom] = ctypes.CDLL(str(chemin))
+            self.modules[nom] = module
             self.regs[nom] = reg
             if nom == "cpu":
                 for f, (res, args, entete) in FONCTIONS.items():

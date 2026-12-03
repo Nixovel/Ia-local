@@ -71,7 +71,7 @@ from typing import Any, Sequence
 import numpy as np
 
 from ..catalogue import ModeleNonPrisEnCharge
-from . import Architecture, EtatCouches, Plan, anticipation, inscrire
+from . import Architecture, EtatCouches, Plan, anticipation, inscrire, rejeu_ggml_permis
 
 ARCH = "gemma4"
 MORCEAU = 512                 # jetons lus par passe : borne la mémoire de la lecture du prompt et les caches à fenêtre
@@ -86,6 +86,11 @@ MORCEAU_PUCE = 1024
 MORCEAU_PUCE_EXPERTS = 2048
 RELAIS_PUCE = 6
 REJEU_PUCE = False            # jeton de génération par F.rejouable sur F-mlx puce (voir Gemma4.charger)
+REJEU_GGML = True             # jeton de génération par F.rejouable sur F-ggml (processeur et carte, lot P3) : le graphe
+                              # d'un jeton n'est plus reconstruit en Python (≈ 1 600 nœuds) et, sur la carte, il devient
+                              # un CUDA graph (voir multiplateforme.md, P3)
+REJEU_PALIER = 1024           # rejeu : les caches linéaires sont lus jusqu'au palier qui suit la position (un graphe par
+                              # palier) au lieu de toute leur capacité (32 768 places sous Lumen)
 # Jeton de génération à étapes fusionnées (lot O3b, F.noyau « gemma4_qkv », « gemma4_apres_attention », « gemma4_fin »,
 # « routeur_topk ») : ≈ 16 lancements par couche au lieu de ≈ 42 sur F-mlx puce. Les noyaux calculent chaque ligne
 # comme un jeton seul ; FUSION_LIGNES = 1 tant que le MTP de Gemma 4 (lot M1) n'existe pas : pour lui, passer à 5 et
@@ -457,8 +462,9 @@ class Gemma4(Architecture):
         # mais PAS pris par défaut (REJEU_PUCE) : la passe ordinaire avec relais reste plus rapide (créneau puce du
         # 28/11/2026, A/B entrelacé, 2 300 jetons : 12B 15,09 jetons/s contre 14,89 ; 26B 36,9 contre 35,8).
         self._etape_rejouee = F.rejouable(self._etape)
-        self.rejouer = (REJEU_PUCE and getattr(F, "nom", "") == "mlx"
-                        and getattr(self._etape_rejouee, "actif", False))
+        self.rejouer = ((REJEU_PUCE and getattr(F, "nom", "") == "mlx" and getattr(self._etape_rejouee, "actif", False))
+                        or (REJEU_GGML and str(getattr(F, "nom", "")).startswith("ggml") and rejeu_ggml_permis()))
+        self._lu = None                               # rejeu : places lues des caches linéaires (voir _etape)
         # Jeton de génération à étapes fusionnées (lot O3b) : pris seulement si le backend fournit les quatre noyaux
         # (F-mlx puce, calcul/mlx/noyaux_fusion.py) ; sinon le chemin ordinaire, inchangé.
         replis = {"gemma4_qkv": self._qkv_repli, "gemma4_apres_attention": self._apres_repli,
@@ -665,18 +671,20 @@ class Gemma4(Architecture):
 
     # ---------- jeton de génération rejoué (F-mlx, lot O2)
 
-    def _etape(self, ids, pos, fenetre: list, caches: list):
+    def _etape(self, ids, pos, fenetre: list, caches: list, lu: int | None = None):
         """Un jeton de génération en pur graphe pour F.rejouable : ids et pos (1,) i32 ; fenetre = [places (1,),
-        positions des places (Cf,)] des caches à fenêtre circulaires ([] s'ils ont la capacité des globaux) ; tous les
-        caches lus en entier, de capacité fixe (l'attention ne lit que les clés visibles de pos). Rend (logits,
-        caches)."""
+        positions des places (Cf,)] des caches à fenêtre circulaires ([] s'ils ont la capacité des globaux) ; caches de
+        capacité fixe, lus en entier, ou (lu, constante de la signature) leurs `lu` premières places pour les caches
+        linéaires (l'attention ne lit que les clés visibles de pos). Rend (logits, caches)."""
         F, cfg = self.F, self.config
         caches = list(caches)
+        self._lu = lu
         x = F.scale(F.get_rows(self.plongements, ids), self.echelle_plongements)
         for l, c in enumerate(self.couches):
             kv = {"K": caches[2 * l], "V": caches[2 * l + 1]}
             x = self._couche(c, kv, x, pos, None, {}, rejeu=fenetre)
             caches[2 * l], caches[2 * l + 1] = kv["K"], kv["V"]
+        self._lu = None
         logits = F.lin(F.rms_norm(x, self.norme_finale, eps=cfg.eps), self.sortie)
         if cfg.softcap_final:
             logits = F.scale(F.tanh(F.scale(logits, 1.0 / cfg.softcap_final)), cfg.softcap_final)
@@ -695,7 +703,10 @@ class Gemma4(Architecture):
         F = self.F
 
         def lancer(ids, p, caches):
-            return self._etape_rejouee(ids, F.entree(np.array([p], dtype=np.int32)), self._fenetre_rejeu(p), caches)
+            # F-ggml : caches linéaires lus jusqu'au palier suivant (un graphe par palier) ; F-mlx : en entier
+            lu = (min(self.capacite, (p // REJEU_PALIER + 1) * REJEU_PALIER)
+                  if str(getattr(F, "nom", "")).startswith("ggml") else None)
+            return self._etape_rejouee(ids, F.entree(np.array([p], dtype=np.int32)), self._fenetre_rejeu(p), caches, lu)
 
         def ranger(e, caches):
             for l, kv in enumerate(e.couches):
@@ -732,7 +743,9 @@ class Gemma4(Architecture):
             places, pos_k = (rejeu[0], rejeu[1]) if c.a_fenetre and rejeu and cap < self.capacite else (pos, None)
             kv["K"] = F.set_rows(kv["K"], places, F.reshape(k, (T, Hkv * D)))
             kv["V"] = F.set_rows(kv["V"], places, F.reshape(v, (T, Hkv * Dv)))
-            K, V = F.reshape(kv["K"], (cap, Hkv, D)), F.reshape(kv["V"], (cap, Hkv, Dv))
+            lu = cap if pos_k is not None or self._lu is None else min(cap, self._lu)    # cache linéaire : `lu` places
+            K = F.reshape(kv["K"] if lu == cap else F.vue(kv["K"], 0, 0, lu), (lu, Hkv, D))
+            V = F.reshape(kv["V"] if lu == cap else F.vue(kv["V"], 0, 0, lu), (lu, Hkv, Dv))
             o = F.attention(q, K, V, echelle=1.0, causale=True, fenetre=cfg.fenetre if c.a_fenetre else None,
                             softcap=cfg.softcap_attention, pos_q=pos, pos_k=pos_k)
             return self._apres_attention(c, x, o, T)

@@ -208,9 +208,10 @@ class GenerateurLumen:
                         self.modele.retenir(etat, len(brouillon) + 1)
                         z = lv[-1]
                         break                             # la boucle du dessus s'arrête sur les NaN
+                    chauffe = bool(getattr(self.modele, "chauffe", False))      # graphe rejoué tracé : pas une mesure
                     acceptes, suivant = accepter(lv, brouillon, ech, rng)
                     self.modele.retenir(etat, 1 + len(acceptes))
-                    reg.noter(len(brouillon), len(acceptes), tb - ta, tc - tb)
+                    reg.noter(len(brouillon), len(acceptes), tb - ta, tc - tb, mesure=not chauffe)
                     for t in acceptes:
                         n += 1
                         yield t
@@ -219,7 +220,7 @@ class GenerateurLumen:
                 if np.isfinite(z).all():                  # jeton par jeton (pas de tête, plus de place, ou n = 0)
                     td = time.perf_counter()
                     z = np.array(self.modele.avancer([suivant], etat)[-1])
-                    if tete is not None:
+                    if tete is not None and not getattr(self.modele, "chauffe", False):
                         reg.noter_pas(time.perf_counter() - td)
         finally:
             dt = time.perf_counter() - t1

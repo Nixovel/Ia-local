@@ -53,6 +53,13 @@ class ArchitectureInconnue(ModeleNonPrisEnCharge):
     """Aucune classe pour ce general.architecture ; le message, en français, se montre tel quel."""
 
 
+def rejeu_ggml_permis() -> bool:
+    """Lot P3 : jeton de génération (et vérification MTP) rejoué sur F-ggml, sauf LUMEN_GGML_REJEU=0 (comparaisons,
+    repli en cas de doute). Lu au chargement du modèle."""
+    import os
+    return os.environ.get("LUMEN_GGML_REJEU", "").strip().lower() not in ("0", "non", "faux", "false", "no")
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # États
 
@@ -120,6 +127,8 @@ class Plan:
       experts_sur_cpu     experts calculés sur le processeur, le reste sur la carte
       mtp                 charger la tête MTP (couches « nextn ») si le modèle en a une (lot M1) ; False : ni ses poids
                           ni son cache KV (le serveur la coupe par --mtp non)
+      mtp_force           garder la tête MTP même là où elle ne paie pas d'ordinaire (--mtp oui) : sur F-ggml, quand la
+                          carte sert et que des couches restent sur le processeur, elle est coupée par défaut (lot P3)
     """
 
     contexte: int = 32768
@@ -129,6 +138,7 @@ class Plan:
     couches_sur_carte: int | None = None
     experts_sur_cpu: bool = False
     mtp: bool = True
+    mtp_force: bool = False
 
 
 # ---------------------------------------------------------------------------------------------------------------

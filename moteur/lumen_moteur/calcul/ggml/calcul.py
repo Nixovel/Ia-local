@@ -42,6 +42,8 @@ from __future__ import annotations
 import ctypes
 import math
 import mmap
+import os
+import sys
 from typing import Sequence
 
 import numpy as np
@@ -50,8 +52,9 @@ from ...quants import DECODEURS, decoder
 from ..interface import (APPARIEMENTS_GDN, EMPLACEMENTS, MODES_ROPE, Arene, InterfaceCalcul, Poids,
                          octets_attendus)
 from . import _lib as L
+from .carte import repartir
 from .graphe import (CODES_GGUF, NOMS_F, TYPES_F, Moteur, Noeud, Rejouable, Stockage, Tenseur, budget_rearrangement,
-                     rendre_pages)
+                     rendre_pages, retirer_pages)
 
 F32, F16, BF16, I32, Q8_0 = (L.GGML_TYPE_F32, L.GGML_TYPE_F16, L.GGML_TYPE_BF16, L.GGML_TYPE_I32, L.GGML_TYPE_Q8_0)
 _NP = {F32: np.float32, F16: np.float16, I32: np.int32}
@@ -142,7 +145,8 @@ def _table_de_lignes(nom: str) -> bool:
 
 
 class CalculGgml(InterfaceCalcul):
-    """Interface F sur ggml (processeur). Opérations décrites dans calcul/interface.py ; écarts dans l'en-tête."""
+    """Interface F sur ggml : processeur, ou (puce="cuda", lot P3) processeur et carte NVIDIA, les dernières couches
+    sur la carte (carte.py). Opérations décrites dans calcul/interface.py ; écarts dans l'en-tête."""
 
     nom = "ggml-cpu"
     puce = "cpu"
@@ -150,19 +154,36 @@ class CalculGgml(InterfaceCalcul):
 
     def __init__(self, puce: str = "cpu", fils: int | None = None, rearranger: bool = True, **_options):
         from .. import CalculIndisponible
-        if puce != "cpu":
-            raise CalculIndisponible(f"F-ggml sur « {puce} » : pas dans ce lot (cartes graphiques : lots P2 et P3 ; "
-                                     f"Metal : jamais sans créneau puce)")
+        if puce not in ("cpu", "cuda"):
+            raise CalculIndisponible(f"F-ggml sur « {puce} » : pas dans ce lot (Vulkan : lot P2 ; Metal : jamais sans "
+                                     f"créneau puce)")
         if not L.disponible():
             raise CalculIndisponible(f"F-ggml (processeur) : {L.raison()}")
-        self.m = Moteur(fils)
+        # Carte : si elle manque (module, pilote, aucune carte), le moteur reste sur le processeur (Moteur.raison_carte)
+        self.m = Moteur(fils, carte=puce if puce != "cpu" else None)
         self.G = self.m.G
+        self.sur_carte = self.m.be_carte is not None
+        self.repartition = None                             # carte.Repartition, au premier poids d'un modèle
         self._masques: dict = {}
         self._vdt: dict[str, str] = {}
-        # Poids réarrangés pour les noyaux du processeur (Moteur.rearranger) : LUMEN_GGML_REARRANGER=0 les coupe
+        # Poids réarrangés pour les noyaux du processeur (Moteur.rearranger) : LUMEN_GGML_REARRANGER=0 les coupe. Avec
+        # une carte, coupés sauf LUMEN_GGML_REARRANGER=1 : la copie coûte de la RAM, et un poids réarrangé ne part
+        # jamais sur la carte (la lecture des prompts y va avec une copie du poids, voir graphe.py).
         self.rearranger_actif = bool(rearranger) and self.m.type_rearrange is not None
+        if self.sur_carte and os.environ.get("LUMEN_GGML_REARRANGER", "").strip().lower() not in (
+                "1", "oui", "vrai", "true", "yes"):
+            self.rearranger_actif = False
         self._arrondis: dict[int, bool] = {}                # format → réarrangé arrondit comme l'ancien chemin
         self.memoire = "rapide"
+
+    def carte(self) -> dict:
+        """Où en est la carte : nom, raison si elle manque, répartition des couches, mémoire libre et occupée."""
+        libre, totale = self.m.memoire_carte()
+        return {"actif": self.sur_carte, "nom": self.m.nom_carte, "raison": self.m.raison_carte,
+                "repartition": self.repartition.vers_dict() if self.repartition else None,
+                "explication": self.repartition.explication() if self.repartition else "",
+                "octets_arene": self.m.arene_carte.octets if self.m.arene_carte else 0,
+                "libre": libre, "totale": totale}
 
     # ---------- réglages
 
@@ -310,7 +331,7 @@ class CalculGgml(InterfaceCalcul):
     def _lire(self, n: Noeud) -> np.ndarray:
         S, nd = n.stockage, len(n.forme)
         etendue = self.m.etendue(n)
-        brut = S.vue_hote(n.decalage, etendue)
+        brut = S.lire(n.decalage, etendue)                 # vue en RAM, copie depuis la carte
         if n.type == Q8_0:
             largeur = n.forme[-1]
             ligne = largeur // 32 * 34
@@ -392,9 +413,11 @@ class CalculGgml(InterfaceCalcul):
         else:                                           # mmap direct : aucune copie
             S = self.m.externe(brut.nbytes, brut.ctypes.data, brut)
             rearrangeable = True                        # copie réarrangée au premier produit (voir _pour_produit)
+            self.m.marquer_poids(S)                     # carte : l'ordonnanceur calcule là où est le poids
         ne = _ne(forme)
         n = Noeud(code, forme, ne, self.m.nb_contigu(code, ne))
         n.materialiser(S, 0)
+        n.poids = True
         p = PoidsGgml(nom_type, forme, nom, n, rearrangeable=rearrangeable)
         # projection du fichier (gguf.octets) : ses pages pourront être rendues au système une fois réarrangées
         p.projection = isinstance(octets, memoryview) and isinstance(getattr(octets, "obj", None), mmap.mmap)
@@ -404,11 +427,80 @@ class CalculGgml(InterfaceCalcul):
 
     def poids(self, gguf, nom, *, dense=False, ou=None):
         """Comme InterfaceCalcul.poids ; un Poids (dense=False) qui n'est pas une table de lignes est réarrangé dès
-        le chargement (voir _pour_produit), un poids décodé (dense=True) jamais."""
+        le chargement (voir _pour_produit), un poids décodé (dense=True) jamais. Avec une carte : au premier poids
+        d'un modèle, répartition des couches (carte.py) ; un poids d'une couche de la carte y est copié (décodé en f32
+        s'il est dense), les autres restent en mmap."""
         t = gguf.tenseurs[nom]
+        if self.sur_carte and self.repartition is None and any(n.startswith("blk.") for n in gguf.tenseurs):
+            self._repartir(gguf)
+        if self.repartition is not None and nom in self.repartition.noms:
+            r = self._poids_carte(gguf.octets(nom), t.nom_type, tuple(reversed(t.dims)), nom, dense)
+            if r is not None:
+                return r
         p = self.poids_octets(gguf.octets(nom), t.nom_type, tuple(reversed(t.dims)), nom=nom, ou=ou,
                               _au_chargement=not dense)
         return self.dense(p) if dense else p
+
+    # ---------- carte graphique (lot P3)
+
+    def _repartir(self, gguf) -> None:
+        """Couches de ce modèle sur la carte, d'après sa mémoire libre (carte.repartir), puis l'arène de leurs poids."""
+        m = self.m
+        libre, totale = m.memoire_carte()
+
+        def octets_carte(t) -> int:
+            code = CODES_GGUF.get(t.nom_type)
+            if code is None or code >= L.GGML_TYPE_COUNT:
+                return int(t.nb_octets)
+            ne = tuple(int(d) for d in t.dims) + (1,) * (4 - len(t.dims))
+            return m.octets_sur_carte(code, ne)
+
+        r = repartir(gguf.tenseurs, gguf.meta, libre, totale, octets_carte, m.nom_carte)
+        if r.noms:
+            try:                                             # + alignement et bourrage de chaque place (AreneCarte)
+                m.arene_carte.reserver(r.octets + len(r.noms) * 1536)
+            except MemoryError as e:                         # la carte s'est remplie entre-temps : tout en RAM
+                sys.stderr.write(f"[lumen] {e} : calcul sur le processeur seul\n")
+                r = repartir(gguf.tenseurs, gguf.meta, libre, totale, octets_carte, m.nom_carte,
+                             {**os.environ, "LUMEN_GGML_COUCHES_CARTE": "0", "LUMEN_GGML_SORTIE_CARTE": "0"})
+        self.repartition = r
+        sys.stderr.write(f"[lumen] {r.explication()}\n")
+
+    def _poids_carte(self, octets, nom_type: str, forme: tuple, nom: str, dense: bool):
+        """Un poids copié dans l'arène de la carte : PoidsGgml (format GGUF tel quel), ou tenseur f32 si dense. None
+        si le format ne s'y prête pas (Q8_1) ou si la carte est pleine : le poids reste alors en RAM."""
+        if nom_type not in DECODEURS or nom_type not in CODES_GGUF or nom_type == "Q8_1":
+            return None
+        brut = octets.reshape(-1).view(np.uint8) if isinstance(octets, np.ndarray) else np.frombuffer(octets, np.uint8)
+        if brut.size != octets_attendus(nom_type, forme):
+            raise ValueError(f"{nom} : {brut.size} octets pour la forme {forme}")
+        m, code, ne = self.m, CODES_GGUF[nom_type], _ne(forme)
+        if dense:                                           # décodé en f32 (normes, biais…), comme dense()
+            if code == F32:
+                valeurs = np.ascontiguousarray(brut).view(np.float32)
+            else:
+                f = L.vers_flottants(self.G, code)
+                valeurs = np.empty(_prod(forme), np.float32)
+                tampon = np.ascontiguousarray(brut)
+                f(tampon.ctypes.data, valeurs.ctypes.data, valeurs.size)
+            code, place, donnees = F32, valeurs.nbytes, valeurs
+        else:
+            place, donnees = m.octets_sur_carte(code, ne), brut
+        try:
+            tampon, adresse = m.arene_carte.place(place)
+        except MemoryError as e:
+            sys.stderr.write(f"[lumen] {nom} : {e} ; ce poids reste en RAM\n")
+            return None
+        S = Stockage(m.reserve_carte, place, externe=m.arene_carte, dans=(tampon, adresse))
+        S.ecrire(0, donnees)
+        if isinstance(octets, memoryview) and isinstance(getattr(octets, "obj", None), mmap.mmap):
+            retirer_pages(brut.ctypes.data, brut.nbytes)    # copié sur la carte : ses pages quittent la RAM du processus
+        n = Noeud(code, forme, ne, m.nb_contigu(code, ne))
+        n.materialiser(S, 0)
+        n.poids = True
+        if dense:
+            return Tenseur(n)
+        return PoidsGgml(nom_type, forme, nom, n)
 
     def _pour_produit(self, p: PoidsGgml) -> Noeud:
         """Le nœud que mul_mat lit pour un lot de jetons et le poids p : sa copie réarrangée (faite ici au premier
@@ -489,7 +581,7 @@ class CalculGgml(InterfaceCalcul):
         if isinstance(p, PoidsGgml):
             n = p.noeud
             n.stockage.attendre()
-            brut = n.stockage.vue_hote(n.decalage, self.m.octets(n.type, n.ne))
+            brut = n.stockage.lire(n.decalage, self.m.octets(n.type, n.ne))     # vue en RAM, copie de la carte
             if n.type == F32:
                 v = brut.view(np.float32).copy()
             else:
@@ -506,6 +598,7 @@ class CalculGgml(InterfaceCalcul):
         """Opérande « poids » de lin et lin_id (mul_mat, mul_mat_id) : la copie réarrangée d'un Poids s'il en a une,
         sauf pour un petit lot (moins de LIGNES_GEMM lignes) d'un poids hybride : ses octets tels quels."""
         if isinstance(w, PoidsGgml):
+            self.m.puce_courante = w.noeud.puce             # carte : la couche en cours (caches KV, voir cache_kv)
             n = self._pour_produit(w)
             if lignes < LIGNES_GEMM and getattr(w, "hybride", False):
                 return w.noeud, w.forme
@@ -1064,6 +1157,16 @@ class CalculGgml(InterfaceCalcul):
         h = self._hote(I)
         if h is not None and h.size and (h.min() < 0 or h.max() >= D.forme[-2] or np.unique(h).size != h.size):
             raise ValueError("set_rows : identifiants hors limites ou répétés")
+        S = D.stockage
+        if S is not None and S.cache:
+            # Carte : un cache KV en RAM qu'une couche de la carte remplit passe sur la carte à sa première écriture
+            # (la plupart des architectures créent les caches de toutes les couches d'un coup, avant de lire les
+            # poids : cache_kv ne sait pas alors à quelle couche ils iront). Une fois, contenu compris.
+            if (self.sur_carte and not S.puce and V.puce and S.cache == 1
+                    and not (D.type == Q8_0 and D.forme[-1] % 512)):
+                self.m.synchroniser()
+                S.vers_carte(self.m.reserve_carte)
+            S.cache = 2
 
         def op(b, td, ti, tv):
             return b.G.ggml_set_rows(b.ctx, td, _cf(b, tv), _cont(b, ti))
@@ -1273,7 +1376,12 @@ class CalculGgml(InterfaceCalcul):
                 raise ValueError("attention : q, k, v doivent avoir des lignes contiguës (passer par contigu)")
         echelle = float(echelle)
         cap = float(softcap) if softcap else 0.0
-        if M is None:
+        # Carte : une attention que la carte calculera mais que son flash-attention ne sait pas faire (têtes de 512
+        # des couches globales de Gemma 4) prend la voie lente, que la carte sait faire ; sinon l'ordonnanceur la
+        # renvoyait au processeur avec tout le cache, à chaque jeton.
+        lente_carte = (M is None and self.sur_carte and max(Q.puce, K.puce, V.puce) == 1
+                       and not self._fa_sur_carte(Hq, Hkv, D, Dv, K.type, V.type, Pu is not None))
+        if M is None and not lente_carte:
             vis = self._visibilite(Tq, Tk, causale, fenetre, PQ, PK, F16)
             srcs = [Q, K, V] + ([vis] if vis is not None else []) + ([Pu] if Pu is not None else [])
 
@@ -1293,12 +1401,14 @@ class CalculGgml(InterfaceCalcul):
             return self._nouveau(F32, (Tq, Hq, Dv), op, srcs, cout=8)
         # voie lente : masque additif réel (f32), mul_mat + soft_max_ext
         vis = self._visibilite(Tq, Tk, causale, fenetre, PQ, PK, F32)
-        srcs = [Q, K, V, M] + ([vis] if vis is not None else []) + ([Pu] if Pu is not None else [])
+        srcs = [Q, K, V] + ([M] if M is not None else []) + ([vis] if vis is not None else []) + \
+            ([Pu] if Pu is not None else [])
         type_k, type_v = K.type, V.type
 
-        def op(b, tq, tk, tv, tmasque, *autres):
+        def op(b, tq, tk, tv, *autres):
             G, ctx = b.G, b.ctx
             autres = list(autres)
+            tmasque = autres.pop(0) if M is not None else None
             tvis = autres.pop(0) if vis is not None else None
             tp = autres.pop(0) if Pu is not None else None
             if type_k not in (F32, F16):
@@ -1313,7 +1423,8 @@ class CalculGgml(InterfaceCalcul):
             kq = G.ggml_scale(ctx, kq, echelle)
             if cap:
                 kq = G.ggml_scale(ctx, G.ggml_tanh(ctx, G.ggml_scale(ctx, kq, 1.0 / cap)), cap)
-            kq = G.ggml_add(ctx, kq, _cf(b, tmasque))
+            if tmasque is not None:
+                kq = G.ggml_add(ctx, kq, _cf(b, tmasque))
             if tvis is not None:
                 kq = G.ggml_add(ctx, kq, tvis)
             p = G.ggml_soft_max_ext(ctx, kq, None, 1.0, 0.0)
@@ -1324,6 +1435,28 @@ class CalculGgml(InterfaceCalcul):
             return G.ggml_cont(ctx, G.ggml_permute(ctx, o, 0, 2, 1, 3))           # [Dv, Hq, Tq]
 
         return self._nouveau(F32, (Tq, Hq, Dv), op, srcs, cout=24)
+
+    def _fa_sur_carte(self, Hq: int, Hkv: int, D: int, Dv: int, type_k: int, type_v: int, puits: bool) -> bool:
+        """La carte sait-elle faire ggml_flash_attn_ext pour ces têtes et ces types ? Demandé une fois à ggml-cuda
+        (ggml_backend_supports_op sur un petit nœud : têtes, GQA, types du cache), puis gardé."""
+        cle = (Hq, Hkv, D, Dv, type_k, type_v, puits)
+        cache = self.__dict__.setdefault("_fa_carte", {})
+        if cle not in cache:
+            G = self.G
+            ctx = G.ggml_init(L.ggml_init_params(mem_size=G.ggml_tensor_overhead() * 8 + 4096, mem_buffer=None,
+                                                 no_alloc=True))
+            try:
+                q = G.ggml_new_tensor_4d(ctx, F32, D, 1, Hq, 1)
+                k = G.ggml_new_tensor_4d(ctx, type_k, D, 256, Hkv, 1)
+                v = G.ggml_new_tensor_4d(ctx, type_v, Dv, 256, Hkv, 1)
+                m = G.ggml_new_tensor_4d(ctx, F16, 256, 1, 1, 1)
+                o = G.ggml_flash_attn_ext(ctx, q, k, v, m, 1.0, 0.0, 0.0)
+                if puits:
+                    G.ggml_flash_attn_ext_add_sinks(o, G.ggml_new_tensor_1d(ctx, F32, Hq))
+                cache[cle] = bool(G.ggml_backend_supports_op(self.m.be_carte, o))
+            finally:
+                G.ggml_free(ctx)
+        return cache[cle]
 
     # ================================================================================================ récurrences
 
@@ -1457,7 +1590,14 @@ class CalculGgml(InterfaceCalcul):
         if type not in ("f16", "f32", "q8_0"):
             raise ValueError(f"cache_kv : type {type!r} (f16, f32 ou q8_0)")
         code = TYPES_F[type]
-        S = self.m.allouer(max(self.m.octets(code, (largeur, capacite, 1, 1)), 1), zero=True)
+        # Carte : le cache va sur la puce de la couche en cours (le dernier poids lu par le Python). Pas un cache
+        # q8_0 dont les lignes ne font pas un multiple de 512 valeurs : init_tensor de ggml-cuda remettrait à zéro le
+        # « bourrage » d'une vue de ses premières lignes, c'est-à-dire les lignes suivantes.
+        puce = self.m.puce_courante if self.sur_carte else 0
+        if code == Q8_0 and largeur % 512:
+            puce = 0
+        S = self.m.allouer(max(self.m.octets(code, (largeur, capacite, 1, 1)), 1), zero=True, puce=puce)
+        S.cache = 1                                         # vierge : peut encore passer sur la carte (set_rows)
         return self.m.feuille(code, (capacite, largeur), S)
 
     # ================================================================================================ graphes rejoués

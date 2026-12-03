@@ -83,6 +83,7 @@ séquence (lignes du cache), seule la rotation suit ces positions.
 from __future__ import annotations
 
 import functools
+import weakref
 from dataclasses import dataclass, replace
 from typing import Callable, Sequence
 
@@ -90,7 +91,7 @@ import numpy as np
 
 from ..catalogue import ModeleNonPrisEnCharge
 from ..quants import DECODEURS
-from . import Architecture, EtatCouches, Plan, inscrire
+from . import Architecture, EtatCouches, Plan, inscrire, rejeu_ggml_permis
 
 ARCH = "qwen35"
 MODE_ROPE = "multi_entrelace"     # IMROPE de Qwen3-VL ; identique à « multi » pour du texte (voir l'en-tête)
@@ -117,6 +118,11 @@ CHAUFFE_PUCE = True               # lot O3a : au chargement sur F-mlx puce, une 
                                   # Créneau puce du 28/11/2026, 27B : sans elle, les 16 premiers jetons coûtaient 1,8 s de
                                   # plus (250 ms par jeton au lieu de 137).
 DECALAGE = "decalage_rope"        # clé de etat.extra : position RoPE − place dans la séquence (images, lot V1)
+REJEU_GGML = True                 # lot P3 : jeton de génération (sans tête MTP) par F.rejouable sur F-ggml (_etape) :
+                                  # le graphe d'un jeton n'est plus reconstruit en Python, et sur la carte il devient un
+                                  # CUDA graph ; états GDN et caches KV écrits sur place (adresses stables)
+VERIF_REJEU_MAX = 8               # lot P3 : vérification d'un brouillon MTP rejouée (_etape_verif) jusqu'à ce nombre de
+                                  # jetons (un graphe par nombre de jetons et par palier des caches)
 
 # Tenseurs d'une couche principale : Dimensions.formes. Chargés en tenseurs f32 décodés (gains, biais, noyaux de
 # convolution) ; les autres restent dans leur format (Poids)
@@ -337,7 +343,8 @@ def entree_porte_generique(F, qg, k, v, wq, wk, rope, cache, *, H, Hkv, D, Dv, e
     q = F.rms_norm(F.contigu(F.vue(qg, 2, 0, D)), wq, eps=eps)
     porte = F.sigmoid(F.reshape(F.contigu(F.vue(qg, 2, D, 2 * D)), (T, H * D)))
     k = F.rms_norm(F.reshape(k, (T, Hkv, D)), wk, eps=eps)
-    pos = F.entree(np.asarray(rope, dtype=np.int32))
+    # rope : positions sur l'hôte (np) ; ou déjà un tenseur (4, T) (jeton rejoué, _etape : il change à chaque appel)
+    pos = F.entree(np.asarray(rope, dtype=np.int32)) if isinstance(rope, np.ndarray) else rope
     r = dict(dims=dims, mode=MODE_ROPE, base=base, sections=sections)
     q, k = F.rope(q, pos, **r), F.rope(k, pos, **r)
     return q, porte, F.reshape(k, (T, Hkv * D)), v
@@ -450,6 +457,16 @@ class Qwen35(Architecture):
         if d.mtp:
             from .qwen35_mtp import TeteMTPQwen35, diagnostic_mtp
             raison = diagnostic_mtp(gguf, d, d.couches) if self.plan.mtp else "coupée (Plan.mtp faux : --mtp non)"
+            # Lot P3 : carte graphique qui laisse des couches au processeur. Vérifier 2 à 5 jetons y coûte presque autant
+            # de jetons seuls (calcul de ces couches : 27B à 50 couches sur 64, 162 à 225 ms contre 86 pour un jeton),
+            # et la tête relit l'état caché de chaque jeton : 10,6 jetons/s avec, 11,4 sans. Coupée par défaut ; --mtp
+            # oui (Plan.mtp_force) la garde. Processeur seul : gardée (27B : 4,4 jetons/s avec, 2,7 sans).
+            rep = getattr(F, "repartition", None)
+            if (not raison and not self.plan.mtp_force and getattr(F, "sur_carte", False) and rep is not None
+                    and len(getattr(rep, "couches", ())) < getattr(rep, "nb_couches", 0)):
+                raison = (f"coupée par défaut : {rep.nb_couches - len(rep.couches)} couches sur "
+                          f"{rep.nb_couches} restent sur le processeur, où vérifier un brouillon coûte presque autant "
+                          f"que les jetons un à un (--mtp oui ou LUMEN_MTP=oui pour la garder)")
             if raison:
                 self.mtp_raison = raison
             else:
@@ -458,6 +475,14 @@ class Qwen35(Architecture):
         else:
             self.mtp_raison = "pas de couche MTP (nextn_predict_layers = 0)"
         self._octets_poids = sum(int(t.nb_octets) for t in gguf.tenseurs.values())
+        # Lot P3 : jeton de génération rejoué sur F-ggml (voir REJEU_GGML et _etape)
+        self._etape_rejouee = F.rejouable(self._etape)
+        self._etape_verif_rejouee = F.rejouable(self._etape_verif)
+        self.rejouer = REJEU_GGML and str(getattr(F, "nom", "")).startswith("ggml") and rejeu_ggml_permis()
+        self._fixes: list[dict] | None = None      # mémoire fixe des états du jeton en cours (voir _adopter)
+        self._sauvegardes: list | None = None      # états GDN d'avant une vérification rejouée (voir _sauvegarder)
+        self._proprio = None                       # référence faible vers l'état qui l'occupe
+        self.chauffe = False                       # le dernier jeton ou la dernière vérification a tracé un graphe
         self._regler_memoire()
         if CHAUFFE_PUCE and getattr(F, "nom", "") == "mlx":
             self.chauffer()
@@ -499,6 +524,12 @@ class Qwen35(Architecture):
         self._retour = None
 
     def fermer(self) -> None:
+        for nom in ("_etape_rejouee", "_etape_verif_rejouee"):
+            liberer = getattr(getattr(self, nom, None), "liberer", None)
+            if callable(liberer):
+                liberer()
+            setattr(self, nom, None)
+        self._fixes, self._proprio, self._sauvegardes = None, None, None
         self.couches, self.emb, self.sortie, self.norme_sortie = [], None, None, None
         self.mtp, self.crochet_mtp, self._retour = None, None, None      # lot M1 : la tête référence l'architecture
 
@@ -516,6 +547,8 @@ class Qwen35(Architecture):
     def verifier(self, ids: Sequence[int], etat: EtatCouches):
         if len(ids) > self.morceau or len(ids) < 1:
             return super().verifier(ids, etat)
+        if getattr(self, "rejouer", False) and len(ids) <= VERIF_REJEU_MAX:
+            return self._verifier_rejoue([int(i) for i in ids], etat)
         self._verification, p0 = [], etat.longueur
         try:
             logits = self.avancer(ids, etat, tous_les_logits=True)
@@ -560,6 +593,25 @@ class Qwen35(Architecture):
     def _tenseurs(etat: EtatCouches) -> list:
         return [v for c in etat.couches for v in c.values() if v is not None]
 
+    def copier_etat(self, etat: EtatCouches) -> EtatCouches:
+        """Copie indépendante. Avec le jeton rejoué (lot P3), les états GDN sont écrits SUR PLACE : la copie (paresseuse
+        avec F.copier) est envoyée tout de suite au fil de calcul, qui suit l'ordre d'envoi ; elle lit donc les états
+        d'avant les jetons suivants (sinon un instantané de conversation prenait des états déjà avancés)."""
+        copie = etat.copie()
+        if getattr(self, "rejouer", False):
+            tenseurs, pile = [], [copie.couches, copie.extra]
+            while pile:
+                v = pile.pop()
+                if isinstance(v, dict):
+                    pile.extend(v.values())
+                elif isinstance(v, (list, tuple)):
+                    pile.extend(v)
+                elif v is not None and not isinstance(v, (bool, int, float, str, bytes)):
+                    tenseurs.append(v)
+            if tenseurs:
+                self.F.calculer_async(*tenseurs)
+        return copie
+
     def _reserver(self, c: dict, utile: int, besoin: int) -> None:
         """Caches K et V d'une couche d'attention assez grands pour `besoin` positions : agrandis par paliers de
         self.pas, en recopiant les `utile` positions déjà écrites (set_rows : exact en f32, f16 et q8_0)."""
@@ -587,6 +639,9 @@ class Qwen35(Architecture):
         if self.a_attention and etat.longueur + len(ids) > self.capacite_max:
             raise ValueError(f"qwen35 : {etat.longueur + len(ids)} jetons, au-delà du contexte prévu "
                              f"({self.capacite_max} : Plan.contexte et {ARCH}.context_length)")
+        if (len(ids) == 1 and not tous_les_logits and not images and getattr(self, "rejouer", False)
+                and self._verification is None):
+            return self._un_jeton(ids[0], etat)
         sorties = []
         for a in range(0, len(ids), self.morceau):
             dernier = a + self.morceau >= len(ids)
@@ -710,6 +765,213 @@ class Qwen35(Architecture):
         o = F.attention(q, K, V, echelle=D ** -0.5, causale=True)      # (T, H, Dv), requêtes aux positions p0 … n − 1
         o = F.mul(F.reshape(o, (T, H * Dv)), porte)
         return F.lin(o, p["attn_output"], residu)
+
+    # ---------- jeton de génération rejoué (F-ggml, lot P3)
+
+    def _un_jeton(self, i: int, etat: EtatCouches):
+        """Un jeton de génération par F.rejouable (_etape) : même calcul que _passe pour T = 1. Les caches KV sont
+        agrandis d'abord s'il le faut (hors du graphe : leur capacité fait partie de la signature, un graphe par palier
+        de PAS positions) ; jeton, ligne du cache et positions RoPE entrent par des tenseurs."""
+        F = self.F
+        p0 = etat.longueur
+        for couche, c in zip(self.couches, etat.couches):
+            if not couche.gdn:
+                self._reserver(c, p0, p0 + 1)
+        self._adopter(etat)
+        t = p0 + int(etat.extra.get(DECALAGE, 0))
+        cles = [("conv", "S") if couche.gdn else ("K", "V") for couche in self.couches]
+        etats = [c[a] for c, ab in zip(etat.couches, cles) for a in ab]
+        mtp = self.crochet_mtp is not None
+        logits, x, etats = self._etape_rejouee(F.entree(np.array([i], dtype=np.int32)),
+                                               F.entree(np.array([p0], dtype=np.int32)),
+                                               F.entree(np.array([[t], [t], [t], [0]], dtype=np.int32)), etats, mtp)
+        self.chauffe = bool(getattr(self._etape_rejouee, "chauffe", False))
+        for j, (c, (a, b)) in enumerate(zip(etat.couches, cles)):
+            c[a], c[b] = etats[2 * j], etats[2 * j + 1]
+        etat.longueur += 1
+        etat.ids.append(i)
+        if mtp:                                       # la tête MTP lit l'état caché du jeton, comme après _passe
+            self.crochet_mtp(x, [i], etat)
+        return F.vers_numpy(logits)
+
+    def _etape(self, ids, ligne, rope, etats: list, cache_x: bool = False):
+        """Un jeton en pur graphe pour F.rejouable : ids et ligne (1,) i32 (ligne : place dans les caches KV, et
+        position de la requête), rope (4, 1) i32 ; etats : (conv, S) d'une couche GDN, (K, V) d'une couche d'attention,
+        à la suite. Tout est écrit SUR PLACE dans ces arguments (set_rows) : les sorties sont les mêmes tenseurs, aux
+        mêmes adresses d'un appel à l'autre. Rend (logits (1, V), état caché (1, E) avant output_norm si cache_x
+        (tête MTP), sinon None, etats)."""
+        F, d = self.F, self.dim
+        etats = list(etats)
+        x = F.get_rows(self.emb, ids)
+        for l, couche in enumerate(self.couches):
+            p = couche.p
+            a, b = etats[2 * l], etats[2 * l + 1]
+            h = F.rms_norm(x, p["attn_norm"], eps=d.eps)
+            residu = F.reshape(x, (d.plongement,))
+            if couche.gdn:
+                c = {"conv": a, "S": b}
+                x = self._gdn(h, p, c, residu)
+                etats[2 * l], etats[2 * l + 1] = self._ecrire_sur_place(a, c["conv"]), self._ecrire_sur_place(b, c["S"])
+            else:
+                x, etats[2 * l], etats[2 * l + 1] = self._attention_rejeu(h, p, a, b, ligne, rope, residu)
+            h = F.rms_norm(x, p["post_attention_norm"], eps=d.eps)
+            f = self._porte_haut(h, p["ffn_gate"], p["ffn_up"], "silu")
+            x = F.lin(f, p["ffn_down"], F.reshape(x, (d.plongement,)))
+        return F.lin(F.rms_norm(x, self.norme_sortie, eps=d.eps), self.sortie), (x if cache_x else None), etats
+
+    def _attention_rejeu(self, h, p: dict, K, V, ligne, rope, residu):
+        """_attention pour T jetons rejoués : k et v écrits aux lignes `ligne` (T,), puis l'attention sur toute la
+        capacité des caches, les places après chaque requête cachées par pos_q = ligne. Rend (sortie, K, V)."""
+        F, d = self.F, self.dim
+        H, Hkv, D, Dv = d.tetes, d.tetes_kv, d.dim_tete, d.dim_valeur
+        T = F.forme(h)[0]
+        qg, k, v = self._lin_groupe(h, (p["attn_q"], p["attn_k"], p["attn_v"]), (None, None, None))
+        q, porte, k, v = entree_porte_generique(F, qg, k, v, p["attn_q_norm"], p["attn_k_norm"], rope, K, H=H,
+                                                Hkv=Hkv, D=D, Dv=Dv, eps=d.eps, dims=d.dims_rope, base=d.base_rope,
+                                                sections=d.sections)
+        K, V = F.set_rows(K, ligne, k), F.set_rows(V, ligne, v)
+        cap = F.forme(K)[0]
+        o = F.attention(q, F.reshape(K, (cap, Hkv, D)), F.reshape(V, (cap, Hkv, Dv)), echelle=D ** -0.5,
+                        causale=True, pos_q=ligne)
+        o = F.mul(F.reshape(o, (T, H * Dv)), porte)
+        return F.lin(o, p["attn_output"], residu), K, V
+
+    # ---------- vérification d'un brouillon MTP rejouée (F-ggml, lot P3)
+
+    def _verifier_rejoue(self, ids: list[int], etat: EtatCouches):
+        """verifier par F.rejouable (_etape_verif, un graphe par nombre de jetons et palier des caches) : même calcul
+        que la passe ordinaire avec tous les logits. Les états GDN d'avant la passe restent intacts (les nouveaux sont
+        des tenseurs neufs) et les entrées des cœurs GDN sont gardées pour retenir ; l'état caché final va à la tête
+        MTP (crochet_mtp), comme dans _passe."""
+        F, T, p0 = self.F, len(ids), etat.longueur
+        for couche, c in zip(self.couches, etat.couches):
+            if not couche.gdn:
+                self._reserver(c, p0, p0 + T)
+        self._adopter(etat)
+        sauvegardes = self._sauvegarder(etat)
+        r = np.arange(p0, p0 + T, dtype=np.int32)
+        t = r + np.int32(etat.extra.get(DECALAGE, 0))
+        cles = [("conv", "S") if couche.gdn else ("K", "V") for couche in self.couches]
+        etats = [c[a] for c, ab in zip(etat.couches, cles) for a in ab]
+        logits, x, nouveaux, entrees = self._etape_verif_rejouee(
+            F.entree(np.asarray(ids, dtype=np.int32)), F.entree(r),
+            F.entree(np.stack([t, t, t, np.zeros_like(r)]).astype(np.int32)), etats)
+        self.chauffe = bool(getattr(self._etape_verif_rejouee, "chauffe", False))
+        coeurs, e = [], iter(entrees)
+        for j, (couche, c, (a, b)) in enumerate(zip(self.couches, etat.couches, cles)):
+            if couche.gdn:                           # retenir repart des états d'AVANT la passe : la sauvegarde
+                coeurs.append((c, sauvegardes[j][0], sauvegardes[j][1], *next(e), couche.p))
+            c[a], c[b] = nouveaux[2 * j], nouveaux[2 * j + 1]
+        etat.longueur += T
+        etat.ids.extend(ids)
+        if self.crochet_mtp is not None:
+            self.crochet_mtp(x, ids, etat)
+        self._retour = (etat, p0, T, coeurs)
+        return F.vers_numpy(logits)
+
+    def _etape_verif(self, ids, lignes, rope, etats: list):
+        """T jetons en pur graphe pour F.rejouable (vérification d'un brouillon) : ids et lignes (T,), rope (4, T) ;
+        etats comme _etape. Rend (logits (T, V), état caché (T, E) avant output_norm, etats, [qkv, z, a, b] de chaque
+        couche GDN). Caches KV et états GDN écrits sur place ; retenir repart de la sauvegarde des états GDN faite
+        avant l'appel (_sauvegarder)."""
+        F, d = self.F, self.dim
+        etats, entrees = list(etats), []
+        coeur = F.noyau("gdn_qwen35", gdn_generique)
+        x = F.get_rows(self.emb, ids)
+        for l, couche in enumerate(self.couches):
+            p = couche.p
+            h = F.rms_norm(x, p["attn_norm"], eps=d.eps)
+            if couche.gdn:
+                qkv, z, a, b = self._lin_groupe(h, (p["attn_qkv"], p["attn_gate"], p["ssm_alpha"], p["ssm_beta"]),
+                                                (None, None, None, None))
+                conv, S = etats[2 * l], etats[2 * l + 1]
+                y, conv_n, S_n = coeur(F, qkv, z, a, b, conv, S, p, dim=d, appariement=self.appariement,
+                                       porte=self.porte_gdn)
+                # sur place, comme _etape : mêmes adresses d'un appel à l'autre, et rien ne repasse par la RAM ;
+                # retenir repart de la sauvegarde faite avant l'appel (_sauvegarder)
+                etats[2 * l], etats[2 * l + 1] = self._ecrire_sur_place(conv, conv_n), self._ecrire_sur_place(S, S_n)
+                y = F.lin(y, p["ssm_out"])
+                entrees.append([qkv, z, a, b])
+            else:
+                y, etats[2 * l], etats[2 * l + 1] = self._attention_rejeu(h, p, etats[2 * l], etats[2 * l + 1],
+                                                                         lignes, rope, None)
+            x = F.add(x, y)
+            h = F.rms_norm(x, p["post_attention_norm"], eps=d.eps)
+            x = F.add(x, F.lin(self._porte_haut(h, p["ffn_gate"], p["ffn_up"], "silu"), p["ffn_down"]))
+        return F.lin(F.rms_norm(x, self.norme_sortie, eps=d.eps), self.sortie), x, etats, entrees
+
+    def _ecrire_sur_place(self, dest, valeur):
+        """`valeur` écrite dans `dest` (un argument du graphe rejoué : état GDN), toutes lignes, par set_rows : la
+        sortie est dest lui-même (même mémoire), au lieu d'un tenseur neuf à chaque jeton."""
+        F = self.F
+        forme = tuple(F.forme(dest))
+        lignes = int(np.prod(forme[:-1]))
+        d2 = F.reshape(dest, (lignes, forme[-1])) if len(forme) != 2 else dest
+        r = F.set_rows(d2, F.entree(np.arange(lignes, dtype=np.int32)), F.reshape(F.contigu(valeur),
+                                                                                    (lignes, forme[-1])))
+        return F.reshape(r, forme) if len(forme) != 2 else r
+
+    def _sauvegarder(self, etat: EtatCouches) -> list:
+        """Avant une vérification rejouée (qui écrit les états GDN sur place) : copie des états conv et S de chaque
+        couche GDN dans une sauvegarde fixe (sur la carte pour ses couches, en RAM pour les autres), dont retenir
+        repart si le brouillon n'est pas accepté en entier. Envoyée tout de suite au fil de calcul, qui suit l'ordre
+        d'envoi : elle lit les états avant la vérification. Rend, par couche, [conv, S] sauvegardés (None : attention)."""
+        F = self.F
+        if self._sauvegardes is None:
+            self._sauvegardes = [None] * len(self.couches)
+        a_calculer = []
+        for j, (couche, c) in enumerate(zip(self.couches, etat.couches)):
+            if not couche.gdn:
+                continue
+            s = self._sauvegardes[j]
+            if s is None:                                # la première fois : copies, à la puce de chaque état
+                s = [F.copier(c["conv"]), F.copier(c["S"])]
+            else:                                        # ensuite : écrites sur place (adresses stables)
+                s = [self._ecrire_sur_place(s[0], c["conv"]), self._ecrire_sur_place(s[1], c["S"])]
+            self._sauvegardes[j] = s
+            a_calculer += s
+        if a_calculer:
+            F.calculer_async(*a_calculer)
+        return self._sauvegardes
+
+    def _adopter(self, etat: EtatCouches) -> None:
+        """Lot P3, carte : les états du jeton en cours (conv et S des couches GDN, K et V des couches d'attention)
+        vivent dans une mémoire FIXE, gardée d'une requête à l'autre. L'adresse de chaque tampon de la carte entre dans
+        la signature des graphes rejoués (graphe.py : CUDA graphs) ; des états neufs à chaque requête faisaient retracer
+        tous les graphes, et ces jetons lents faussaient le réglage du MTP. L'état de la requête est donc recopié dans
+        cette mémoire (sur la carte : une fraction de milliseconde) et etat la désigne ensuite. Un cache KV plus petit que
+        la mémoire fixe y est recopié (les places au-delà restent cachées par pos_q) ; plus grand, il devient la
+        nouvelle mémoire fixe. L'état qui l'occupait avant, s'il vit encore, reçoit d'abord des copies à lui."""
+        F = self.F
+        if not getattr(F, "sur_carte", False):
+            return
+        fixes = self._fixes
+        if fixes is None:
+            fixes = self._fixes = [{} for _ in self.couches]
+        ancien = self._proprio() if self._proprio is not None else None
+        if ancien is not None and ancien is not etat:
+            copies = []
+            for c, f in zip(ancien.couches, fixes):
+                for k, v in c.items():
+                    if v is not None and v is f.get(k):
+                        c[k] = F.copier(v)
+                        copies.append(c[k])
+            if copies:
+                F.calculer_async(*copies)           # avant les écritures qui suivent (le fil de calcul suit l'ordre)
+        for couche, c, f in zip(self.couches, etat.couches, fixes):
+            for k in (("conv", "S") if couche.gdn else ("K", "V")):
+                v, fixe = c.get(k), f.get(k)
+                if v is None or v is fixe:
+                    continue
+                if fixe is None or (not couche.gdn and F.forme(fixe)[0] < F.forme(v)[0]):
+                    f[k] = v                         # première fois, ou cache agrandi : sa mémoire devient la fixe
+                    continue
+                if couche.gdn:
+                    r = self._ecrire_sur_place(fixe, v)
+                else:
+                    r = F.set_rows(fixe, F.entree(np.arange(F.forme(v)[0], dtype=np.int32)), v)
+                f[k] = c[k] = r
+        self._proprio = weakref.ref(etat)
 
 
 __all__ = ["APPARIEMENT", "DECALAGE", "Dimensions", "MODE_ROPE", "MORCEAU", "PAS", "PORTE_GDN", "Qwen35", "diagnostic",
