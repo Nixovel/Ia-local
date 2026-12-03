@@ -68,8 +68,8 @@ class TestSansMlx(unittest.TestCase):
         self.journal.write_text("", encoding="utf-8")
 
     def lancer(self, *arguments: str, cwd: Path = MOTEUR, timeout: float = 120,
-               vrai_home: bool = False) -> subprocess.CompletedProcess:
-        env = self.env
+               vrai_home: bool = False, extra: dict | None = None) -> subprocess.CompletedProcess:
+        env = {**self.env, **(extra or {})}
         if vrai_home:                                    # les tests lisent l'en-tête du vrai modèle, sous ~/
             env = {**env, **{k: os.environ[k] for k in ("HOME", "USERPROFILE") if k in os.environ}}
         return subprocess.run([sys.executable, *arguments], cwd=cwd, env=env, capture_output=True, text=True,
@@ -102,7 +102,8 @@ class TestSansMlx(unittest.TestCase):
             from lumen_moteur.generateur import GenerateurLumen
             from lumen_moteur.serveur import Echantillonnage
 
-            assert architectures.classe("qwen4exp").calcul_interne      # enveloppe importée, MLX non
+            # enveloppe importée, MLX non ; hors du calcul mlx, qwen4exp passe par l'interface F (lot P4)
+            assert architectures.classe("qwen4exp").calcul_interne == calcul.choisir().startswith("mlx")
             assert "mlx" not in calcul.disponibles(), calcul.disponibles()
 
             class Etat:
@@ -143,14 +144,16 @@ class TestSansMlx(unittest.TestCase):
         self.assertEqual(self.tentatives(), 0)
 
     def test_qwen4exp_refuse_proprement_sans_mlx(self):
-        """--modele d'un qwen4exp : l'en-tête, le tokeniseur et le gabarit se lisent ; le chargement demande MLX et
-        s'arrête avec un message clair (code 2), avant d'ouvrir le port."""
+        """--modele d'un qwen4exp avec LUMEN_CALCUL=mlx : l'en-tête, le tokeniseur et le gabarit se lisent ; le
+        chargement demande MLX et s'arrête avec un message clair (code 2), avant d'ouvrir le port. (Sans LUMEN_CALCUL,
+        hors d'un Mac à puce Apple, qwen4exp se charge par l'interface F depuis le lot P4.)"""
         chemin = fabrique.fabriquer("qwen4exp", "Q8_0", Path(self._tmp.name) / "miniature", couches=1, intervalle=4,
                                     couches_ple=(), plongement=256)
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
-        r = self.lancer("-m", "lumen_moteur", "--modele", str(chemin), "--port", str(port), timeout=120)
+        r = self.lancer("-m", "lumen_moteur", "--modele", str(chemin), "--port", str(port), timeout=120,
+                        extra={"LUMEN_CALCUL": "mlx"})
         self.assertEqual(r.returncode, 2, r.stderr)
         self.assertIn("Le moteur de Lumen ne peut pas lire", r.stderr)
         self.assertIn("MLX", r.stderr)

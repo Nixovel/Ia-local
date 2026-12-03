@@ -175,7 +175,9 @@ def regle(environ=None) -> Regle:
     except calcul.CalculIndisponible:                        # valeur inconnue : le moteur la refusera au chargement
         nom = str(env.get(calcul.VARIABLE, "")).strip().lower()
     puce_apple = platform.system() == "Darwin" and platform.machine() == "arm64"
-    internes = CALCUL_INTERNE if puce_apple else ()
+    # qwen4exp : MLX sur un Mac à puce Apple ; par l'interface F (lot P4, architectures/qwen4exp_f.py) avec tout autre
+    # calcul que mlx (règle du PC ; mlx-cpu hors d'un Mac n'a pas les noyaux Metal de l'enveloppe)
+    internes = CALCUL_INTERNE if puce_apple or not nom.startswith("mlx") else ()
     if nom.startswith("mlx"):
         acceptees = internes + tuple(a for a in ARCHITECTURES if a not in CALCUL_INTERNE)
     else:

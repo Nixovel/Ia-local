@@ -455,14 +455,16 @@ class CalculGgml(InterfaceCalcul):
             ne = tuple(int(d) for d in t.dims) + (1,) * (4 - len(t.dims))
             return m.octets_sur_carte(code, ne)
 
-        r = repartir(gguf.tenseurs, gguf.meta, libre, totale, octets_carte, m.nom_carte)
+        exclus = getattr(self, "hors_carte", None)           # lot P4 : tenseurs que l'architecture place elle-même
+        r = repartir(gguf.tenseurs, gguf.meta, libre, totale, octets_carte, m.nom_carte, exclus=exclus)
         if r.noms:
             try:                                             # + alignement et bourrage de chaque place (AreneCarte)
                 m.arene_carte.reserver(r.octets + len(r.noms) * 1536)
             except MemoryError as e:                         # la carte s'est remplie entre-temps : tout en RAM
                 sys.stderr.write(f"[lumen] {e} : calcul sur le processeur seul\n")
                 r = repartir(gguf.tenseurs, gguf.meta, libre, totale, octets_carte, m.nom_carte,
-                             {**os.environ, "LUMEN_GGML_COUCHES_CARTE": "0", "LUMEN_GGML_SORTIE_CARTE": "0"})
+                             {**os.environ, "LUMEN_GGML_COUCHES_CARTE": "0", "LUMEN_GGML_SORTIE_CARTE": "0"},
+                             exclus=exclus)
         self.repartition = r
         sys.stderr.write(f"[lumen] {r.explication()}\n")
 
@@ -1554,7 +1556,41 @@ class CalculGgml(InterfaceCalcul):
         if ou not in EMPLACEMENTS:
             raise ValueError(f"emplacement {ou!r} inconnu ({', '.join(EMPLACEMENTS)})")
         octets = int(octets)
+        if ou == "carte" and self.sur_carte:
+            return AreneGgml(octets, ou, self._arene_carte(max(octets, 1)))
         return AreneGgml(octets, ou, self.m.allouer(max(octets, 1), zero=True))
+
+    def _arene_carte(self, octets: int) -> Stockage:
+        """Lot P4 : une arène sur la carte, dans un tampon à elle (rendu à la mort du Stockage), marquée « poids » : une
+        opération qui y lit (mul_mat_id des experts) se calcule sur la carte. Refusée (MemoryError) si elle laissait
+        moins que la place libre de garde de la ReserveCarte (sous Windows, le pilote déborderait sans erreur)."""
+        m, G = self.m, self.G
+        libre, _ = m.memoire_carte()
+        garde = m.reserve_carte.libre_min
+        if libre - octets < garde:
+            raise MemoryError(f"carte : arène de {octets / 2**30:.2f} Gio pour {libre / 2**30:.2f} Gio libres "
+                              f"(garde de {garde >> 20} Mio)")
+        tampon = G.ggml_backend_buft_alloc_buffer(m.buft_carte, octets)
+        if not tampon:
+            raise MemoryError(f"carte : arène de {octets / 2**30:.2f} Gio refusée")
+        G.ggml_backend_buffer_set_usage(tampon, L.GGML_BACKEND_BUFFER_USAGE_WEIGHTS)
+        G.ggml_backend_buffer_clear(tampon, 0)
+        return Stockage(m.reserve_carte, octets, dans=(tampon, int(G.ggml_backend_buffer_get_base(tampon))))
+
+    def entree_carte(self, a, type=None):
+        """Lot P4 : comme entree, mais rangé sur la carte s'il y en a une (tables constantes lues à chaque jeton par
+        des opérations de la carte : sans cela, l'ordonnanceur les calculerait sur le processeur, avec des copies)."""
+        t = self.entree(a, type)
+        if not self.sur_carte:
+            return t
+        n = self._tenseur(t)
+        octets = max(self.m.octets(n.type, n.ne), 1)
+        S = self.m.allouer(octets, puce=1)
+        if S.puce:
+            S.ecrire(0, n.stockage.vue_hote(0, octets))
+        else:                                               # carte pleine : la copie en RAM fait l'affaire
+            return t
+        return self.m.feuille(n.type, n.forme, S)
 
     def ecrire(self, arene, decalage, donnees):
         brut = donnees.reshape(-1).view(np.uint8) if isinstance(donnees, np.ndarray) else np.frombuffer(donnees,
@@ -1562,8 +1598,11 @@ class CalculGgml(InterfaceCalcul):
         decalage = int(decalage)
         if decalage < 0 or decalage + brut.size > arene.octets:
             raise ValueError(f"ecrire : [{decalage}, {decalage + brut.size}) hors de l'arène de {arene.octets} octets")
-        self.m.synchroniser()                       # un calcul en cours peut lire cette arène
         brut = np.ascontiguousarray(brut)
+        if arene.stockage.puce:                     # arène de la carte : l'appelant garantit qu'aucun calcul en cours ne
+            arene.stockage.ecrire(decalage, brut)   # lit ces octets (places épinglées, ou chargement)
+            return
+        self.m.synchroniser()                       # un calcul en cours peut lire cette arène
         ctypes.memmove(arene.stockage.adresse + decalage, brut.ctypes.data, brut.size)
 
     def poids_arene(self, arene, decalage, nom_type, forme, *, nom=""):

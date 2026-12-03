@@ -1,6 +1,7 @@
 # Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 """Vérifie le générateur avec un faux modèle (sans GPU) : lecture par morceaux, reprise des conversations, arrêt.
 Le faux modèle est une Architecture (lumen_moteur/architectures/) : le générateur ne connaît que ce protocole."""
+import os
 import unittest
 
 import numpy as np
@@ -173,9 +174,13 @@ class TestEnveloppeQwen4Exp(unittest.TestCase):
                                     tenseurs={"token_embd.weight": SimpleNamespace(dims=(2560, 248320))})
         self.patch = mock.patch.object(qwen4exp, "_classe_modele", return_value=FauxModeleMlx)
         self.patch.start()
+        # l'enveloppe MLX (hors du calcul mlx, Qwen4Exp() rend la version F : lot P4)
+        self.calcul = mock.patch.dict(os.environ, {"LUMEN_CALCUL": "mlx"})
+        self.calcul.start()
 
     def tearDown(self):
         self.patch.stop()
+        self.calcul.stop()
 
     def test_charger_et_attributs(self):
         arch = self.A.ouvrir(self.gguf, None, self.A.Plan(memoire="econome", budget_experts_gio=3.5))

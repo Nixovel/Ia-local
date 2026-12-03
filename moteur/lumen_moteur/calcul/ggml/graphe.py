@@ -1164,11 +1164,26 @@ class Moteur:
 
     def nouvel_ordonnanceur(self, taille: int) -> int:
         """Un ggml_backend_sched sur les backends du moteur (la carte d'abord, s'il y en a une), sans copies
-        parallèles, avec le déchargement des gros produits vers la carte (op_offload)."""
-        sched = self.G.ggml_backend_sched_new(self._backends, self._bufts, len(self._backends), taille, False, True)
+        parallèles, avec le déchargement des gros produits vers la carte (op_offload) sauf s'il est coupé
+        (regler_dechargement)."""
+        sched = self.G.ggml_backend_sched_new(self._backends, self._bufts, len(self._backends), taille, False,
+                                              bool(getattr(self, "op_offload", True)))
         if not sched:
             raise ErreurCalcul("ggml_backend_sched_new a échoué")
         return sched
+
+    def regler_dechargement(self, actif: bool) -> None:
+        """Lot P4 : déchargement des gros produits par des poids en RAM vers la carte (op_offload de
+        ggml_backend_sched), actif par défaut. Flash-Next le coupe : ses experts en RAM sont des tenseurs de 0,2 à
+        0,45 Gio par couche, que la carte recopierait EN ENTIER à chaque passe d'un prompt (au lieu des seuls experts
+        choisis, calculés sur place par le processeur), et cette copie prendrait la mémoire de la carte au pic."""
+        actif = bool(actif)
+        if actif == getattr(self, "op_offload", True):
+            return
+        self.synchroniser()
+        self.op_offload = actif
+        self.G.ggml_backend_sched_free(self.sched)
+        self.sched = self.nouvel_ordonnanceur(self.taille_sched)
 
     def marquer_poids(self, S: Stockage) -> None:
         """Avec une carte : le tampon d'un poids est marqué « poids » (l'ordonnanceur calcule là où il est)."""

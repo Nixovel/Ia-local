@@ -21,6 +21,10 @@ exactement comme avant, et la route chaude (Modele.avancer) est la même. L'enve
 F est ignoré (calcul_interne = True) : Modele calcule lui-même avec MLX et nos noyaux Metal, sur la puce d'un Mac.
 MLX n'est importé qu'au chargement : ce module s'importe sans MLX (registre, --lister, tests) ; sans MLX, charger
 refuse le modèle par calcul.CalculIndisponible, avec la raison en français.
+
+Hors du calcul mlx (lot P4 : PC sous Windows et Linux, LUMEN_CALCUL=ggml-cpu ou ggml-cuda), calcul_interne vaut False
+et Qwen4Exp() rend une instance de qwen4exp_f.Qwen4ExpF, le même modèle écrit contre l'interface F (experts répartis
+entre la carte, la RAM et le SSD).
 """
 from __future__ import annotations
 
@@ -31,6 +35,23 @@ from typing import Sequence
 
 from ..calcul import CalculIndisponible
 from . import Architecture, Etat, Plan, inscrire
+
+
+def calcul_mlx() -> bool:
+    """Le moteur calcule-t-il avec MLX (calcul.choisir : LUMEN_CALCUL, sinon mlx sur un Mac à puce Apple) ? Sinon,
+    qwen4exp passe par l'interface F (qwen4exp_f.py)."""
+    from .. import calcul
+    try:
+        return calcul.choisir().startswith("mlx")
+    except CalculIndisponible:
+        return False
+
+
+class _SelonCalcul:
+    """calcul_interne lu à chaque fois (classe ou instance) : vrai avec MLX seulement."""
+
+    def __get__(self, obj, cls) -> bool:
+        return calcul_mlx()
 
 SANS_MLX = ("qwen4exp (Qwen3.8-Flash-Next, CYBER-FROST) se calcule pour l'instant avec MLX, sur un Mac à puce Apple, "
             "et MLX {raison} (portage sur PC : lot A6 de moteur/docs/multiplateforme.md)")
@@ -61,7 +82,13 @@ def _classe_modele():
 class Qwen4Exp(Architecture):
     """Enveloppe de modele.Modele (voir l'en-tête du module)."""
 
-    calcul_interne = True
+    calcul_interne = _SelonCalcul()
+
+    def __new__(cls, *args, **kwargs):
+        if cls is Qwen4Exp and not calcul_mlx():
+            from .qwen4exp_f import Qwen4ExpF
+            return Qwen4ExpF(*args, **kwargs)              # pas une Qwen4Exp : __init__ n'est pas rappelé
+        return super().__new__(cls)
 
     def __init__(self, journal=print):
         self.journal = journal                    # messages du chargement (durée, mémoire, préchauffage)

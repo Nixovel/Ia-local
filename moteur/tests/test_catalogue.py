@@ -368,9 +368,8 @@ class TestRegleParSysteme(unittest.TestCase):
                     self.assertEqual((fiches[arch]["pris_en_charge"], fiches[arch]["raison"]), (True, None), arch)
                 self.assertTrue(fiches["nomic-bert"]["embeddings"])
                 ici = f"sous {systeme} (calcul ggml-cpu)"
-                self.assertFalse(fiches["qwen4exp"]["pris_en_charge"])           # MLX et Metal : pas sur PC
-                self.assertIn(f"architecture « qwen4exp » non prise en charge {ici}", fiches["qwen4exp"]["raison"])
-                self.assertIn("Mac à puce Apple seulement", fiches["qwen4exp"]["raison"])
+                # lot P4 : qwen4exp sur PC par l'interface F (architectures/qwen4exp_f.py)
+                self.assertEqual((fiches["qwen4exp"]["pris_en_charge"], fiches["qwen4exp"]["raison"]), (True, None))
                 self.assertFalse(fiches["rwkv7"]["pris_en_charge"])              # jamais écrite : refusée
                 self.assertIn(f"architecture « rwkv7 » non prise en charge {ici}", fiches["rwkv7"]["raison"])
                 self.assertIn("llama, qwen2, qwen35, gemma4, inkling2_loop, qwen3, gemma3, mistral3, gpt-oss, phi3, qwen3moe, "
@@ -396,7 +395,7 @@ class TestRegleParSysteme(unittest.TestCase):
         with faux_systeme("Linux", "x86_64"):
             r = catalogue.regle()
             self.assertEqual((r.systeme, r.calcul, r.ici), ("Linux", "ggml-cpu", "sous Linux (calcul ggml-cpu)"))
-            self.assertEqual(r.architectures, ("nomic-bert",) + catalogue.ARCHITECTURES_GGML)
+            self.assertEqual(r.architectures, ("qwen4exp", "nomic-bert") + catalogue.ARCHITECTURES_GGML)   # lot P4
             self.assertEqual(catalogue.regle({"LUMEN_CALCUL": "ggml-vulkan"}).calcul, "ggml-vulkan")
             self.assertEqual(catalogue.regle({"LUMEN_CALCUL": "cuda-maison"}).architectures, r.architectures)
         with faux_systeme("Windows", "ARM64"):

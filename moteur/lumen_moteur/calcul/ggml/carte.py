@@ -113,17 +113,20 @@ def _elements(t) -> int:
 
 
 def repartir(tenseurs: Mapping[str, object], meta: Mapping, libre: int, totale: int,
-             octets_carte: Callable[[object], int], nom_carte: str = "", environ: Mapping[str, str] | None = None
-             ) -> Repartition:
+             octets_carte: Callable[[object], int], nom_carte: str = "", environ: Mapping[str, str] | None = None,
+             exclus: Callable[[str], bool] | None = None) -> Repartition:
     """
     tenseurs : nom → tenseur GGUF (dims dans l'ordre de ggml, nom_type, nb_octets) ; meta : en-tête GGUF ;
     libre, totale : mémoire de la carte (octets) ; octets_carte(t) : place d'un tenseur stocké dans un tampon de la
-    carte (lignes quantifiées complétées). Rend la Repartition (voir l'en-tête du module).
+    carte (lignes quantifiées complétées). exclus(nom) : tenseurs que l'architecture place elle-même (lot P4, qwen4exp :
+    experts routés et table n-gram), ni comptés ni copiés ici. Rend la Repartition (voir l'en-tête du module).
     """
     env = os.environ if environ is None else environ
     arch = str(meta.get("general.architecture", ""))
     par_couche: dict[int, list[str]] = {}
     for nom in tenseurs:
+        if exclus is not None and exclus(nom):
+            continue
         m = COUCHE.match(nom)
         if m:
             par_couche.setdefault(int(m.group(1)), []).append(nom)
@@ -156,6 +159,8 @@ def repartir(tenseurs: Mapping[str, object], meta: Mapping, libre: int, totale: 
     else:
         noms_sortie = []
     noms_sortie += [n for n in ("output_norm.weight", "output_norm.bias") if n in tenseurs]
+    # mélangeur final des hyper-connexions (qwen4exp) : il tient lieu de norme de sortie
+    noms_sortie += sorted(n for n in tenseurs if n.startswith("output_hc_"))
 
     impose_couches = str(env.get(VAR_COUCHES, "")).strip().lower()
     n_impose: int | None = None

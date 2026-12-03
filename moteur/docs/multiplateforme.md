@@ -933,6 +933,59 @@ Dépend de : C2, C3, S2
   - dans le labo Linux ARM64 (processeur seul, avec le fichier du Mac partagé) : Flash-Next juste (95/96 contre
     Strata), même lentement ;
   - sur Mac, F-mlx inchangé (95/96, au moins 15 jetons/s).
+- *État (04/12/2026, PC Windows 11, Ryzen 7 9800X3D, 32 Go de DDR5-6000, RTX 5080 16 Go, SSD Samsung 990 PRO ;
+  Qwen3.8-Flash-Next GSQ-RCO abliterated IQ3_XXS, 76 Go en deux morceaux)* : `architectures/qwen4exp_f.py`, qwen4exp
+  écrit contre F. Sur Mac (calcul mlx), `qwen4exp.py` garde son enveloppe de `modele.py` ; ailleurs, `Qwen4Exp()` rend
+  cette version (`calcul_interne` lu selon le calcul) et le catalogue accepte qwen4exp avec ggml-cpu et ggml-cuda.
+  Même calcul que `modele.py` et ses blocs, réécrit avec F : hyper-connexions (4 flux), PLE (table n-gram lue ligne à
+  ligne dans le fichier projeté), GDN (`qwen35.gdn_generique`, porte sigmoïde), QSA et son indexeur DANS le graphe
+  (clés de blocs tenues à jour à chaque passe, masque additif par top_k et seuil au-delà de 512 blocs), MoE au routeur
+  en f32 exact. Experts en trois étages, comme au § 5, mais sans aller-retour Python par couche :
+  - carte : une arène FIXE des experts les plus demandés d'après le profil (`moteur/profils`), choisis au meilleur usage
+    par octet ; des tables (512, 1) numéro d'expert → place, sur la carte, lues dans le graphe (get_rows) ; un expert
+    absent de l'arène y pointe vers la place 0 avec un poids nul ;
+  - RAM : le cache de fichiers du système. Le processeur calcule les autres experts dans le fichier projeté (mmap ; un
+    expert de l'arène y pointe vers un expert « factice » au poids nul) ;
+  - SSD : les experts froids, par défauts de page.
+  Un jeton de génération est donc UN graphe rejoué (CUDA graphs), que l'ordonnanceur coupe entre carte et processeur à
+  chaque couche. op_offload est coupé (`Moteur.regler_dechargement`) : il recopiait les 512 experts d'une couche à
+  chaque passe d'un prompt (essayé : 153 s au lieu de 39 pour 1 350 jetons). Long prompt : couche par couche au-delà
+  de 64 jetons (les experts d'une couche lus une fois par prompt, ceux de la suivante lus d'avance dans le cache), et à
+  partir de 256 jetons le RELAIS : les 512 experts de chaque couche, lus en direct (sans le cache, qui garde ceux de la
+  génération) dans un tampon en RAM, copiés sur la carte (un tampon fixe de 1,1 Gio, pris sur l'arène) et calculés par
+  elle pendant que la couche suivante se lit. `carte.repartir` reçoit les tenseurs que l'architecture place elle-même
+  (`exclus`), la tête des hyper-connexions va sur la carte avec la sortie, et `F.arene("carte")`, `F.entree_carte`
+  existent sur F-ggml.
+  Mesures (décodage glouton, réponses de 300 jetons ; « script » : deux questions différentes de suite juste après le
+  chargement ; « serveur » : le moteur de Lumen en stream, la même question deux fois, la seconde reprend l'instantané
+  de conversation ; RAM : ensemble de travail du processus, dont surtout les pages du fichier projeté, que Windows
+  reprend au besoin ; disque : octets lus sur D: pendant la génération, compteur de Windows) :
+
+  | Flash-Next IQ3_XXS | Rapide (arène 6,7 Gio + relais 1,1) | Économe (arène 2,8 Gio + relais 1,1) | Mac M5 (rappel) |
+  |---|---|---|---|
+  | jetons/s, script, 1re puis 2e question | 14,1 puis 12,9 | 11,7 puis 14,9 | rapide 12,8 à 13,0 ; économe 10,4 à 10,6 |
+  | jetons/s, serveur, 1re puis 2e requête | 14,5 puis 18,0 | 14,3 puis 19,9 | |
+  | premier mot | 2,3 à 2,6 s (4,4 s à froid par le serveur ; 0,25 s sur la conversation reprise) | 2,5 s (4,7 s à froid ; 0,26 s) | rapide 0,4 à 1,7 s ; économe ≈ 2 s |
+  | VRAM (bureau compris) | 13,8 à 14,2 Go | 9,8 à 10,2 Go | |
+  | RAM du processus | 15 à 21 Go | 18 à 23 Go | rapide 20,8 Go ; économe 12 à 13 Go |
+  | SSD pendant la génération | 4,5 à 6,4 Go lus, 190 à 300 Mo/s | 5,9 à 9,2 Go, 290 à 360 Mo/s | |
+  | chargement | 4,7 à 8,6 s (partie dense 1,6 à 3,2 s, arène lue à ≈ 2,2 Go/s) | 4,8 à 5,1 s | |
+
+  Avec la même question deux fois de suite (experts tous dans le cache), 23,5 jetons/s (arène de 7,85 Gio, sans relais).
+  La taille de l'arène compte peu : le temps d'un jeton va surtout aux experts froids, lus sur le SSD par défauts de
+  page (≈ 300 Mo/s utiles, loin des 6,5 Go/s du disque). Longs prompts : 1 350 jetons lus en 39,5 s morceau par morceau,
+  26,5 s couche par couche, 9,9 s avec le relais ; 3 120 jetons (indexeur actif) en 9,7 s, et la génération qui suit à
+  13,9 jetons/s (relais lu sans le cache). Processeur seul (ggml-cpu) : 3,4 à 5,8 jetons/s.
+  Justesse : textes cohérents, réponses justes sur un code secret placé en tête de prompts de 1 350 et 3 120 jetons ;
+  mêmes 60 jetons entre la carte (arène de 7,85 Gio) et le processeur seul ; la suite du processeur relue par la carte :
+  même premier choix à 59 positions sur 60, la dernière une quasi-égalité (0,035 de logit côté processeur), cosinus
+  ≥ 0,996 ; jeton rejoué et passe ordinaire : mêmes jetons. `tests/test_arch_qwen4exp_f.py` (miniature de la fabrique,
+  poids F16) : numpy et ggml-cpu à 1e-4 près, découpage du prompt, couche par couche, jeton rejoué au bit près,
+  indexeur forcé à 4 blocs, et avec `LUMEN_PARITE=…,ggml-cuda` la carte (arène partielle, relais).
+- *Reste* : vérification contre Strata ou modele.py sur Mac (95/96) ; profil d'usage recalculé sur PC (celui du Mac sert
+  au choix de l'arène) ; experts de l'arène choisis pendant l'usage (LRU sur la carte, comme `experts_ssd`) au lieu du
+  profil seul ; lecture d'avance des experts de la génération (le routeur de la couche suivante, comme sur Mac) pour
+  remplacer les défauts de page du SSD ; tête MTP de Flash-Next sur F ; Vulkan.
 
 **G1 · qwen35moe : Qwen3.5-397B-A17B heretic sur Mac, experts lus sur le SSD par l'interface F** · L · Puce :
 créneau (modèle seul sur la machine) · Dépend de : A2, C1, S2
