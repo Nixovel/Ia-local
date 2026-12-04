@@ -20,21 +20,23 @@ banc d'essai `scripts/banc-pc-distant.ts`.
 
 Jamais : les commandes, les fichiers ni le VPN du PC (`/agent/*`), sa bibliothèque complète, ses réglages.
 
-## Jumeler le Mac (à la maison)
+## Jumeler le Mac (à la maison, ou de partout par Tor)
 
 1. Sur le PC : Réglages → « Accès depuis le téléphone » → activer, puis **Jumeler un ordinateur**. Le PC affiche son
    adresse, un code (12 signes, valable 5 minutes, à usage unique) et l'empreinte de son certificat.
    La première fois que l'accès distant écoute sur le réseau, **Windows demande s'il faut laisser Node.js recevoir des
    connexions** (pare-feu) : il faut l'accepter (droits administrateur), au moins pour les réseaux privés, sinon le Mac
    ne voit pas le PC, même à la maison.
-2. Sur le Mac, sur le même réseau : Réglages → **PC distant** →
+2. Sur le Mac, sur le même réseau (ou n'importe où si l'accès par Tor du PC est actif, voir plus bas) : Réglages → **PC distant** →
    - « Coller le lien » : le lien `lumen://jumeler?…` copié sur le PC (le plus simple si vous pouvez le faire passer
      d'un ordinateur à l'autre) ;
    - ou « Saisir à la main » : l'adresse, le code, et les 24 chiffres de l'empreinte (6 groupes).
 3. Le Mac vérifie l'empreinte du certificat **avant d'envoyer quoi que ce soit**, puis échange le code contre un jeton
    propre à ce Mac. Le PC le liste parmi ses appareils (« Mac »), révocable à tout moment.
 
-Le jumelage est refusé depuis Internet : il se fait toujours à la maison.
+Depuis Internet en direct, le jumelage est refusé. Par Tor, seul le lien « Jumeler un ordinateur » est accepté : il
+porte l'adresse .onion du PC, et son code (60 bits) ne sert qu'une fois, 3 h au plus. Le QR code d'un téléphone ne
+marche qu'à la maison.
 
 ## Dehors (Internet)
 
@@ -74,7 +76,8 @@ secondes de plus avant le premier mot ; le texte arrive ensuite au même rythme.
 affiche « En ligne par Tor ».
 
 Sécurité : en plus du chiffrement de Tor, c'est le même HTTPS au certificat épinglé et le même jeton par appareil.
-Tout ce qui arrive par Tor compte comme Internet : jamais de jumelage, jamais de copie de modèle. L'adresse .onion ne
+Tout ce qui arrive par Tor compte comme Internet : jamais de copie de modèle, jamais de jumelage de téléphone (celui
+d'un ordinateur, avec son lien, est permis). L'adresse .onion ne
 se devine pas, mais ses clés (`~/.lumen/distant/tor/service`, droits 700) sont à garder comme le jeton. Tous les
 clients Tor partagent une même adresse vue par le PC (« tor ») : 10 essais refusés en une minute bloquent Tor 15 min
 pour tout le monde. L'appli du téléphone ne passe pas par Tor.
@@ -83,7 +86,7 @@ Banc d'essai, sur le vrai réseau Tor : `node --import ./scripts/ts-ext.mjs scri
 
 Risques d'un port ouvert sur Internet : le PC devient visible et sera sondé par des robots. Seuls les appareils déjà
 jumelés passent (jeton de 256 bits par appareil, HTTPS au certificat épinglé), le jumelage reste réservé au réseau
-local, chaque adresse est bloquée après des échecs répétés, et toutes les adresses Internet ensemble au-delà de 300
+local (et à Tor pour un ordinateur), chaque adresse est bloquée après des échecs répétés, et toutes les adresses Internet ensemble au-delà de 300
 échecs en 10 minutes. Reste le risque d'une faille dans Node.js ou dans Lumen lui-même, et d'un jeton volé avec le Mac :
 révoquez le Mac sur le PC s'il est perdu. Avec la permission « télécharger et supprimer », un Mac volé pourrait remplir
 ou vider le disque des modèles : laissez-la coupée si vous n'en avez pas besoin.

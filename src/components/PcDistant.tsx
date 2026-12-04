@@ -205,8 +205,8 @@ export function PcDistantSection() {
       ) : (
         <>
           <p className="caption muted">
-            Sur le PC : Réglages → « Accès depuis le téléphone » → activez-le, puis « Jumeler un ordinateur ». Ici, à la maison (même réseau
-            que le PC), collez le lien qu’il affiche, ou recopiez son adresse, le code (valable 5 minutes) et l’empreinte.
+            Sur le PC : Réglages → « Accès depuis le téléphone » → activez-le, puis « Jumeler un ordinateur ». Ici, collez le lien qu’il affiche (à la maison, ou de
+            partout si l’accès par Tor du PC est actif), ou recopiez son adresse, le code et l’empreinte.
           </p>
           <div className="segmented seg-text" role="radiogroup" aria-label="Façon de jumeler">
             <button type="button" role="radio" aria-checked={mode === 'lien'} className={mode === 'lien' ? 'is-on' : ''} onClick={() => setMode('lien')}>

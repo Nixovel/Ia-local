@@ -328,7 +328,7 @@ Votre PC a une bonne carte graphique ? Le Lumen du Mac peut se servir de ses mod
 les choisir, les charger, discuter avec eux (images comprises) et voir la mémoire du PC. Les outils de l'agent restent
 ceux du Mac : le PC ne fait que générer le texte.
 
-- **À la maison** : jumelez les deux ordinateurs une fois (Réglages → « PC distant »). La connexion est chiffrée, avec
+- **À la maison** (ou de partout par Tor) : jumelez les deux ordinateurs une fois (Réglages → « PC distant »). La connexion est chiffrée, avec
   un certificat épinglé et un jeton propre au Mac, révocable depuis le PC.
 - **Dehors** : soit en ouvrant un port de la box (automatique si elle accepte l'UPnP), soit **par Tor**, sans rien
   toucher dans la box. Cette dernière solution passe même quand l'opérateur partage l'adresse IPv4.

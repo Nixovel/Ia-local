@@ -30,13 +30,16 @@
  *    d'elle ; sans UPnP, on redirige le port soi-même dans la box et on indique son adresse publique ou son nom ;
  *  - IPv6 : les adresses publiques de cet ordinateur (le serveur écoute en IPv4 et en IPv6), joignables si le pare-feu
  *    de la box laisse entrer le port ;
- *  - le JUMELAGE reste réservé au réseau local (adresse source privée) : depuis Internet, seuls les appareils déjà
- *    jumelés passent ; au-delà de 300 échecs en 10 min, toutes les adresses Internet sont refusées 10 min.
+ *  - le JUMELAGE reste réservé au réseau local (adresse source privée), sauf celui d'un ordinateur par Tor (plus bas) :
+ *    depuis Internet en direct, seuls les appareils déjà jumelés passent ; au-delà de 300 échecs en 10 min, toutes les
+ *    adresses Internet sont refusées 10 min.
  *
  * Accès par Tor (troisième interrupteur, ARRÊTÉ par défaut), SANS TOUCHER À LA BOX (box sans code, IPv4 partagée de
  * l'opérateur) : un service .onion (agent/tor.ts) mène à un second écouteur HTTPS, sur 127.0.0.1 seulement, que seul
- * tor dessert. Tout ce qui arrive par lui vaut « Internet » (adresse « tor ») : jamais de jumelage ni de copie de
- * modèle, mêmes jetons, mêmes limites (les échecs de tous les clients Tor comptent ensemble). Les clés du service
+ * tor dessert. Tout ce qui arrive par lui vaut « Internet » (adresse « tor ») : jamais de copie de modèle ni de
+ * jumelage de téléphone, mêmes jetons, mêmes limites (les échecs de tous les clients Tor comptent ensemble). Seule
+ * exception : le jumelage d'un ORDINATEUR, dont le lien porte l'adresse .onion (code de 60 bits, usage unique, 3 h au
+ * plus ; 10 échecs en une minute bloquent Tor 15 min) : on jumelle ainsi le Mac loin de la maison. Les clés du service
  * (donc son adresse, stable) restent dans ~/.lumen/distant/tor/service (droits 700).
  *
  * Routes du téléphone (HTTPS, en-tête Authorization: Bearer <jeton>, sauf le jumelage) :
@@ -844,8 +847,11 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
   try {
     // ---- jumelage (sans jeton)
     if (route === '/v1/jumeler' && methode === 'POST') {
-      // Jamais depuis Internet : le QR code se scanne à la maison, sur le réseau de l'ordinateur
-      if (!estAdresseLocale(ip)) return envoyer(res, 403, { error: 'Le jumelage se fait à la maison, sur le même réseau que l’ordinateur.' })
+      // À la maison (réseau de l'ordinateur) ; par Tor aussi, mais seulement pour le code d'un ORDINATEUR (son lien
+      // porte l'adresse .onion ; code de 60 bits, à usage unique, 3 h au plus, échecs Internet plafonnés). Jamais
+      // depuis Internet en direct, ni pour le QR code d'un téléphone hors de la maison.
+      const ordinateurParTor = ip === 'tor' && codeEnCours?.ordinateur === true
+      if (!estAdresseLocale(ip) && !ordinateurParTor) return envoyer(res, 403, { error: 'Le jumelage se fait à la maison, sur le même réseau que l’ordinateur.' })
       const b = await lireCorps(req, 4096)
       const brut = typeof b.code === 'string' ? b.code.slice(0, 200) : ''
       // Code d'un ordinateur : saisi à la main, casse, espaces et tirets ignorés ; celui du QR code : tel quel
@@ -1495,7 +1501,8 @@ async function routeReglages(inst: Instance, req: Connect.IncomingMessage, res: 
       // Un ordinateur (le Lumen d'un Mac) : code court à saisir ; un téléphone : code du QR code
       const ordinateur = b.ordinateur === true
       const code = ordinateur ? codeOrdinateur() : randomBytes(16).toString('base64url')
-      // Toujours à usage unique et réservé au réseau local ; seul un ordinateur peut demander plus de 5 minutes
+      // Toujours à usage unique ; réseau local seulement, sauf le code d'un ordinateur (aussi par Tor), seul à pouvoir
+      // demander plus de 5 minutes
       const minutes = Number(b.minutes)
       const duree = ordinateur && Number.isFinite(minutes) && minutes > 0 ? Math.min(minutes * 60_000, DUREE_CODE_ORDINATEUR_MAX) : DUREE_CODE
       codeEnCours = { empreinte: hacher(code), expire: Date.now() + duree, ordinateur }

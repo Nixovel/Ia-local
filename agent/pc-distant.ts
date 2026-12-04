@@ -4,7 +4,7 @@
  * autre ordinateur (le PC à la carte graphique), à la maison comme dehors, par l'accès distant de ce PC
  * (agent/distant.ts, Réglages → « Accès depuis le téléphone », à activer sur le PC). Aucun service tiers.
  *
- * Jumelage (Réglages → « PC distant », src/components/PcDistant.tsx), à la maison, sur le même réseau que le PC : le
+ * Jumelage (Réglages → « PC distant », src/components/PcDistant.tsx), à la maison, ou de partout par Tor si le PC l'a activé : le
  * lien « lumen://jumeler?… » copié sur le PC (Réglages → Accès depuis le téléphone → « Jumeler un ordinateur »), ou à
  * la main : adresse du PC, code (12 signes, usage unique, 5 min) et empreinte de son certificat (les 24 premiers
  * chiffres hexadécimaux affichés par le PC, ou l'empreinte complète du lien). Lumen ouvre une connexion
@@ -882,7 +882,7 @@ async function jumeler(b: Obj) {
         400,
         'empreinte',
       )
-    throw new ErreurPc(`${err.message.replace(/^PC injoignable/, 'Le PC ne répond pas')} Le jumelage se fait à la maison, sur le même réseau que le PC.`, err.statut, err.code)
+    throw new ErreurPc(`${err.message.replace(/^PC injoignable/, 'Le PC ne répond pas')} Jumelez à la maison, sur le même réseau que le PC, ou activez l’accès par Tor sur le PC.`, err.statut, err.code)
   }
   const der = c.der
   // 2. Le code contre un jeton propre à cet ordinateur

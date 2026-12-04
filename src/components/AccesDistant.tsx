@@ -200,7 +200,7 @@ function TorSection({ etat, surEtat }: { etat: Etat; surEtat: (e: Etat) => void 
       {t.demande ? (
         <p className="caption muted">
           Aucun port n’est ouvert : c’est cet ordinateur qui se connecte au réseau Tor, comme pour une page web. Seuls les ordinateurs déjà
-          jumelés passent (même jeton, même certificat épinglé) ; le jumelage reste à la maison. Plus lent qu’en direct : une à deux secondes
+          jumelés passent (même jeton, même certificat épinglé) ; un ordinateur peut aussi s’y jumeler avec son lien, un téléphone seulement à la maison. Plus lent qu’en direct : une à deux secondes
           de plus avant le premier mot. Pour les ordinateurs seulement : l’appli du téléphone ne passe pas par Tor.
         </p>
       ) : null}

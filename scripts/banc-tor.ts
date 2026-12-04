@@ -8,8 +8,8 @@
  *
  * Le jumelage passe par un relais local (127.0.0.1) qui est ensuite coupé : il ne reste au Mac que l'adresse .onion.
  * Vérifie : service publié (adresse .onion stable), jumelage à la maison, puis par Tor seulement : liste des modèles,
- * discussion en flux, état « par Tor », journal du PC (« tor », Internet) ; jumelage et jeton faux refusés par Tor ;
- * arrêt de Tor.
+ * discussion en flux, état « par Tor », journal du PC (« tor », Internet) ; par Tor : jeton faux et jumelage d'un
+ * téléphone refusés, jumelage d'un ordinateur accepté une seule fois avec son code ; arrêt de Tor.
  *
  *   node --import ./scripts/ts-ext.mjs scripts/banc-tor.ts [--port 5193]
  */
@@ -229,10 +229,18 @@ async function directTor(methode: string, chemin: string, corps: unknown, jeton?
     q.end(d)
   })
 }
-const nouveau = (await reglagesPc('/jumelage', { ordinateur: true })).json
-verifier('jumelage par Tor refusé (403), même avec un code valable', (await directTor('POST', '/v1/jumeler', { code: String(nouveau.code).replace(/-/g, ''), nom: 'intrus', plateforme: 'linux' })) === 403)
+const telephone = (await reglagesPc('/jumelage', {})).json
+const codeTelephone = new URL(String(telephone.lien)).searchParams.get('c') ?? ''
+verifier('jumelage d’un téléphone par Tor refusé (403), même avec un code valable', !!codeTelephone && (await directTor('POST', '/v1/jumeler', { code: codeTelephone, nom: 'intrus', plateforme: 'android' })) === 403)
 verifier('jeton faux par Tor refusé (401)', (await directTor('GET', '/v1/etat', {}, 'x'.repeat(43))) === 401)
 verifier('aucun appareil de plus sur le PC', ((await reglagesPc('/etat')).json.appareils as Obj[]).length === 1)
+// Le lien « Jumeler un ordinateur » marche aussi par Tor (Mac loin de la maison) : code exact, une seule fois
+const ordinateur = (await reglagesPc('/jumelage', { ordinateur: true })).json
+const codeOrdi = String(ordinateur.code).replace(/-/g, '')
+verifier('code faux d’un ordinateur par Tor refusé (401)', (await directTor('POST', '/v1/jumeler', { code: 'A'.repeat(12), nom: 'intrus', plateforme: 'linux' })) === 401)
+verifier('jumelage d’un ordinateur par Tor accepté avec son code (200)', (await directTor('POST', '/v1/jumeler', { code: codeOrdi, nom: 'Mac dehors', plateforme: 'mac' })) === 200)
+verifier('le PC liste ce nouvel ordinateur', ((await reglagesPc('/etat')).json.appareils as Obj[]).length === 2)
+verifier('le même code ne resert pas (usage unique : plus aucun code en attente, 403)', (await directTor('POST', '/v1/jumeler', { code: codeOrdi, nom: 'intrus', plateforme: 'linux' })) === 403)
 
 // ---------- 5. arrêt
 console.log('\n5. Arrêt de Tor')
