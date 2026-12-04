@@ -18,6 +18,10 @@ modèle va sur quelle puce, et combien de mémoire reçoit chaque arène, dans l
   comparer_modes(resume, machine, …) -> {"rapide": Plan, "econome": Plan}
   Plan.vers_dict(), Plan.vers_ps()     ce que /props et /lumen/api/ps montreront du plan (forme : voir vers_ps).
   MicroBanc, Mesure, lancer_banc(), appliquer_banc()   le micro-banc du premier lancement (branché par le lot C2).
+  planifier_carte(tenseurs, meta, libre, totale, octets_carte, mtp=…, processeur=…, dxgi=…) -> ChoixCarte
+      Lot P3, branché au chargement par F-ggml avec une carte (CalculGgml) : nombre de couches sur la carte, tête de
+      sortie et tête MTP, d'après la mémoire libre réelle de la carte, le budget DXGI (Windows) et les débits du
+      micro-banc (processeur_mesure) ; voir la section « Carte de F-ggml au chargement ».
 
 Répartitions (§ 4.3) :
   carte               tout sur la carte, ou sur la puce intégrée ;
@@ -241,6 +245,7 @@ class Puce:
     lien: float | None = None
     identifiant: str = ""
     mesuree: bool = False
+    lots: tuple[float, ...] | None = None    # micro-banc : temps d'un produit de 1, 2, … lignes, relatif à une ligne
 
     def __post_init__(self):
         if self.type not in TYPES_PUCE:
@@ -607,6 +612,7 @@ class Plan:
     octets_rearranges: int = 0     # la copie réarrangée
     mode_rearrangement: str = ""   # « hybride » (copie EN PLUS du mmap : arène « rearranges ») ou « complete » (à la
                                    # place du mmap, comptée dans les poids)
+    mtp: str = ""                  # tête MTP (planifier_carte) : « carte », « processeur », « non » ; « » : non planifiée
 
     @property
     def octets_disque_long_prompt(self) -> int:
@@ -632,6 +638,7 @@ class Plan:
             "experts": None, "explication": self.explication, "avertissements": list(self.avertissements),
             "ram_manquante": self.ram_manquante, "rearrangement": self.rearrangement,
             "octets_rearranges": self.octets_rearranges, "mode_rearrangement": self.mode_rearrangement,
+            "mtp": self.mtp,
         }
         if self.experts is not None:
             d["experts"] = {**asdict(self.experts), "reussite": round(self.experts.reussite, 4)}
@@ -1287,6 +1294,11 @@ class Mesure:
     duree_s: float = 0.0
     erreur: str | None = None
     version_pilote: str = ""
+    lots: tuple[float, ...] | None = None     # temps d'un produit de 1, 2, … LOTS_BANC lignes, relatif à une ligne
+
+    def __post_init__(self):
+        if self.lots is not None:                # relu du JSON : une liste
+            object.__setattr__(self, "lots", tuple(float(v) for v in self.lots))
 
 
 class MicroBanc(Protocol):
@@ -1307,9 +1319,10 @@ def _cle_banc(p: Puce) -> str:
 
 
 def lancer_banc(machine: Machine, banc: MicroBanc, chemin: str | os.PathLike | None = None,
-                forcer: bool = False) -> list[Mesure]:
+                forcer: bool = False, lots: bool = False) -> list[Mesure]:
     """Mesure chaque puce une seule fois (par pilote et version de pilote) : les mesures sont gardées dans
-    ~/.lumen/banc-puces.json et resservent aux lancements suivants. forcer : tout remesurer."""
+    ~/.lumen/banc-puces.json et resservent aux lancements suivants. forcer : tout remesurer. lots : le processeur doit
+    avoir le coût des petits lots (Mesure.lots, lot P3) ; une mesure gardée sans lui est refaite."""
     chemin = Path(chemin) if chemin else chemin_banc()
     try:
         cache = json.loads(chemin.read_text(encoding="utf-8")) if chemin.exists() else {}
@@ -1320,8 +1333,10 @@ def lancer_banc(machine: Machine, banc: MicroBanc, chemin: str | os.PathLike | N
         cle = _cle_banc(p)
         if not forcer and isinstance(cache.get(cle), dict):
             try:
-                mesures.append(Mesure(**cache[cle]))
-                continue
+                m = Mesure(**cache[cle])
+                if not (lots and p.type == "processeur" and not m.erreur and not m.lots):
+                    mesures.append(m)
+                    continue
             except TypeError:
                 pass
         try:
@@ -1354,10 +1369,386 @@ def appliquer_banc(machine: Machine, mesures: Iterable[Mesure]) -> Machine:
             if p.type == "processeur":
                 puces.append(p)
         elif m.bande_passante:
-            puces.append(replace(p, bande_passante=m.bande_passante / ETA, mesuree=True))
+            puces.append(replace(p, bande_passante=m.bande_passante / ETA, mesuree=True, lots=m.lots or p.lots))
         else:
             puces.append(p)
     return replace(machine, puces=tuple(puces))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Carte de F-ggml au chargement (lot P3) : combien de couches, la tête de sortie, la tête MTP
+#
+# CalculGgml (calcul/ggml/calcul.py) appelle planifier_carte au premier poids d'un modèle, avec la mémoire libre RÉELLE
+# de la carte (ggml_backend_dev_memory, après la création du contexte CUDA), le budget DXGI sous Windows et le
+# processeur mesuré par le micro-banc (bande passante et coût des petits lots, gardés dans ~/.lumen/banc-puces.json).
+# calcul/ggml/carte.repartir range les tenseurs (tailles réelles sur la carte, cache KV et états prévus, marge) ; ici on
+# essaie les répartitions possibles (tête de sortie sur la carte ou non, tête MTP sur la carte ou non) et l'on garde la
+# plus rapide d'après le modèle de vitesse du § 4.4 :
+#   jeton seul       lus sur la carte / bande de la carte + lus sur le processeur / bande du processeur ;
+#   vérification     de T jetons (brouillon MTP de T − 1 jetons) : la part du processeur coûte max(lots[T],
+#                    VERIFICATION[T]) fois celle d'un jeton (lots : produits seuls, micro-banc ; sans mesure, T fois :
+#                    un processeur limité par le calcul), celle de la carte une fois (lecture des poids, comme un
+#                    jeton) ;
+#   brouillon        une étape : couches MTP et tête de sortie lues sur la carte, plus SURCOUT_BROUILLON ;
+#   MTP              n jetons de brouillon gardent en moyenne 1 + α + … + αⁿ jetons (α = ALPHA_MTP a priori) ; la
+#                    meilleure valeur de n, ou aucun brouillon (speculation.Reglage fait de même en marche).
+# La tête MTP prend sur la carte la place d'environ une couche et demie (27B : 335 Mio) : en « auto », elle n'y va que
+# si le modèle de vitesse lui promet GAIN_MTP de plus que la meilleure répartition sans elle ; sinon elle n'est pas
+# chargée (Qwen35.charger donne la raison) et speculation.Reglage n'a rien à couper. « oui » la met sur la carte si elle
+# y tient (sinon sur le processeur, comme avant). Ce n'est qu'une estimation : en marche, le réglage automatique coupe
+# encore le brouillon s'il ne paie pas.
+# Mémoire : jamais plus que la mémoire libre réelle moins la marge mesurée (carte.MARGE_DEFAUT : contexte CUDA, cuBLAS,
+# graphes rejoués, tampons d'un long prompt), ni, sous Windows, plus que ce que le budget DXGI laisse à ce processus
+# (budget − usage, moins MARGE_DXGI) : au-delà, le pilote WDDM « déborde » en mémoire partagée sans erreur et tout
+# ralentit. Ensuite, graphe.ReserveCarte garde LIBRE_CARTE libres pendant la marche (cache qui grandit, instantanés : en
+# RAM au-delà). Mesuré (RTX 5080, Windows 11, 04/12/2026) : au chargement, budget − usage = la mémoire libre de CUDA
+# (14,63 Gio ; NVML, qui compte aussi la réserve du pilote et les autres processus, 13,15) ; puis le budget DXGI
+# baisse à mesure que le processus alloue (14,85 → 11,56 Gio une fois 11 Gio pris : le gestionnaire de mémoire vidéo
+# garde ≈ 1,8 Gio d'avance) et la mémoire libre de CUDA le suit. S'y tenir coûterait ≈ 9 couches au 27B sans gain mesuré
+# (50 couches au moins aussi rapides que 47 ou 41) : la borne reste le budget vu au chargement, plus la marge mesurée.
+
+LOTS_BANC = 5                     # micro-banc : produits de 1 à 5 lignes (vérification d'un brouillon de 1 à 4 jetons)
+SURCOUT_BROUILLON = 4.5e-3        # une étape de brouillon MTP sur la carte, hors lecture des poids : graphe construit
+                                  # en Python, lancements, lecture du mot choisi (27B, RTX 5080 : 6 à 7 ms l'étape, dont
+                                  # ≈ 2 ms de lecture de la tête MTP et de la tête de sortie)
+RENDEMENT_PROCESSEUR = 0.62       # part du débit du micro-banc (produit Q4_0 seul) qu'atteignent les couches d'un vrai
+                                  # modèle sur le processeur (formats mêlés, cœur GDN, normes, attention) : 27B, 14
+                                  # couches en 75 ms pour 3,3 Go, soit ≈ 44 Go/s, contre 71 au micro-banc
+ALPHA_MTP = 0.70                  # acceptation d'une position du brouillon : mesurée sur le 27B (conte en français,
+                                  # glouton, tête MTP sur la carte : 70 % des premiers jetons du brouillon justes)
+N_MTP_MAX = 4                     # jetons de brouillon au plus (speculation.N_MAX)
+GAIN_MTP = 1.10                   # auto : la tête MTP ne prend la place de couches que pour 10 % de vitesse en plus
+                                  # (l'erreur du modèle de vitesse ; 27B sur la RTX 5080 : ≈ 6 % promis, donc non)
+ECART_SORTIE = 1.03               # tête de sortie au processeur seulement si le modèle de vitesse y gagne 3 % (sa
+                                  # place sur la carte vaut à peu près autant d'octets de couches : la différence est
+                                  # dans l'erreur du modèle ; 27B : 50 couches et la tête, mesurées, contre 55 sans)
+MARGE_DXGI = 0                    # Windows : place gardée sous le budget DXGI vu au chargement, en plus de la marge
+                                  # mesurée de carte.py (qui compte déjà les tampons de ggml au pic) ; voir ci-dessus
+# Part du processeur dans la vérification d'un brouillon de T − 1 jetons, relative à un jeton seul : tirée de la mesure
+# du 27B (RTX 5080, 41 couches sur la carte, tête MTP comprise, 04/12/2026 : jeton 168 ms, dont ≈ 16 sur la carte ;
+# vérification de T = 2 à 5 jetons 289 / 317 / 382 / 375 ms, soit 1,72 / 1,88 / 2,27 / 2,23 fois). Bien plus que les
+# produits seuls du micro-banc (1,09 / 1,25 / 1,45 / 1,72) : le reste des couches du processeur ne profite pas du lot.
+# Tant que ce surcoût n'est pas réduit (lot P3, « reste »), le modèle de vitesse prend le plus grand des deux.
+VERIFICATION = (1.0, 1.80, 1.98, 2.42, 2.37)
+VAR_PLANIFICATEUR = "LUMEN_GGML_PLANIFICATEUR"     # 0 / non : répartition de carte.py seule (ni banc, ni tête MTP)
+
+
+@dataclass
+class ChoixCarte:
+    """Ce que planifier_carte décide. repartition : la carte.Repartition retenue ; plan : sa forme pour /props
+    (« lumen_plan ») et /lumen/api/ps ; mtp : « carte » (tête MTP sur la carte), « processeur » (gardée par --mtp oui
+    sans place sur la carte) ou « non » ; raison_mtp : pourquoi elle n'est pas sur la carte ; candidats : les
+    répartitions essayées (vitesses estimées)."""
+    repartition: object
+    plan: Plan
+    mtp: str
+    raison_mtp: str
+    jetons_s: float
+    jetons_s_mtp: float | None
+    candidats: list[dict]
+    libre_utile: int
+
+
+def _lot(lots: tuple[float, ...] | None, T: int) -> float:
+    """Coût relatif d'un produit de T lignes sur le processeur : mesuré (micro-banc), prolongé en ligne droite au-delà
+    des mesures ; sans mesure, T (limité par le calcul : le cas prudent, où le brouillon ne paie pas)."""
+    if T <= 1:
+        return 1.0
+    if not lots:
+        return float(T)
+    if T <= len(lots):
+        return max(1.0, float(lots[T - 1]))
+    pente = (lots[-1] - lots[0]) / (len(lots) - 1) if len(lots) > 1 else 1.0
+    return max(1.0, float(lots[-1]) + pente * (T - len(lots)))
+
+
+def _verification(lots: tuple[float, ...] | None, T: int, plancher: tuple[float, ...] | None = VERIFICATION) -> float:
+    """Coût relatif de la part du processeur dans une vérification de T jetons : le produit seul (_lot), et au moins
+    la vérification mesurée sur un vrai modèle (VERIFICATION), prolongée de même au-delà."""
+    return max(_lot(lots, T), _lot(plancher, T) if plancher else 1.0)
+
+
+def esperance_mtp(alpha: float, n: int) -> float:
+    """Jetons gardés en moyenne par tour avec n jetons de brouillon : 1 + α + … + αⁿ."""
+    return float(sum(alpha ** j for j in range(n + 1)))
+
+
+def planifier_carte(tenseurs, meta, libre: int, totale: int, octets_carte, *, nom_carte: str = "",
+                    mtp: str = "non", exclus=None, environ=None, processeur: Puce | None = None,
+                    carte: Puce | None = None, dxgi: tuple[int, int] | None = None, nom_modele: str = "",
+                    alpha: float = ALPHA_MTP, verification: tuple[float, ...] | None = VERIFICATION) -> ChoixCarte:
+    """
+    La répartition de la carte pour F-ggml (voir le commentaire de la section). tenseurs, meta : le GGUF ; libre,
+    totale : mémoire de la carte (ggml_backend_dev_memory) ; octets_carte(t) : place d'un tenseur sur la carte. mtp :
+    « non », « auto » ou « oui » (la tête MTP est lisible et voulue : Qwen35.charger). processeur : la puce mesurée
+    (processeur_mesure ; None : bande passante par défaut, sans coût des lots) ; carte : sa Puce (None : bande d'après
+    la fiche) ; dxgi : (budget, usage du processus) de budget_dxgi, sous Windows ; verification : plancher du coût
+    d'une vérification (VERIFICATION ; None : les produits du micro-banc seuls).
+    """
+    from .calcul.ggml.carte import COUCHE, couches_mtp, repartir
+
+    env = os.environ if environ is None else environ
+    if mtp not in ("non", "auto", "oui"):
+        raise ValueError(f"mtp = « {mtp} » : non, auto ou oui")
+    utile = int(libre)
+    if dxgi is not None:                                  # Windows : sous le budget DXGI, moins MARGE_DXGI
+        budget, usage = dxgi
+        if budget > 0:
+            utile = max(0, min(utile, int(budget) - int(usage) - MARGE_DXGI))
+    cpu = processeur or Puce("processeur", "processeur", 0, 0, BANDE_RAM_DEFAUT, "cpu")
+    if carte is None:
+        carte = Puce("carte", nom_carte or "carte", int(totale), utile, bande_carte(nom_carte, int(totale)), "cuda")
+    bw_cpu = ETA * cpu.bande_passante * (RENDEMENT_PROCESSEUR if cpu.mesuree else 1.0)
+    bw_c = ETA * carte.bande_passante
+    lots = cpu.lots
+
+    # Octets LUS par jeton (fichier) : couches, tête de sortie, couches MTP
+    arch = str(meta.get("general.architecture", ""))
+    nb = int(meta.get(f"{arch}.block_count", 0) or 0) - int(meta.get(f"{arch}.nextn_predict_layers", 0) or 0)
+    lus: dict[int, int] = {}
+    for nom, t in tenseurs.items():
+        if exclus is not None and exclus(nom):
+            continue
+        m = COUCHE.match(nom)
+        if m:
+            lus[int(m.group(1))] = lus.get(int(m.group(1)), 0) + int(t.nb_octets)
+    principales = [c for c in sorted(lus) if c < nb] if nb > 0 else sorted(lus)
+    mtp_c = couches_mtp(tenseurs, meta)
+    lus_mtp = sum(lus.get(c, 0) for c in mtp_c)
+    nom_sortie = "output.weight" if "output.weight" in tenseurs else (
+        "token_embd.weight" if "token_embd.weight" in tenseurs else None)
+    lus_sortie = sum(int(tenseurs[n].nb_octets) for n in ([nom_sortie] if nom_sortie else [])
+                     + [n for n in ("output_norm.weight", "output_norm.bias") if n in tenseurs])
+    total_couches = sum(lus[c] for c in principales)
+
+    def temps(rep, T: int = 1) -> dict:
+        carte_l = sum(lus[c] for c in rep.couches) + (lus_sortie if rep.sortie else 0)
+        cpu_l = total_couches + lus_sortie - carte_l
+        passages = 0 if not carte_l else (1 if not cpu_l else 2)
+        return {"carte": carte_l / bw_c, "processeur": cpu_l * _verification(lots, T, verification) / bw_cpu,
+                "fixe": SURCOUT_JETON + passages * PASSAGE}
+
+    def vitesse_mtp(rep) -> tuple[float, int]:
+        """(jetons/s avec le meilleur n de brouillon, n) ; n = 0 : aucun brouillon ne paie."""
+        t_b = (lus_mtp + lus_sortie) / bw_c + SURCOUT_BROUILLON
+        meilleur, n_choisi = 1.0 / sum(temps(rep).values()), 0
+        for n in range(1, N_MTP_MAX + 1):
+            v = esperance_mtp(alpha, n) / (sum(temps(rep, n + 1).values()) + n * t_b)
+            if v > meilleur * (1 + 1e-9):
+                meilleur, n_choisi = v, n
+        return meilleur, n_choisi
+
+    def essayer(sortie: bool | None, avec_mtp: bool):
+        return repartir(tenseurs, meta, utile, totale, octets_carte, nom_carte, env, exclus, mtp=avec_mtp,
+                        sortie=sortie)
+
+    candidats, essais = [], []
+    for sortie in ((True, False) if nom_sortie else (None,)):
+        for avec_mtp in ((False, True) if (mtp != "non" and mtp_c and sortie is not False) else (False,)):
+            rep = essayer(sortie, avec_mtp)
+            if avec_mtp and not rep.mtp:
+                continue                                  # la tête MTP n'y tient pas
+            v = 1.0 / sum(temps(rep).values())
+            vm, n = vitesse_mtp(rep) if rep.mtp else (None, 0)
+            essais.append((rep, v, vm))
+            candidats.append({"couches_carte": len(rep.couches), "sortie_carte": rep.sortie, "mtp_carte": rep.mtp,
+                              "jetons_s": round(v, 2), "jetons_s_mtp": None if vm is None else round(vm, 2),
+                              "brouillon": n if rep.mtp else None})
+    sans = [e for e in essais if not e[0].mtp]
+    # La tête de sortie sur la carte, sauf si la laisser au processeur promet plus de ECART_SORTIE : à octets égaux,
+    # elle (Q6_K le plus souvent) coûte plus de calcul au processeur que des couches Q4_K, et le MTP la relit
+    a, va, _ = max(sans, key=lambda e: e[1] * (ECART_SORTIE if e[0].sortie else 1.0))
+    avec = [e for e in essais if e[0].mtp]
+    b, _, vb = max(avec, key=lambda e: e[2]) if avec else (None, 0.0, None)
+    raison, choix, quoi = "", (a, va), "non"
+    if mtp == "oui":
+        if b is not None:
+            choix, quoi = (b, 1.0 / sum(temps(b).values())), "carte"
+        else:
+            quoi = "processeur"
+            raison = "pas de place pour elle sur la carte : gardée sur le processeur (--mtp oui)"
+    elif mtp == "auto":
+        if b is None:
+            raison = (f"pas de place pour elle sur la carte ({_gio(lus_mtp)}) à côté des couches ; sur le processeur, "
+                      f"elle ne paierait pas")
+        elif vb >= GAIN_MTP * va:
+            choix, quoi = (b, 1.0 / sum(temps(b).values())), "carte"
+        else:
+            en_moins = len(a.couches) - len(b.couches)
+            couts = ", ".join(_nombre(_verification(lots, T, verification), 2) for T in range(2, LOTS_BANC + 1))
+            raison = (f"sur la carte, elle prendrait la place de {en_moins} couche{'s' if en_moins > 1 else ''} pour "
+                      f"un gain estimé trop faible (≈ {_nombre(vb)} jetons/s avec, {_nombre(va)} sans ; vérifier 2 à "
+                      f"{LOTS_BANC} jetons coûte {couts} fois un jeton sur le processeur"
+                      f"{'' if lots else ', petits lots non mesurés'})")
+    rep, v = choix
+    vm = vitesse_mtp(rep)[0] if rep.mtp else None
+    cpu_l = total_couches + lus_sortie - sum(lus[c] for c in rep.couches) - (lus_sortie if rep.sortie else 0)
+    plan = _plan_carte(rep, temps(rep), v, quoi, raison, vm, utile, carte, cpu, tenseurs, cpu_l, nom_modele or arch)
+    return ChoixCarte(repartition=rep, plan=plan, mtp=quoi, raison_mtp=raison, jetons_s=v, jetons_s_mtp=vm,
+                      candidats=candidats, libre_utile=utile)
+
+
+def _plan_carte(rep, temps: dict, v: float, mtp: str, raison: str, vm: float | None, utile: int, carte: Puce,
+                cpu: Puce, tenseurs, cpu_l: int, modele: str) -> Plan:
+    """Le Plan (forme de /props et /lumen/api/ps) d'une répartition de planifier_carte. cpu_l : octets de poids
+    calculés par le processeur (couches et tête de sortie qui restent en RAM)."""
+    plongements = int(tenseurs["token_embd.weight"].nb_octets) if "token_embd.weight" in tenseurs else 0
+    arenes = [Arene("programme", "cpu", SURCOUT_PROCESSUS + SURCOUT_PILOTE, cpu.nom),
+              Arene("plongements", "cpu", plongements, cpu.nom),
+              Arene("poids", "carte", rep.octets, carte.nom), Arene("kv", "carte", rep.reserve_kv, carte.nom),
+              Arene("poids", "cpu", cpu_l, cpu.nom)]
+    tout = len(rep.couches) == rep.nb_couches and rep.sortie
+    explication = rep.explication() + "."
+    if mtp == "carte":
+        explication += (f" Tête MTP sur la carte : ≈ {_vitesse(vm)} estimés avec le brouillon, {_vitesse(v)} sans."
+                        if vm else " Tête MTP sur la carte.")
+    elif raison:
+        explication += f" Tête MTP {'gardée' if mtp == 'processeur' else 'non chargée'} : {raison}."
+    explication += (f" Vitesse estimée : ≈ {_vitesse(v)} (processeur ≈ {_debit(cpu.bande_passante)}"
+                    f"{' mesurés' if cpu.mesuree else ''}, carte ≈ {_debit(carte.bande_passante)}).")
+    goulot = max((k for k in temps if k != "fixe"), key=lambda k: temps[k], default="carte")
+    return Plan(repartition="carte" if tout else "couches", memoire="rapide", modele=modele, backend="ggml-cuda",
+                carte=carte.nom, type_carte="carte", couches_carte=len(rep.couches), nb_couches=rep.nb_couches,
+                sortie_carte=rep.sortie, type_kv="f16", contexte=0, contexte_demande=0, instantanes=0,
+                arenes=arenes, experts=None, octets_carte=rep.octets + rep.reserve_kv,
+                octets_ram=SURCOUT_PROCESSUS + SURCOUT_PILOTE + plongements + cpu_l, budget_carte=utile - rep.marge,
+                budget_ram=0, octets_disque_par_jeton=0, jetons_s=v, goulot=goulot,
+                temps={k: round(t * 1000, 3) for k, t in temps.items()}, explication=explication, mtp=mtp)
+
+
+def processeur_mesure(banc: MicroBanc | None = None, chemin: str | os.PathLike | None = None) -> Puce:
+    """Le processeur de cette machine, avec sa bande passante et le coût des petits lots mesurés par le micro-banc
+    (une fois : ~/.lumen/banc-puces.json, LUMEN_ETAT_DIR). banc None : valeurs par défaut, sans mesure."""
+    systeme = _systeme()
+    totale, libre, disponible = _ram(systeme)
+    cpu = Puce("processeur", _nom_processeur(systeme), totale, disponible, BANDE_RAM_DEFAUT, "cpu")
+    if banc is None:
+        return cpu
+    m = Machine((cpu,), totale, libre, systeme=systeme, ram_disponible=disponible)
+    return appliquer_banc(m, lancer_banc(m, banc, chemin, lots=True)).processeur
+
+
+class _GUID(ctypes.Structure):
+    _fields_ = [("d1", ctypes.c_uint32), ("d2", ctypes.c_uint16), ("d3", ctypes.c_uint16), ("d4", ctypes.c_ubyte * 8)]
+
+
+class _DESC1(ctypes.Structure):
+    _fields_ = [("Description", ctypes.c_wchar * 128), ("VendorId", ctypes.c_uint), ("DeviceId", ctypes.c_uint),
+                ("SubSysId", ctypes.c_uint), ("Revision", ctypes.c_uint), ("DedicatedVideoMemory", ctypes.c_size_t),
+                ("DedicatedSystemMemory", ctypes.c_size_t), ("SharedSystemMemory", ctypes.c_size_t),
+                ("LuidBas", ctypes.c_uint32), ("LuidHaut", ctypes.c_int32), ("Flags", ctypes.c_uint)]
+
+
+class _INFO_MEMOIRE(ctypes.Structure):
+    _fields_ = [("Budget", ctypes.c_uint64), ("CurrentUsage", ctypes.c_uint64),
+                ("AvailableForReservation", ctypes.c_uint64), ("CurrentReservation", ctypes.c_uint64)]
+
+
+def _guid(texte: str) -> _GUID:
+    import uuid
+    g = _GUID()
+    ctypes.memmove(ctypes.byref(g), uuid.UUID(texte).bytes_le, 16)
+    return g
+
+
+class _MEMOIRE_NVML(ctypes.Structure):
+    _fields_ = [("total", ctypes.c_ulonglong), ("free", ctypes.c_ulonglong), ("used", ctypes.c_ulonglong)]
+
+
+def memoire_nvml(nom: str = "") -> tuple[int, int] | None:
+    """(libre, totale) d'une carte NVIDIA d'après NVML (nvml.dll ou libnvidia-ml, livrés avec le pilote ; ce que montre
+    nvidia-smi) : la première dont le nom contient `nom`, sinon la première. Sous Windows, NVML compte ce que les
+    autres processus tiennent sur la carte (bureau, navigateurs, autres moteurs) et la réserve du pilote, que la
+    mémoire libre de CUDA ne voit pas toujours. None sans NVML. Ne lève jamais d'exception."""
+    try:
+        bib = ctypes.CDLL("nvml.dll" if os.name == "nt" else "libnvidia-ml.so.1")
+    except OSError:
+        return None
+    try:
+        if bib.nvmlInit_v2() != 0:
+            return None
+    except (OSError, AttributeError):
+        return None
+    try:
+        n = ctypes.c_uint(0)
+        if bib.nvmlDeviceGetCount_v2(ctypes.byref(n)) != 0:
+            return None
+        cartes = []
+        for i in range(n.value):
+            h = ctypes.c_void_p()
+            if bib.nvmlDeviceGetHandleByIndex_v2(i, ctypes.byref(h)) != 0:
+                continue
+            tampon = ctypes.create_string_buffer(96)
+            bib.nvmlDeviceGetName(h, tampon, 96)
+            m = _MEMOIRE_NVML()
+            if bib.nvmlDeviceGetMemoryInfo(h, ctypes.byref(m)) == 0 and m.total:
+                cartes.append((tampon.value.decode("utf-8", "replace"), int(m.free), int(m.total)))
+        cle = nom.lower().strip()
+        choisie = next((c for c in cartes if cle and (cle in c[0].lower() or c[0].lower() in cle)), None)
+        choisie = choisie or (cartes[0] if cartes else None)
+        return (choisie[1], choisie[2]) if choisie else None
+    except (OSError, AttributeError, ValueError):
+        return None
+    finally:
+        try:
+            bib.nvmlShutdown()
+        except (OSError, AttributeError):
+            pass
+
+
+def budget_dxgi(nom: str = "") -> tuple[int, int] | None:
+    """Windows : (budget, usage) de la mémoire locale de la carte pour CE processus, d'après DXGI
+    (IDXGIAdapter3::QueryVideoMemoryInfo, mémoire « locale ») : au-delà du budget, le gestionnaire de mémoire vidéo de
+    WDDM renvoie des allocations en mémoire partagée. La carte : la première dont le nom contient `nom` (sinon la plus
+    grande mémoire dédiée). None ailleurs, ou si DXGI ne répond pas. Ne lève jamais d'exception."""
+    if os.name != "nt":
+        return None
+    objets = []
+    try:
+        dxgi = ctypes.WinDLL("dxgi")
+
+        def methode(obj, rang, *types):
+            table = ctypes.cast(ctypes.cast(obj, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+            return ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *types)(table[rang])
+
+        fabrique = ctypes.c_void_p()
+        if dxgi.CreateDXGIFactory1(ctypes.byref(_guid("770aae78-f26f-4dba-a829-253c83d1b387")),
+                                   ctypes.byref(fabrique)) != 0 or not fabrique:
+            return None
+        objets.append(fabrique)
+        trouve = []
+        for i in range(16):
+            a = ctypes.c_void_p()
+            if methode(fabrique, 12, ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p))(fabrique, i, ctypes.byref(a)):
+                break                                            # EnumAdapters1 : DXGI_ERROR_NOT_FOUND à la fin
+            objets.append(a)
+            d = _DESC1()
+            if methode(a, 10, ctypes.POINTER(_DESC1))(a, ctypes.byref(d)) == 0:       # GetDesc1
+                trouve.append((a, d.Description, int(d.DedicatedVideoMemory)))
+        if not trouve:
+            return None
+        cle = nom.lower().strip()
+        choisi = next((t for t in trouve if cle and (cle in t[1].lower() or t[1].lower() in cle)), None)
+        if choisi is None:
+            choisi = max(trouve, key=lambda t: t[2])
+        a3 = ctypes.c_void_p()
+        if methode(choisi[0], 0, ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p))(
+                choisi[0], ctypes.byref(_guid("645967a4-1392-4310-a798-8053ce3e93fd")), ctypes.byref(a3)) != 0:
+            return None                                          # pas d'IDXGIAdapter3 (avant Windows 10)
+        objets.append(a3)
+        info = _INFO_MEMOIRE()
+        if methode(a3, 14, ctypes.c_uint, ctypes.c_int, ctypes.POINTER(_INFO_MEMOIRE))(a3, 0, 0, ctypes.byref(info)):
+            return None
+        return int(info.Budget), int(info.CurrentUsage)
+    except (OSError, AttributeError, ValueError, TypeError):
+        return None
+    finally:
+        for o in reversed(objets):                               # Release (rang 2 de IUnknown)
+            try:
+                table = ctypes.cast(ctypes.cast(o, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+                ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(table[2])(o)
+            except (OSError, ValueError):
+                pass
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1886,10 +2277,10 @@ def _principal(arguments: list[str] | None = None) -> int:
     return 0
 
 
-__all__ = ["Arene", "Disque", "Machine", "Mesure", "MicroBanc", "MODES", "Plan", "PlacementImpossible", "Puce",
-           "REPARTITIONS", "RepartitionExperts", "ResumeModele", "appliquer_banc", "budget_carte", "budget_ram",
-           "choisir_carte", "comparer_modes", "detecter", "lancer_banc", "planifier", "resumer", "reussite_fixe",
-           "reussite_lru"]
+__all__ = ["Arene", "ChoixCarte", "Disque", "Machine", "Mesure", "MicroBanc", "MODES", "Plan", "PlacementImpossible",
+           "Puce", "REPARTITIONS", "RepartitionExperts", "ResumeModele", "appliquer_banc", "budget_carte",
+           "budget_dxgi", "budget_ram", "choisir_carte", "comparer_modes", "detecter", "esperance_mtp", "lancer_banc",
+           "planifier", "planifier_carte", "processeur_mesure", "resumer", "reussite_fixe", "reussite_lru"]
 
 if __name__ == "__main__":
     sys.exit(_principal())

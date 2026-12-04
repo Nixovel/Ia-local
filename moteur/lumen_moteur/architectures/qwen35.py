@@ -438,6 +438,15 @@ class Qwen35(Architecture):
         # Lot O3a : entrée d'une couche d'attention (découpe q | porte, normes, RoPE, σ(porte), k et v au type du cache)
         repli = functools.partial(entree_porte_generique, F)
         self._entree_porte = F.noyau("entree_porte_qwen35", repli) if ENTREE_FUSIONNEE else repli
+        # Lot P3 : avant les poids, F-ggml avec une carte planifie sa répartition (placement.planifier_carte) ; il doit
+        # savoir si la tête MTP est voulue (et lisible), pour lui faire une place sur la carte si elle y paie
+        raison_mtp = None
+        if d.mtp:
+            from .qwen35_mtp import diagnostic_mtp
+            raison_mtp = diagnostic_mtp(gguf, d, d.couches) if self.plan.mtp else "coupée (Plan.mtp faux : --mtp non)"
+        preparer = getattr(F, "preparer_placement", None)
+        if callable(preparer):
+            preparer(gguf, mtp="non" if (not d.mtp or raison_mtp) else ("oui" if self.plan.mtp_force else "auto"))
         self.emb = F.poids(gguf, "token_embd.weight")
         self.vocabulaire = F.forme(self.emb)[0]
         self.sortie = F.poids(gguf, "output.weight") if "output.weight" in gguf.tenseurs else self.emb
@@ -455,18 +464,23 @@ class Qwen35(Architecture):
             self.couches_mtp.append({_court(n[len(b):]): n for n in gguf.tenseurs if n.startswith(b)})
         self.mtp, self.crochet_mtp, self.mtp_raison = None, None, ""
         if d.mtp:
-            from .qwen35_mtp import TeteMTPQwen35, diagnostic_mtp
-            raison = diagnostic_mtp(gguf, d, d.couches) if self.plan.mtp else "coupée (Plan.mtp faux : --mtp non)"
+            from .qwen35_mtp import TeteMTPQwen35
+            raison = raison_mtp
             # Lot P3 : carte graphique qui laisse des couches au processeur. Vérifier 2 à 5 jetons y coûte presque autant
-            # de jetons seuls (calcul de ces couches : 27B à 50 couches sur 64, 162 à 225 ms contre 86 pour un jeton),
-            # et la tête relit l'état caché de chaque jeton : 10,6 jetons/s avec, 11,4 sans. Coupée par défaut ; --mtp
-            # oui (Plan.mtp_force) la garde. Processeur seul : gardée (27B : 4,4 jetons/s avec, 2,7 sans).
+            # de jetons seuls (calcul de ces couches : 27B à 50 couches sur 64, 162 à 225 ms contre 86 pour un jeton).
+            # Le planificateur (placement.planifier_carte, d'après le coût des petits lots mesuré par le micro-banc) met
+            # la tête MTP sur la carte, avec la tête de sortie qu'elle relit, si elle y paie : elle est alors chargée, et
+            # speculation.Reglage coupe encore le brouillon en marche s'il ne paie pas. Sinon (« auto »), elle n'est pas
+            # chargée et la place va aux couches ; --mtp oui (Plan.mtp_force) la garde, sur la carte si elle y tient.
+            # Processeur seul : gardée (27B : 4,4 jetons/s avec, 2,7 sans).
             rep = getattr(F, "repartition", None)
+            choix = getattr(F, "choix_carte", None)
             if (not raison and not self.plan.mtp_force and getattr(F, "sur_carte", False) and rep is not None
-                    and len(getattr(rep, "couches", ())) < getattr(rep, "nb_couches", 0)):
-                raison = (f"coupée par défaut : {rep.nb_couches - len(rep.couches)} couches sur "
-                          f"{rep.nb_couches} restent sur le processeur, où vérifier un brouillon coûte presque autant "
-                          f"que les jetons un à un (--mtp oui ou LUMEN_MTP=oui pour la garder)")
+                    and not getattr(rep, "mtp", False) and len(getattr(rep, "couches", ())) < getattr(rep, "nb_couches", 0)):
+                raison = (f"coupée par défaut : {rep.nb_couches - len(rep.couches)} couches sur {rep.nb_couches} restent "
+                          f"sur le processeur, " + (getattr(choix, "raison_mtp", "") or
+                                                    "où vérifier un brouillon coûte presque autant que les jetons un à un")
+                          + " (--mtp oui ou LUMEN_MTP=oui pour la garder)")
             if raison:
                 self.mtp_raison = raison
             else:

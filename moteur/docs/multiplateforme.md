@@ -920,8 +920,23 @@ l'utilisateur**
   restent sur le processeur (`--mtp oui` ou `LUMEN_MTP=oui` la garde ; en processeur seul elle reste, 4,4 jetons/s
   avec contre 2,7 sans) : 27B sous Lumen 11,4 à 11,5 jetons/s et 3,9 Go de RAM, contre 10,4 à 10,9 et 4,6 Go avec.
   Reste : un produit en petits lots plus rapide sur le processeur (le réarrangement de ggml, essayé, faisait moins
-  bien : 8,8 jetons/s) ; le planificateur (`placement.py`) branché au chargement au lieu de `carte.py` ; la tête MTP sur
-  la carte ; compilation CUDA en intégration continue ; Vulkan (P2) pour comparer.
+  bien : 8,8 jetons/s) ; compilation CUDA en intégration continue ; Vulkan (P2) pour comparer.
+- *Planificateur au chargement (04/12/2026)* : `placement.planifier_carte` décide, au premier poids d'un modèle, du
+  nombre de couches, de la tête de sortie et de la place de la tête MTP, d'après la mémoire libre réelle de la carte
+  (CUDA après la création de son contexte, bornée par le budget DXGI sous Windows, `placement.budget_dxgi`) et les
+  débits du micro-banc (processeur : produit Q4_0 et coût des petits lots Q4_K, gardés dans `~/.lumen/banc-puces.json`) ;
+  `carte.repartir` range les tenseurs, couches MTP comprises (avec la tête de sortie qu'elles relisent). Le plan va dans
+  `/props` (`lumen_plan`, d'où Lumen tire `size_vram`). `--mtp auto` ne charge la tête que si le modèle de vitesse lui
+  promet 10 % de plus que les couches qu'elle déplace ; `--mtp oui` la met sur la carte. `LUMEN_GGML_PLANIFICATEUR=0` :
+  l'ancienne répartition. Mesuré sur le 27B : un produit de 2 à 5 lignes coûte 1,09 / 1,25 / 1,45 / 1,72 fois une ligne
+  au micro-banc, mais une vérification de 2 à 5 jetons 1,72 / 1,88 / 2,27 / 2,23 fois un jeton (41 couches, tête MTP
+  sur la carte) : le surcoût n'est pas dans les produits, mais dans le reste des couches du processeur. Tête MTP sur la
+  carte (48 couches) contre sur le processeur (50) : étape de brouillon 5,6 ms au lieu de 11,2, MTP forcé 8,0 jetons/s
+  au lieu de 7,8 (200 jetons, glouton), mais sans MTP 9,2 à 9,4 ; 70 % des premiers jetons du brouillon justes. D'où,
+  pour le 27B sur 16 Go, ≈ 7 % promis seulement : `auto` garde 50 couches sans tête MTP ; un modèle qui tient sur la
+  carte l'a. Mêmes jetons avec et sans MTP jusqu'à un quasi-ex-aequo (0,06 de logit, 107ᵉ jeton), comme avant.
+  Le budget DXGI baisse à mesure que le processus alloue (14,85 → 11,56 Gio une fois 11 Gio pris) : la borne reste celui
+  du chargement, plus la marge mesurée de `carte.py`.
 
 **P4 · Modèles géants sur PC (A6 + § 5)** · XL · Puce : non (processeur), créneau pour la non-régression Mac ·
 Dépend de : C2, C3, S2

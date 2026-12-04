@@ -178,6 +178,57 @@ class TestTete(_Miniature):
                 gc.collect()
                 g.fermer()
 
+    def test_place_sur_la_carte(self):
+        """Lot P3 : F-ggml avec une carte demande au planificateur la place de la tête MTP (preparer_placement) avant
+        les poids ; la tête est chargée si elle est sur la carte (ou forcée), coupée sinon quand des couches restent au
+        processeur, avec la raison du plan. Faux F : la référence NumPy, vue comme une carte qui prend 4 couches."""
+        from lumen_moteur.calcul.ggml.carte import repartir
+
+        class CarteFactice:
+            sur_carte = True
+
+            def __init__(self, sur_carte_mtp: bool, couches: int = 4):
+                self.voulu, self.sur_carte_mtp, self.couches = None, sur_carte_mtp, couches
+                self.repartition = self.choix_carte = None
+
+            def __getattr__(self, nom):
+                return getattr(REF, nom)
+
+            def preparer_placement(self, gguf, *, mtp):
+                self.voulu = mtp
+                self.repartition = repartir(gguf.tenseurs, gguf.meta, 1 << 40, 1 << 40, lambda t: t.nb_octets,
+                                            "carte", {"LUMEN_GGML_COUCHES_CARTE": str(self.couches)},
+                                            mtp=self.sur_carte_mtp and mtp != "non")
+
+                class Choix:
+                    raison_mtp = "raison du plan"
+                self.choix_carte = Choix()
+
+        def charger(F, **plan):
+            arch = A.ouvrir(self.g, F, A.Plan(contexte=64, type_kv="f32", **plan))
+            self.addCleanup(arch.fermer)
+            return arch
+
+        F = CarteFactice(sur_carte_mtp=True)
+        arch = charger(F)
+        self.assertEqual(F.voulu, "auto")
+        self.assertTrue(F.repartition.mtp)
+        self.assertIsInstance(arch.mtp, qwen35_mtp.TeteMTPQwen35)              # sur la carte : chargée
+        F = CarteFactice(sur_carte_mtp=False)
+        arch = charger(F)
+        self.assertIsNone(arch.mtp)                                            # pas sur la carte, 4 couches au
+        self.assertIn("raison du plan", arch.mtp_raison)                       # processeur : coupée par défaut
+        self.assertIn("4 couches sur 8", arch.mtp_raison)
+        F = CarteFactice(sur_carte_mtp=False)
+        arch = charger(F, mtp_force=True)
+        self.assertEqual(F.voulu, "oui")
+        self.assertIsNotNone(arch.mtp)                                         # --mtp oui : gardée
+        F = CarteFactice(sur_carte_mtp=False, couches=8)
+        self.assertIsNotNone(charger(F).mtp)                                   # tout sur la carte : gardée
+        F = CarteFactice(sur_carte_mtp=True)
+        arch = charger(F, mtp=False)
+        self.assertEqual((F.voulu, F.repartition.mtp, arch.mtp), ("non", False, None))
+
     def test_brouillon_contre_la_main(self):
         """proposer = la tête écrite ici en float64 (sur les états cachés que le crochet a vus) : ordre de la
         concaténation, état caché après output_norm, cache KV de la tête, enchaînement sur sa propre sortie."""

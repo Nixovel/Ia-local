@@ -164,6 +164,8 @@ class CalculGgml(InterfaceCalcul):
         self.G = self.m.G
         self.sur_carte = self.m.be_carte is not None
         self.repartition = None                             # carte.Repartition, au premier poids d'un modèle
+        self.choix_carte = None                             # placement.ChoixCarte (plan, tête MTP), avec elle
+        self._mtp_voulu = "non"                             # tête MTP voulue par l'architecture (preparer_placement)
         self._masques: dict = {}
         self._vdt: dict[str, str] = {}
         # Poids réarrangés pour les noyaux du processeur (Moteur.rearranger) : LUMEN_GGML_REARRANGER=0 les coupe. Avec
@@ -177,13 +179,34 @@ class CalculGgml(InterfaceCalcul):
         self.memoire = "rapide"
 
     def carte(self) -> dict:
-        """Où en est la carte : nom, raison si elle manque, répartition des couches, mémoire libre et occupée."""
+        """Où en est la carte : nom, raison si elle manque, répartition des couches, plan (planificateur), mémoire
+        libre et occupée."""
         libre, totale = self.m.memoire_carte()
+        choix = self.choix_carte
         return {"actif": self.sur_carte, "nom": self.m.nom_carte, "raison": self.m.raison_carte,
                 "repartition": self.repartition.vers_dict() if self.repartition else None,
-                "explication": self.repartition.explication() if self.repartition else "",
+                "explication": choix.plan.explication if choix else (self.repartition.explication()
+                                                                      if self.repartition else ""),
+                "mtp": choix.mtp if choix else None, "raison_mtp": choix.raison_mtp if choix else "",
+                "candidats": choix.candidats if choix else None,
                 "octets_arene": self.m.arene_carte.octets if self.m.arene_carte else 0,
                 "libre": libre, "totale": totale}
+
+    @property
+    def plan(self):
+        """Le placement.Plan de la carte (planificateur, lot P3), ou None : /props le donne (« lumen_plan »)."""
+        return self.choix_carte.plan if self.choix_carte is not None else None
+
+    def preparer_placement(self, gguf, *, mtp: str = "non") -> None:
+        """Avant les poids d'un modèle (lot P3) : ce que le planificateur doit savoir de lui. mtp : « non » (pas de
+        tête MTP, ou coupée), « auto » (chargée si le plan juge qu'elle paie sur la carte), « oui » (gardée ; sur la
+        carte si elle y tient). Avec une carte, la répartition se fait ici (sinon au premier poids, tête MTP exclue) ;
+        choix_carte.mtp dit ensuite où va la tête (« carte », « processeur » ou « non »)."""
+        if mtp not in ("non", "auto", "oui"):
+            raise ValueError(f"mtp = « {mtp} » : non, auto ou oui")
+        self._mtp_voulu = mtp
+        if self.sur_carte and self.repartition is None and any(n.startswith("blk.") for n in gguf.tenseurs):
+            self._repartir(gguf)
 
     # ---------- réglages
 
@@ -444,7 +467,11 @@ class CalculGgml(InterfaceCalcul):
     # ---------- carte graphique (lot P3)
 
     def _repartir(self, gguf) -> None:
-        """Couches de ce modèle sur la carte, d'après sa mémoire libre (carte.repartir), puis l'arène de leurs poids."""
+        """Couches de ce modèle sur la carte (lot P3) : le planificateur (placement.planifier_carte) choisit, d'après
+        la mémoire libre réelle de la carte, le budget DXGI sous Windows et les débits du micro-banc (processeur mesuré
+        une fois par machine), le nombre de couches, la tête de sortie et la place de la tête MTP ; carte.repartir range
+        les tenseurs. Puis l'arène de leurs poids. LUMEN_GGML_PLANIFICATEUR=0 : carte.repartir seul (sans banc ni tête
+        MTP sur la carte), comme avant."""
         m = self.m
         libre, totale = m.memoire_carte()
 
@@ -456,7 +483,31 @@ class CalculGgml(InterfaceCalcul):
             return m.octets_sur_carte(code, ne)
 
         exclus = getattr(self, "hors_carte", None)           # lot P4 : tenseurs que l'architecture place elle-même
-        r = repartir(gguf.tenseurs, gguf.meta, libre, totale, octets_carte, m.nom_carte, exclus=exclus)
+        self.choix_carte = None
+        if os.environ.get("LUMEN_GGML_PLANIFICATEUR", "").strip().lower() in ("0", "non", "faux", "false", "no"):
+            r = repartir(gguf.tenseurs, gguf.meta, libre, totale, octets_carte, m.nom_carte, exclus=exclus)
+        else:
+            from ...placement import ETA, budget_dxgi, memoire_nvml, planifier_carte, processeur_mesure
+            from .banc import MicroBancGgml
+            try:
+                processeur = processeur_mesure(MicroBancGgml(F=self))
+            except Exception as e:                           # noqa: BLE001 (le plan se fait alors sans mesure)
+                sys.stderr.write(f"[lumen] micro-banc du processeur impossible ({type(e).__name__} : {e})\n")
+                processeur = None
+            nom = str(gguf.meta.get("general.name") or "")
+            dxgi = budget_dxgi(m.nom_carte)
+            nvml = memoire_nvml(m.nom_carte)
+            self.choix_carte = planifier_carte(gguf.tenseurs, gguf.meta, libre, totale, octets_carte,
+                                               nom_carte=m.nom_carte, mtp=self._mtp_voulu, exclus=exclus,
+                                               processeur=processeur, dxgi=dxgi, nom_modele=nom)
+            r = self.choix_carte.repartition
+            lots = getattr(processeur, "lots", None)
+            sys.stderr.write(f"[lumen] carte : {libre / 2**30:.2f} Gio libres d'après CUDA"
+                             + (f", {nvml[0] / 2**30:.2f} d'après NVML" if nvml else "")
+                             + (f", budget DXGI {dxgi[0] / 2**30:.2f} Gio dont {dxgi[1] / 2**30:.2f} pris par ce "
+                                f"processus" if dxgi else "")
+                             + (f" ; micro-banc du processeur {processeur.bande_passante * ETA / 1e9:.0f} Go/s, petits lots "
+                                f"{lots}" if processeur is not None else "") + "\n")
         if r.noms:
             try:                                             # + alignement et bourrage de chaque place (AreneCarte)
                 m.arene_carte.reserver(r.octets + len(r.noms) * 1536)
@@ -465,8 +516,10 @@ class CalculGgml(InterfaceCalcul):
                 r = repartir(gguf.tenseurs, gguf.meta, libre, totale, octets_carte, m.nom_carte,
                              {**os.environ, "LUMEN_GGML_COUCHES_CARTE": "0", "LUMEN_GGML_SORTIE_CARTE": "0"},
                              exclus=exclus)
+                self.choix_carte = None
         self.repartition = r
-        sys.stderr.write(f"[lumen] {r.explication()}\n")
+        choix = self.choix_carte
+        sys.stderr.write(f"[lumen] {choix.plan.explication if choix else r.explication()}\n")
 
     def _poids_carte(self, octets, nom_type: str, forme: tuple, nom: str, dense: bool):
         """Un poids copié dans l'arène de la carte : PoidsGgml (format GGUF tel quel), ou tenseur f32 si dense. None

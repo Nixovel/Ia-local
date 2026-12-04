@@ -937,6 +937,197 @@ class TestDetection(unittest.TestCase):
                                P.bande_windows([{"ConfiguredClockSpeed": 6400}] * 2))
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# Carte de F-ggml au chargement (lot P3) : carte.repartir et planifier_carte, sur un faux qwen35 (en-tête et tailles)
+
+MIO = 1 << 20
+
+
+class _T:
+    """Faux tenseur GGUF : dims (ordre de ggml), nom_type, nb_octets."""
+
+    def __init__(self, dims, octets, nom_type="Q4_K"):
+        self.dims, self.nb_octets, self.nom_type = tuple(dims), int(octets), nom_type
+
+
+def faux_qwen35(couches=8, mo_couche=1000, mo_mtp=1500, mo_sortie=3000, mtp=1):
+    """Un qwen35 miniature en tailles : une couche d'attention toutes les 4 (attn_k, attn_v de 1 024 colonnes), les
+    autres GDN (ssm_*) ; une couche MTP de mo_mtp Mio ; tête de sortie de mo_sortie Mio."""
+    t = {"token_embd.weight": _T((5120, 1000), 200 * MIO), "output.weight": _T((5120, 1000), mo_sortie * MIO, "Q6_K"),
+         "output_norm.weight": _T((5120,), 5120 * 4, "F32")}
+    for l in range(couches + mtp):
+        mo = mo_mtp if l >= couches else mo_couche
+        if l >= couches or (l + 1) % 4 == 0:
+            t[f"blk.{l}.attn_k.weight"] = _T((5120, 1024), 5 * MIO, "Q8_0")
+            t[f"blk.{l}.attn_v.weight"] = _T((5120, 1024), 5 * MIO, "Q8_0")
+        else:
+            t[f"blk.{l}.ssm_out.weight"] = _T((6144, 5120), 10 * MIO)
+        t[f"blk.{l}.ffn_up.weight"] = _T((5120, 17408), (mo - 10) * MIO)
+    meta = {"general.architecture": "qwen35", "qwen35.block_count": couches + mtp,
+            "qwen35.nextn_predict_layers": mtp}
+    return t, meta
+
+
+def octets_lus(t):
+    return t.nb_octets
+
+
+# Places (Mio) : tête de sortie 3 000 ; couches de 1 000, plus 16 de cache KV (attention : blk 3 et 7) ou 8 d'états
+# (GDN) ; tête MTP 1 500, plus 16 de cache KV. Des tailles de 27B : un brouillon y vaut la peine, si la carte le calcule
+B3_MTP = 3000 + 1500 + 16 + 3 * 1000 + 16 + 8 + 8 + 1   # tête MTP et blk 5 à 7 ; sans elle, blk 4 à 7
+B5 = 3000 + 5 * 1000 + 16 + 8 + 8 + 8 + 16 + 1          # sans tête MTP : blk 3 à 7 ; avec elle : blk 5 à 7
+
+
+class TestCarteGgml(unittest.TestCase):
+    """carte.repartir (tête MTP, choix imposés) et planifier_carte (couches, tête de sortie, tête MTP)."""
+
+    ENV = {}                                       # aucune variable LUMEN_GGML_* : les choix du code seuls
+
+    def setUp(self):
+        from lumen_moteur.calcul.ggml import carte as C
+        self.C = C
+        self.t, self.meta = faux_qwen35()
+        self.lent = Puce("processeur", "cpu", 32 * GIO, 20 * GIO, 60e9, "cpu", mesuree=True,
+                         lots=(1.0, 2.0, 3.0, 4.0, 5.0))
+        self.rapide = replace(self.lent, lots=(1.0, 1.05, 1.1, 1.15, 1.2))
+
+    def repartir(self, libre_mo, **kw):
+        return self.C.repartir(self.t, self.meta, libre_mo * MIO, 16 * GIO, octets_lus, "carte", self.ENV,
+                               marge=0, **kw)
+
+    def test_repartir_sans_mtp_comme_avant(self):
+        r = self.repartir(100_000)
+        self.assertEqual((r.couches, r.sortie, r.mtp, r.octets_mtp), (tuple(range(8)), True, False, 0))
+        self.assertFalse(any(n.startswith("blk.8.") for n in r.noms))
+        self.assertEqual(self.C.couches_mtp(self.t, self.meta), [8])
+
+    def test_repartir_avec_mtp(self):
+        r = self.repartir(100_000, mtp=True)
+        self.assertTrue(r.mtp)
+        self.assertEqual(r.octets_mtp, sum(t.nb_octets for n, t in self.t.items() if n.startswith("blk.8.")))
+        self.assertTrue({n for n in self.t if n.startswith("blk.8.")} <= r.noms)
+        self.assertIn("tête MTP", r.explication())
+        # place comptée : la tête MTP (et son cache KV de 16 Mio) passe avant les couches (états GDN : 8 Mio)
+        juste = self.repartir(B3_MTP, mtp=True)
+        self.assertTrue(juste.mtp)
+        self.assertEqual(juste.couches, (5, 6, 7))
+        sans = self.repartir(B3_MTP)
+        self.assertEqual(len(sans.couches), 4)
+        # pas de place pour elle : rien de pris, les couches comme sans elle
+        self.assertFalse(self.repartir(3000 + 1000, mtp=True).mtp)
+        # jamais sans la tête de sortie, qu'elle relit à chaque étape de brouillon
+        self.assertFalse(self.repartir(100_000, mtp=True, sortie=False).mtp)
+
+    def test_repartir_choix_du_planificateur_et_variables(self):
+        self.assertEqual(len(self.repartir(100_000, couches_max=3).couches), 3)
+        self.assertFalse(self.repartir(100_000, sortie=False).sortie)
+        self.assertFalse(self.repartir(2_000, sortie=True).sortie)          # True : seulement si elle tient
+        env = {"LUMEN_GGML_COUCHES_CARTE": "5", "LUMEN_GGML_SORTIE_CARTE": "1", "LUMEN_GGML_MARGE_CARTE": "2"}
+        r = self.C.repartir(self.t, self.meta, 100_000 * MIO, 16 * GIO, octets_lus, "carte", env, couches_max=2,
+                            sortie=False, marge=0)
+        self.assertEqual((len(r.couches), r.sortie, r.marge, r.impose), (5, True, 2 * GIO, True))
+        r = self.C.repartir(self.t, self.meta, 100_000 * MIO, 16 * GIO, octets_lus, "carte", {})
+        self.assertEqual(r.marge, int(self.C.MARGE_DEFAUT * GIO))             # sans marge donnée : la mesurée
+
+    def planifier(self, libre_mo, mtp="auto", processeur=None, **kw):
+        with mock.patch.object(P, "MARGE_DXGI", 0):
+            return P.planifier_carte(self.t, self.meta, libre_mo * MIO, 16 * GIO, octets_lus, nom_carte="RTX 5080",
+                                     mtp=mtp, processeur=processeur or self.lent,
+                                     environ={"LUMEN_GGML_MARGE_CARTE": "0"}, **{"verification": None, **kw})
+
+    def test_plan_sans_mtp(self):
+        c = self.planifier(B5, mtp="non")
+        r = c.repartition
+        self.assertEqual((len(r.couches), r.sortie, r.mtp, c.mtp), (5, True, False, "non"))
+        self.assertEqual(c.plan.couches_carte, 5)
+        self.assertEqual(c.plan.octets_carte, r.octets + r.reserve_kv)
+        self.assertGreater(c.jetons_s, 0)
+        self.assertIn("5 couches sur 8", c.plan.explication)
+        d = c.plan.vers_dict()
+        self.assertEqual((d["backend"], d["mtp"], d["repartition"]), ("ggml-cuda", "non", "couches"))
+
+    def test_plan_auto_processeur_lent_garde_les_couches(self):
+        # vérifier T jetons coûte T fois un jeton sur le processeur : la tête MTP ne paie pas, la place va aux couches
+        c = self.planifier(B5)
+        self.assertEqual((c.mtp, len(c.repartition.couches), c.repartition.mtp), ("non", 5, False))
+        self.assertIn("prendrait la place", c.raison_mtp)
+        self.assertTrue(any(x["mtp_carte"] for x in c.candidats))
+        # sans mesure des petits lots : le cas prudent (T fois), dit dans la raison
+        c = self.planifier(B5, processeur=replace(self.lent, lots=None))
+        self.assertEqual(c.mtp, "non")
+        self.assertIn("non mesurés", c.raison_mtp)
+        # petits lots bon marché, mais vérification réelle mesurée bien plus chère (VERIFICATION) : pas de tête MTP
+        c = self.planifier(B5, processeur=self.rapide, verification=P.VERIFICATION)
+        self.assertEqual(c.mtp, "non")
+        self.assertIn("1,80", c.raison_mtp)
+
+    def test_plan_auto_petits_lots_bon_marche(self):
+        c = self.planifier(B5, processeur=self.rapide)
+        self.assertEqual((c.mtp, c.repartition.mtp, c.repartition.sortie), ("carte", True, True))
+        self.assertLess(len(c.repartition.couches), 5)
+        self.assertGreater(c.jetons_s_mtp, c.jetons_s)
+        self.assertIn("Tête MTP sur la carte", c.plan.explication)
+
+    def test_plan_tout_sur_la_carte(self):
+        # 32 couches : une étape de brouillon (tête MTP et tête de sortie) pèse peu à côté d'un jeton, et la vérification
+        # se fait toute sur la carte : la tête MTP y va
+        self.t, self.meta = faux_qwen35(couches=32)
+        c = self.planifier(100_000)
+        self.assertEqual((len(c.repartition.couches), c.mtp, c.plan.repartition), (32, "carte", "carte"))
+        self.assertGreater(c.jetons_s_mtp, P.GAIN_MTP * c.jetons_s)
+
+    def test_plan_mtp_force_et_pas_de_place(self):
+        c = self.planifier(3000 + 1000, mtp="oui")
+        self.assertEqual((c.mtp, c.repartition.mtp), ("processeur", False))
+        self.assertIn("gardée sur le processeur", c.raison_mtp)
+        c = self.planifier(B5, mtp="oui")      # même processeur lent : forcée
+        self.assertEqual((c.mtp, c.repartition.mtp), ("carte", True))
+        c = self.planifier(3000 + 1000)                                   # auto : pas de place
+        self.assertEqual(c.mtp, "non")
+        self.assertIn("pas de place", c.raison_mtp)
+
+    def test_budget_dxgi(self):
+        large = self.planifier(100_000, mtp="non")
+        borne = self.planifier(100_000, mtp="non", dxgi=(20_000 * MIO, 14_000 * MIO))      # budget − usage
+        self.assertEqual(borne.libre_utile, 6_000 * MIO)
+        self.assertLess(len(borne.repartition.couches), len(large.repartition.couches))
+        self.assertEqual(self.planifier(100_000, mtp="non", dxgi=(0, 0)).libre_utile, 100_000 * MIO)   # inconnu
+        v = P.budget_dxgi("carte qui n'existe pas")              # jamais d'exception ; None hors de Windows
+        self.assertTrue(v is None or (len(v) == 2 and v[0] >= 0))
+
+    def test_lots(self):
+        self.assertEqual(P._lot(None, 1), 1.0)
+        self.assertEqual(P._lot(None, 3), 3.0)
+        self.assertEqual(P._lot((1.0, 1.5, 2.0), 2), 1.5)
+        self.assertEqual(P._lot((1.0, 1.5, 2.0), 5), 3.0)                 # prolongé en ligne droite
+        self.assertAlmostEqual(P.esperance_mtp(0.5, 2), 1.75)
+        self.assertEqual(P._verification((1.0, 1.1), 2), P.VERIFICATION[1])        # plancher mesuré
+        self.assertEqual(P._verification((1.0, 3.0), 2), 3.0)
+        self.assertEqual(P._verification((1.0, 1.1), 2, None), 1.1)
+
+    def test_banc_des_petits_lots(self):
+        cpu = Puce("processeur", "cpu", 32 * GIO, 20 * GIO, 30e9, "cpu")
+        m = Machine((cpu,), 32 * GIO, 20 * GIO)
+
+        class Banc(FauxBanc):
+            def mesurer(self, puce):
+                self.appels.append(puce.pilote)
+                return Mesure(puce.pilote, puce.nom, 50e9, lots=(1.0, 1.2, 1.4) if self.bandes else None)
+
+        with tempfile.TemporaryDirectory() as d:
+            chemin = Path(d) / "banc.json"
+            lancer_banc(m, Banc({}), chemin)                              # mesure d'avant ce lot : sans lots
+            banc = Banc({"cpu": 1})
+            mesures = lancer_banc(m, banc, chemin)
+            self.assertEqual((banc.appels, mesures[0].lots), ([], None))  # sans exigence : gardée telle quelle
+            mesures = lancer_banc(m, banc, chemin, lots=True)
+            self.assertEqual((banc.appels, mesures[0].lots), (["cpu"], (1.0, 1.2, 1.4)))
+            mesures = lancer_banc(m, banc, chemin, lots=True)             # relue du JSON (liste → tuple)
+            self.assertEqual((banc.appels, mesures[0].lots), (["cpu"], (1.0, 1.2, 1.4)))
+            p = appliquer_banc(m, mesures).processeur
+            self.assertEqual((p.lots, p.mesuree), ((1.0, 1.2, 1.4), True))
+
+
 class TestLigneDeCommande(unittest.TestCase):
 
     def test_machine_seule(self):

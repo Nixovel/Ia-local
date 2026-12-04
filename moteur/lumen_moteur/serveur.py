@@ -338,7 +338,14 @@ class Serveur:
             # Prédiction multi-jetons (lot M1) : tête chargée, active, taux d'acceptation, n du brouillon
             "lumen_mtp": self.gen.etat_mtp() if hasattr(self.gen, "etat_mtp") else {"disponible": False,
                                                                                     "actif": False},
+            # Plan de placement (placement.Plan.vers_dict, lot P3 : F-ggml avec une carte) ; Lumen en tire size_vram
+            # dans /lumen/api/ps (agent/moteurs.ts). None : pas de plan (Mac, processeur seul)
+            "lumen_plan": self._plan(),
         }
+
+    def _plan(self) -> dict | None:
+        plan = getattr(getattr(getattr(self.gen, "modele", None), "F", None), "plan", None)
+        return plan.vers_dict() if hasattr(plan, "vers_dict") else None
 
     def _stats_cache(self) -> dict | None:
         experts = getattr(getattr(self.gen, "modele", None), "experts", None)

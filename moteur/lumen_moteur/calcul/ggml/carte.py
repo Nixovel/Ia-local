@@ -10,8 +10,13 @@ Ce qui va sur la carte
     carte (couches 0 … L−N−1 sur le processeur, puis L−N … L−1 sur la carte) ;
   - la tête de sortie (output.weight, ou la table des mots quand elle sert aussi de sortie) et la norme finale, si elles
     tiennent : elles sont lues à chaque jeton, comme une couche, et prolongent la partie carte du graphe ;
-  - pas la table des mots (get_rows ne lit que quelques lignes), ni les têtes MTP (les nextn_predict_layers dernières
-    de block_count, chargées seulement si le MTP sert).
+  - les couches MTP (les nextn_predict_layers dernières de block_count) si on le demande (mtp=True : le planificateur,
+    placement.planifier_carte, les y met quand la tête sert et qu'elle y paie) : juste après la tête de sortie, qu'elles
+    relisent à chaque étape de brouillon, avec le cache KV de leur couche d'attention ; jamais sans la tête de sortie ;
+  - pas la table des mots (get_rows ne lit que quelques lignes).
+Le nombre de couches, la tête de sortie, les couches MTP et la marge sont choisis par le planificateur au chargement
+(placement.planifier_carte : mémoire libre réelle de la carte, budget DXGI sous Windows, débits du micro-banc) ; sans
+lui, repartir garde ses règles : la tête de sortie si elle tient, puis autant de couches que la place le permet.
 Place laissée libre sur la carte
   - marge pour le contexte CUDA, les noyaux chargés, cuBLAS, les graphes rejoués et les tampons de calcul d'un long
     prompt : LUMEN_GGML_MARGE_CARTE Gio (défaut 1,75, mesuré : voir MARGE_DEFAUT) ;
@@ -29,6 +34,8 @@ Variables d'environnement
   LUMEN_GGML_MARGE_CARTE     Gio laissés libres sur la carte (défaut 1,75)
   LUMEN_GGML_CONTEXTE_CARTE  positions de cache KV prévues pour les couches de la carte (défaut 4 096)
   LUMEN_GGML_LIBRE_CARTE     Mio que nos tenseurs laissent toujours libres sur la carte (défaut 768, graphe.py)
+  LUMEN_GGML_PLANIFICATEUR   0 : repartir seul au chargement, sans le planificateur (ni micro-banc, ni tête MTP sur la
+                             carte, ni budget DXGI) ; ces variables-ci l'emportent toujours sur ses choix
 
 Compiler ggml avec CUDA sous Windows : outils/compiler_ggml_cuda.ps1 (MSVC + nvcc, dossier build-windows-x64-cuda),
 puis LUMEN_CALCUL=ggml-cuda.
@@ -63,7 +70,8 @@ NON = ("0", "non", "faux", "false", "no")
 
 @dataclass(frozen=True)
 class Repartition:
-    """Ce qui va sur la carte. noms : les tenseurs à y copier ; octets : leur place prévue (bourrage compris)."""
+    """Ce qui va sur la carte. noms : les tenseurs à y copier ; octets : leur place prévue (bourrage compris).
+    mtp : les couches MTP y sont (octets_mtp de poids, comptés dans octets)."""
     carte: str
     couches: tuple[int, ...]
     nb_couches: int
@@ -75,6 +83,8 @@ class Repartition:
     libre: int
     totale: int
     impose: bool
+    mtp: bool = False
+    octets_mtp: int = 0
 
     def explication(self) -> str:
         n = len(self.couches)
@@ -82,14 +92,17 @@ class Repartition:
             return (f"aucune couche sur la carte {self.carte} ({_gio(self.libre)} libres sur {_gio(self.totale)}, "
                     f"marge {_gio(self.marge)})")
         quelles = f"{self.couches[0]}…{self.couches[-1]}" if n else "aucune"
+        avec = [t for t, oui in (("tête de sortie", self.sortie), ("tête MTP", self.mtp)) if oui]
         return (f"{n} couches sur {self.nb_couches} sur la carte {self.carte} (blk {quelles}"
-                f"{', tête de sortie comprise' if self.sortie else ''}) : {_gio(self.octets)} de poids, "
+                f"{', ' + ' et '.join(avec) + (' comprises' if len(avec) > 1 else ' comprise') if avec else ''}) : "
+                f"{_gio(self.octets)} de poids, "
                 f"{_gio(self.reserve_kv)} prévus pour le cache et les états, marge {_gio(self.marge)} ; "
                 f"{_gio(self.libre)} libres sur {_gio(self.totale)}" + (" (nombre imposé)" if self.impose else ""))
 
     def vers_dict(self) -> dict:
         return {"carte": self.carte, "couches_carte": len(self.couches), "couches": self.nb_couches,
                 "premiere": self.couches[0] if self.couches else None, "sortie_carte": self.sortie,
+                "mtp_carte": self.mtp, "octets_mtp": self.octets_mtp,
                 "octets_poids": self.octets, "reserve_kv": self.reserve_kv, "marge": self.marge,
                 "libre": self.libre, "totale": self.totale, "impose": self.impose}
 
@@ -112,14 +125,31 @@ def _elements(t) -> int:
     return n
 
 
+def couches_mtp(tenseurs: Mapping[str, object], meta: Mapping) -> list[int]:
+    """Numéros des couches MTP (nextn) présentes : les nextn_predict_layers dernières de block_count."""
+    arch = str(meta.get("general.architecture", ""))
+    total = int(meta.get(f"{arch}.block_count", 0) or 0)
+    n = int(meta.get(f"{arch}.nextn_predict_layers", 0) or 0)
+    if n <= 0 or total <= 0:
+        return []
+    presentes = {int(m.group(1)) for m in map(COUCHE.match, tenseurs) if m}
+    return [c for c in range(total - n, total) if c in presentes]
+
+
 def repartir(tenseurs: Mapping[str, object], meta: Mapping, libre: int, totale: int,
              octets_carte: Callable[[object], int], nom_carte: str = "", environ: Mapping[str, str] | None = None,
-             exclus: Callable[[str], bool] | None = None) -> Repartition:
+             exclus: Callable[[str], bool] | None = None, *, mtp: bool = False, sortie: bool | None = None,
+             couches_max: int | None = None, marge: int | None = None) -> Repartition:
     """
     tenseurs : nom → tenseur GGUF (dims dans l'ordre de ggml, nom_type, nb_octets) ; meta : en-tête GGUF ;
     libre, totale : mémoire de la carte (octets) ; octets_carte(t) : place d'un tenseur stocké dans un tampon de la
     carte (lignes quantifiées complétées). exclus(nom) : tenseurs que l'architecture place elle-même (lot P4, qwen4exp :
     experts routés et table n-gram), ni comptés ni copiés ici. Rend la Repartition (voir l'en-tête du module).
+    Choix du planificateur (placement.planifier_carte), que les variables d'environnement l'emportent sur eux :
+      mtp          couches MTP sur la carte (avec la tête de sortie ; si elles tiennent, avant les couches) ;
+      sortie       False : tête de sortie sur le processeur ; True ou None : sur la carte si elle tient ;
+      couches_max  au plus ce nombre de couches (toujours dans la place disponible) ;
+      marge        octets laissés libres sur la carte (défaut : LUMEN_GGML_MARGE_CARTE, sinon MARGE_DEFAUT Gio).
     """
     env = os.environ if environ is None else environ
     arch = str(meta.get("general.architecture", ""))
@@ -133,8 +163,11 @@ def repartir(tenseurs: Mapping[str, object], meta: Mapping, libre: int, totale: 
     nb = int(meta.get(f"{arch}.block_count", 0) or 0) or (max(par_couche) + 1 if par_couche else 0)
     nb -= int(meta.get(f"{arch}.nextn_predict_layers", 0) or 0)      # têtes MTP comptées dans block_count (qwen35)
     couches = [c for c in sorted(par_couche) if c < nb]
+    mtp_c = [c for c in couches_mtp(tenseurs, meta) if c in par_couche] if mtp else []
     contexte = max(0, int(_flottant(env, VAR_CONTEXTE, CONTEXTE_DEFAUT)))
-    marge = int(max(0.0, _flottant(env, VAR_MARGE, MARGE_DEFAUT)) * GIO)
+    if str(env.get(VAR_MARGE, "")).strip() or marge is None:
+        marge = int(max(0.0, _flottant(env, VAR_MARGE, MARGE_DEFAUT)) * GIO)
+    marge = max(0, int(marge))
 
     def place(nom: str) -> int:
         t = tenseurs[nom]
@@ -169,36 +202,48 @@ def repartir(tenseurs: Mapping[str, object], meta: Mapping, libre: int, totale: 
     elif impose_couches.lstrip("-").isdigit():
         n_impose = max(0, min(len(couches), int(impose_couches)))
     impose_sortie = str(env.get(VAR_SORTIE, "")).strip().lower()
-    sortie_voulue = True if impose_sortie in OUI else False if impose_sortie in NON else None
+    # LUMEN_GGML_SORTIE_CARTE=1 la force ; le planificateur ne peut que l'écarter (sortie=False)
+    sortie_voulue = True if impose_sortie in OUI else False if (impose_sortie in NON or sortie is False) else None
+    plafond = len(couches) if couches_max is None else max(0, int(couches_max))
 
     budget = libre - marge
     choisis: list[int] = []
     noms: list[str] = []
     octets = kv = 0
-    sortie = False
+    sortie_carte = False
     octets_sortie = sum(place(n) for n in noms_sortie) if noms_sortie else 0
     if noms_sortie and sortie_voulue is not False:
         if sortie_voulue or (n_impose is not None and n_impose > 0) or (n_impose is None
                                                                          and octets_sortie <= budget):
-            sortie = True
+            sortie_carte = True
             noms += noms_sortie
             octets += octets_sortie
+    # Couches MTP : relues à chaque étape de brouillon avec la tête de sortie, donc seulement avec elle
+    sur_carte_mtp, octets_mtp = False, 0
+    if mtp_c and (sortie_carte or not noms_sortie):
+        poids_m = sum(place(n) for c in mtp_c for n in par_couche[c])
+        kv_m = sum(reserve(c) for c in mtp_c)
+        if n_impose is not None or octets + kv + poids_m + kv_m <= budget:
+            sur_carte_mtp, octets_mtp = True, poids_m
+            noms += [n for c in mtp_c for n in par_couche[c]]
+            octets += poids_m
+            kv += kv_m
     for c in reversed(couches):
         poids_c = sum(place(n) for n in par_couche[c])
         kv_c = reserve(c)
         if n_impose is not None:
             if len(choisis) >= n_impose:
                 break
-        elif octets + kv + poids_c + kv_c > budget:
+        elif len(choisis) >= plafond or octets + kv + poids_c + kv_c > budget:
             break
         choisis.append(c)
         noms += par_couche[c]
         octets += poids_c
         kv += kv_c
     choisis.sort()
-    return Repartition(carte=nom_carte, couches=tuple(choisis), nb_couches=len(couches), sortie=sortie,
+    return Repartition(carte=nom_carte, couches=tuple(choisis), nb_couches=len(couches), sortie=sortie_carte,
                        noms=frozenset(noms), octets=octets, reserve_kv=kv, marge=marge, libre=int(libre),
-                       totale=int(totale), impose=n_impose is not None)
+                       totale=int(totale), impose=n_impose is not None, mtp=sur_carte_mtp, octets_mtp=octets_mtp)
 
 
-__all__ = ["Repartition", "repartir", "VAR_CONTEXTE", "VAR_COUCHES", "VAR_MARGE", "VAR_SORTIE"]
+__all__ = ["Repartition", "couches_mtp", "repartir", "VAR_CONTEXTE", "VAR_COUCHES", "VAR_MARGE", "VAR_SORTIE"]
