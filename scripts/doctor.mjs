@@ -10,11 +10,11 @@
 // installateurs, d'après le catalogue src/lib/catalogue-moteur.json) et la commande qui le télécharge : « lumen modele ».
 // Code de sortie 1 si un élément indispensable manque.
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statfsSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { conseiller } from './conseil-modele.mjs'
+import { BIBLIOTHEQUE, conseiller, placeLibre } from './conseil-modele.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const MOTEUR = path.join(ROOT, 'moteur')
@@ -245,15 +245,15 @@ if (plateforme === 'mac-intel') {
   }
 }
 
-// 5. Espace disque (le modèle conseillé tient-il ? un modèle géant pèse de 67 à 83 Go)
-try {
-  const st = statfsSync(home)
-  const free = Number(st.bavail) * Number(st.bsize)
-  if (free < 5 * 2 ** 30) warn(`Seulement ${gb(free)} Go libres`, 'Libérez de l’espace disque : Lumen et ses modèles ont besoin de place.')
-  else if ((plateforme === 'mac' || surPc) && !modelesPrets && conseil().disque?.length) warn(`${gb(free)} Go libres sur le disque`, conseil().disque.join(' '))
-  else if (!quiet) ok(`${gb(free)} Go libres sur le disque`)
-} catch {
-  /* statfs indisponible */
+// 5. Espace disque (le modèle conseillé tient-il ? un modèle géant pèse de 67 à 83 Go) : celui où vont les modèles,
+// ~/.lumen/modeles, jonction ou lien suivi (il peut être sur un autre disque que le dossier personnel)
+const place = placeLibre(BIBLIOTHEQUE)
+if (place) {
+  const free = place.octets
+  const ou = `disque des modèles, ${enClair(place.dossier)}`
+  if (free < 5 * 2 ** 30) warn(`Seulement ${gb(free)} Go libres (${ou})`, 'Libérez de l’espace disque : Lumen et ses modèles ont besoin de place.')
+  else if ((plateforme === 'mac' || surPc) && !modelesPrets && conseil().disque?.length) warn(`${gb(free)} Go libres (${ou})`, conseil().disque.join(' '))
+  else if (!quiet) ok(`${gb(free)} Go libres sur le disque des modèles`, enClair(place.dossier))
 }
 
 // 6. Labos isolés (facultatif) : Docker pour Linux / Windows / Android, émulateur Android pour le téléphone virtuel

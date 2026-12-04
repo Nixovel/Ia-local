@@ -21,7 +21,7 @@ import { isLab, LAB_TOOL_NAMES, labAction, labInput, labScreen, labStatus, labTo
 import { buildExe } from './exe'
 import { vpnRoute, vpnTool } from './vpn'
 import { lirePage, routeWeb } from './web'
-import { BIBLIOTHEQUE, enClair, lumenInstalle, MOTEUR_PY } from './bibliotheque'
+import { BIBLIOTHEQUE, enClair, lumenInstalle, MOTEUR_PY, placeLibre } from './bibliotheque'
 import { routeDonnees } from './donnees'
 
 const TOKEN = randomBytes(24).toString('hex')
@@ -283,9 +283,9 @@ async function detectSystem(): Promise<SystemInfo> {
     if (name) info.cpu = name
     else if (process.arch === 'arm64') info.cpu = 'Processeur ARM 64 bits'
   }
-  // Place libre là où le moteur range ses modèles (~/.lumen/modeles, sinon ~/.lumen, sinon le dossier personnel)
-  const st = await fs.statfs(BIBLIOTHEQUE).catch(() => fs.statfs(path.dirname(BIBLIOTHEQUE))).catch(() => fs.statfs(os.homedir()))
-  info.diskFreeGB = (Number(st.bavail) * Number(st.bsize)) / 2 ** 30
+  // Place libre là où le moteur range vraiment ses modèles (jonction ou lien de ~/.lumen/modeles suivi)
+  const libre = await placeLibre()
+  if (libre !== null) info.diskFreeGB = libre / 2 ** 30
   systemCache = { at: Date.now(), info }
   return info
 }

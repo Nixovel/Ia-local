@@ -407,7 +407,8 @@ type EntreeBiblio = {
   supprimable: boolean
   calibration: string | null
 }
-type Reprise = { etat: 'jamais' | 'en_cours' | 'fait' | 'erreur' | 'desactive' | 'sans_ollama' | 'attente'; date: string | null; vus: number; nouveaux: number; erreur?: string }
+/** vus : modèles d'Ollama restés dans la bibliothèque après la reprise ; retires : ceux que l'utilisateur a retirés (pas repris). */
+type Reprise = { etat: 'jamais' | 'en_cours' | 'fait' | 'erreur' | 'desactive' | 'sans_ollama' | 'attente'; date: string | null; vus: number; nouveaux: number; retires?: number; erreur?: string }
 type Bibliotheque = {
   dossier: string
   modeles: EntreeBiblio[]
@@ -712,9 +713,14 @@ function Reprise({ reprise, apres }: { reprise?: Reprise; apres: () => void }) {
   const [enCours, setEnCours] = useState(false)
   if (!reprise) return null
   const date = reprise.date ? new Date(reprise.date).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : ''
+  const le = date ? `, le ${date}` : ''
+  const retires = reprise.retires ?? 0
+  const deCote = retires ? `${retires} retiré${retires > 1 ? 's' : ''} de Lumen, laissé${retires > 1 ? 's' : ''} de côté` : ''
   const texte =
     reprise.etat === 'fait'
-      ? `Modèles d'Ollama repris par le moteur : ${reprise.vus}, sans rien recopier (liens vers ses fichiers)${date ? `, le ${date}` : ''}.`
+      ? reprise.vus
+        ? `Modèles d'Ollama repris par le moteur : ${reprise.vus}, sans rien recopier (liens vers ses fichiers)${deCote ? ` ; ${deCote}` : ''}${le}.`
+        : `Aucun modèle d'Ollama repris par le moteur${deCote ? ` (${deCote})` : ''}${le}.`
       : reprise.etat === 'erreur'
         ? `Reprise des modèles d'Ollama impossible : ${reprise.erreur ?? 'erreur inconnue'}.`
         : REPRISE[reprise.etat]

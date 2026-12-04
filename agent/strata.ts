@@ -34,9 +34,11 @@
  * modèles visibles moteur arrêté : agent/moteurs.ts.
  *
  * GET <chemin>/api/ps : un élément par modèle chargé, à la forme de /api/ps d'Ollama : size (mémoire mesurée du
- * processus), size_vram (sur la puce graphique : d'après le plan de placement s'il y en a un, sinon tout, comme la
- * mémoire unifiée du Mac), expires_at, context_length ; plus, pour notre moteur, lumen_port (son processus),
- * lumen_attente (requêtes qui attendent leur tour) et lumen_plan (plan de placement, si le moteur le donne dans /props).
+ * processus : en RAM, plus ce qu'il occupe sur une carte graphique à part), size_vram (sur la carte : mesurée par notre
+ * moteur, lumen_carte_octets de /props, 0 sur le processeur seul ; sinon d'après le plan de placement s'il y en a un,
+ * sinon tout, comme la mémoire unifiée du Mac), expires_at, context_length ; plus, pour notre moteur, lumen_port (son
+ * processus), lumen_attente (requêtes qui attendent leur tour) et lumen_plan (plan de placement, si le moteur le donne
+ * dans /props).
  *
  * En plus de l'API d'Ollama, pour notre moteur seulement, son réglage de mémoire (« rapide » ou « econome ») :
  *   GET  /lumen/api/reglages                       → 200 {"memoire": "rapide"|"econome"}

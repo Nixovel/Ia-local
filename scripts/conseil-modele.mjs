@@ -25,7 +25,7 @@
 //   premier fichier. Un champ n'est jamais vide (« - » à la place).
 // Variables : LUMEN_CATALOGUE_MOTEUR (autre catalogue JSON), LUMEN_CALCUL (comme le moteur : sur Mac, une valeur hors
 // « mlx… » applique la règle du PC).
-import { existsSync, readFileSync, statSync, statfsSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync, statfsSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -152,15 +152,26 @@ export function ajustement(m, systeme, ramGB, geants) {
 
 const NOM_SYSTEME = { mac: 'Mac', linux: 'PC (Linux)', windows: 'PC' }
 const systemeIci = () => (process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'windows' : 'linux')
-const libreIci = (dossier) => {
+/**
+ * Place libre sur le disque où va vraiment `dossier` : { octets, dossier } (le dossier réel), ou null si illisible.
+ * Le plus proche dossier existant, jonction ou lien symbolique résolu d'abord : ~/.lumen/modeles peut pointer vers un
+ * autre disque (D:\Lumen\modeles), c'est sa place qui compte, pas celle du disque du dossier personnel.
+ */
+export function placeLibre(dossier) {
   let p = dossier
   while (!existsSync(p) && path.dirname(p) !== p) p = path.dirname(p)
   try {
-    const s = statfsSync(p)
-    return (Number(s.bavail) * Number(s.bsize)) / 1e9
+    const reel = realpathSync.native(p)
+    const s = statfsSync(reel)
+    return { octets: Number(s.bavail) * Number(s.bsize), dossier: reel }
   } catch {
     return null
   }
+}
+
+const libreIci = (dossier) => {
+  const l = placeLibre(dossier)
+  return l ? l.octets / 1e9 : null
 }
 
 /**

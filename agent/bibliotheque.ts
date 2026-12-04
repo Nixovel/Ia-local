@@ -52,6 +52,24 @@ export const MOTEUR_DIR = fileURLToPath(new URL('../moteur', import.meta.url))
 /** L'environnement Python du moteur : moteur/.venv/bin/python (macOS, Linux), moteur\.venv\Scripts\python.exe (Windows). */
 export const MOTEUR_PY = estWin ? path.join(MOTEUR_DIR, '.venv', 'Scripts', 'python.exe') : path.join(MOTEUR_DIR, '.venv', 'bin', 'python')
 export const lumenInstalle = () => existsSync(MOTEUR_PY)
+
+/**
+ * Place libre (octets) sur le disque où vont vraiment les modèles : ~/.lumen/modeles, sinon ~/.lumen, sinon le dossier
+ * personnel, jonction ou lien résolu d'abord (~/.lumen/modeles → D:\Lumen\modeles : la place de D:, pas celle du disque
+ * du dossier personnel) ; null si aucun n'est lisible. Comme placeLibre de scripts/conseil-modele.mjs (lumen doctor).
+ */
+export async function placeLibre(): Promise<number | null> {
+  for (const p of [BIBLIOTHEQUE, path.dirname(BIBLIOTHEQUE), HOME]) {
+    try {
+      const st = await fs.statfs(await fs.realpath(p))
+      return Number(st.bavail) * Number(st.bsize)
+    } catch {
+      /* absent ou illisible : le suivant */
+    }
+  }
+  return null
+}
+
 /**
  * Variables de tout processus Python que lance Lumen (moteur, listeur, placement, préparation, calibration,
  * téléchargement) : entrées-sorties en UTF-8. Sous Windows, Python écrirait sinon dans la page de code du système
@@ -345,9 +363,14 @@ function modifierEtat(maj: (e: EtatFichier) => void): Promise<void> {
 export type EtatImport = {
   etat: 'jamais' | 'en_cours' | 'fait' | 'erreur' | 'desactive' | 'sans_ollama' | 'attente'
   date: string | null
-  /** Modèles d'Ollama vus (noms), et ceux rangés à l'instant. */
+  /**
+   * Modèles d'Ollama (noms) dans la bibliothèque après la reprise, et ceux qui y sont entrés à l'instant ; un modèle
+   * retiré par l'utilisateur n'y compte pas : la reprise le range de nouveau, puis ses liens sont aussitôt retirés.
+   */
   vus: number
   nouveaux: number
+  /** Modèles d'Ollama laissés de côté parce que l'utilisateur les a retirés de Lumen (bibliotheque.json, « retires »). */
+  retires?: number
   erreur?: string
 }
 
@@ -393,10 +416,18 @@ async function importer(): Promise<EtatImport> {
   } catch {
     erreur = r.delai ? `pas de réponse en ${IMPORT_DELAI_MS / 60_000} min` : r.err || r.out.trim().slice(0, 300) || `code ${r.code}`
   }
-  const nouveaux = rapports.filter((x) => x.etat === 'importe' || x.etat === 'reference').length
   const purges = await purgerRetires()
-  const repris = rapports.filter((x) => !['ignore', 'impossible'].includes(String(x.etat))).length
-  const etat: EtatImport = erreur ? { etat: 'erreur', date, vus: 0, nouveaux: 0, erreur } : { etat: 'fait', date, vus: repris, nouveaux }
+  // Ce qui reste vraiment dans la bibliothèque, purge faite : un nom repris dont la fiche est toujours là (un modèle
+  // retiré par l'utilisateur vient d'être rangé de nouveau, puis ses liens retirés : il ne compte ni parmi les modèles
+  // repris, ni parmi les nouveaux)
+  const retires = new Set((await lireEtat()).retires ?? [])
+  const repris = rapports.filter((x) => !['ignore', 'impossible'].includes(String(x.etat)))
+  const restent = repris.filter((x) => (str(x.dossier) ? existsSync(path.join(str(x.dossier), 'lumen.json')) : !retires.has(str(x.nom))))
+  const nouveaux = restent.filter((x) => x.etat === 'importe' || x.etat === 'reference').length
+  const nRetires = repris.filter((x) => !restent.includes(x) && retires.has(str(x.nom))).length
+  const etat: EtatImport = erreur
+    ? { etat: 'erreur', date, vus: 0, nouveaux: 0, erreur }
+    : { etat: 'fait', date, vus: restent.length, nouveaux, retires: nRetires }
   if (erreur) console.warn(`[Lumen] Reprise des modèles d'Ollama impossible : ${erreur}`)
   await modifierEtat((e) => void (e.import_ollama = etat))
   i.etat = etat
@@ -409,8 +440,11 @@ export async function reprendreOllama(force = false): Promise<EtatImport> {
   const i = (G.imports ??= { minuteur: null, enCours: null, etat: { etat: 'jamais', date: null, vus: 0, nouveaux: 0 }, arme: false, apres: () => {} })
   if (i.enCours) return i.enCours
   if (!force) {
-    const derniere = (await lireEtat()).import_ollama
-    if (derniere?.date && Date.now() - Date.parse(derniere.date) < IMPORT_MS) {
+    const e = await lireEtat()
+    const derniere = e.import_ollama
+    // Notée par une version qui comptait aussi les modèles retirés (pas de champ « retires ») : refaite tout de suite
+    const aRecompter = derniere?.etat === 'fait' && derniere.retires === undefined && !!e.retires?.length
+    if (derniere?.date && Date.now() - Date.parse(derniere.date) < IMPORT_MS && !aRecompter) {
       if (i.etat.etat === 'jamais') i.etat = derniere
       return i.etat
     }

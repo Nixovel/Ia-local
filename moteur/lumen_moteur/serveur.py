@@ -168,10 +168,18 @@ def images_des_messages(messages: list[dict]) -> list[str]:
 
 
 def empreinte_octets() -> int:
-    """Empreinte physique du processus (ri_phys_footprint de proc_pid_rusage, macOS), comme le « Mémoire » du
-    Moniteur d'activité : compte la mémoire de la puce graphique de MLX, que la RSS sous-estime. 0 si inconnue."""
+    """Mémoire du processus en RAM (octets) ; 0 si inconnue (Linux : Lumen lit la RSS lui-même, avec ps).
+    macOS : empreinte physique (ri_phys_footprint de proc_pid_rusage), comme le « Mémoire » du Moniteur d'activité ;
+    elle compte la mémoire de la puce graphique de MLX, que la RSS sous-estime.
+    Windows : ensemble de travail (WorkingSetSize de GetProcessMemoryInfo), les pages vraiment en RAM, projections
+    mmap des poids comprises (un modèle lu sur le processeur seul y est tout entier). Pas la mémoire privée engagée :
+    avec une carte, elle suit ce qui est sur la carte (mesuré sur un moteur chargé : 15,6 Go engagés, 3 Go en RAM au
+    plus haut, 12,6 Gio sur la carte), qui serait alors comptée deux fois."""
     try:
         import ctypes
+
+        if os.name == "nt":
+            return _ensemble_de_travail()
         import struct
 
         tampon = ctypes.create_string_buffer(512)
@@ -180,6 +188,114 @@ def empreinte_octets() -> int:
         return struct.unpack_from("<Q", tampon, 16 + 7 * 8)[0]      # rusage_info_v4 : 8e champ après l'uuid
     except (OSError, AttributeError):
         return 0
+
+
+def _ensemble_de_travail(pid: int | None = None) -> int:
+    """Windows : ensemble de travail du processus `pid` (ce processus par défaut), en octets ; 0 si illisible."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Compteurs(ctypes.Structure):                   # PROCESS_MEMORY_COUNTERS
+        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
+            (n, ctypes.c_size_t) for n in ("PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
+                                           "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
+                                           "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")]
+
+    noyau = ctypes.WinDLL("kernel32", use_last_error=True)
+    noyau.GetCurrentProcess.restype = wintypes.HANDLE
+    noyau.OpenProcess.restype = wintypes.HANDLE
+    noyau.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    noyau.CloseHandle.argtypes = [wintypes.HANDLE]
+    noyau.K32GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(Compteurs), wintypes.DWORD]
+    noyau.K32GetProcessMemoryInfo.restype = wintypes.BOOL
+    # PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ : lecture seule (pour un autre processus, dans les tests)
+    poignee = noyau.GetCurrentProcess() if pid is None else noyau.OpenProcess(0x1000 | 0x0010, False, pid)
+    if not poignee:
+        return 0
+    try:
+        c = Compteurs(cb=ctypes.sizeof(Compteurs))
+        return int(c.WorkingSetSize) if noyau.K32GetProcessMemoryInfo(poignee, ctypes.byref(c), c.cb) else 0
+    finally:
+        if pid is not None:
+            noyau.CloseHandle(poignee)
+
+
+def memoire_carte_windows(pid: int | None = None) -> int | None:
+    """Windows : mémoire dédiée de la carte graphique occupée par le processus `pid` (ce processus par défaut), en
+    octets, toutes cartes confondues : le compteur « \\GPU Process Memory(pid_…)\\Dedicated Usage » du système, celui
+    de la colonne « Mémoire GPU dédiée » du Gestionnaire des tâches (tampons CUDA, contexte et réserve de ggml-cuda
+    compris). nvidia-smi ne la donne pas par processus sous Windows. 0 si le processus n'a rien sur la carte ; None si
+    le compteur est illisible."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Valeur(ctypes.Structure):                      # PDH_FMT_COUNTERVALUE (CStatus, puis l'union en LONGLONG)
+        _fields_ = [("CStatus", wintypes.DWORD), ("largeValue", ctypes.c_longlong)]
+
+    class Element(ctypes.Structure):                     # PDH_FMT_COUNTERVALUE_ITEM_W
+        _fields_ = [("szName", ctypes.c_wchar_p), ("FmtValue", Valeur)]
+
+    PDH_FMT_LARGE, PDH_MORE_DATA, PDH_NO_DATA = 0x400, 0x800007D2, 0x800007D5
+    try:
+        pdh = ctypes.WinDLL("pdh")
+    except OSError:
+        return None
+    pdh.PdhOpenQueryW.argtypes = [wintypes.LPCWSTR, ctypes.c_size_t, ctypes.POINTER(ctypes.c_void_p)]
+    pdh.PdhAddEnglishCounterW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR, ctypes.c_size_t,
+                                          ctypes.POINTER(ctypes.c_void_p)]
+    pdh.PdhCollectQueryData.argtypes = [ctypes.c_void_p]
+    pdh.PdhGetFormattedCounterArrayW.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+                                                 ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+    pdh.PdhCloseQuery.argtypes = [ctypes.c_void_p]
+    for f in (pdh.PdhOpenQueryW, pdh.PdhAddEnglishCounterW, pdh.PdhCollectQueryData,
+              pdh.PdhGetFormattedCounterArrayW, pdh.PdhCloseQuery):
+        f.restype = wintypes.DWORD
+    requete, compteur = ctypes.c_void_p(), ctypes.c_void_p()
+    if pdh.PdhOpenQueryW(None, 0, ctypes.byref(requete)) != 0:
+        return None
+    try:
+        # « pid_1234_* » : une instance par carte (luid) ; le « _ » écarte pid_12345
+        chemin = f"\\GPU Process Memory(pid_{os.getpid() if pid is None else int(pid)}_*)\\Dedicated Usage"
+        if pdh.PdhAddEnglishCounterW(requete, chemin, 0, ctypes.byref(compteur)) != 0:
+            return None
+        r = pdh.PdhCollectQueryData(requete)
+        if r == PDH_NO_DATA:
+            return 0
+        if r != 0:
+            return None
+        taille, nombre = wintypes.DWORD(0), wintypes.DWORD(0)
+        r = pdh.PdhGetFormattedCounterArrayW(compteur, PDH_FMT_LARGE, ctypes.byref(taille), ctypes.byref(nombre), None)
+        if r != PDH_MORE_DATA:
+            return 0 if r == 0 or not nombre.value else None
+        tampon = ctypes.create_string_buffer(taille.value)
+        if pdh.PdhGetFormattedCounterArrayW(compteur, PDH_FMT_LARGE, ctypes.byref(taille), ctypes.byref(nombre),
+                                            tampon) != 0:
+            return None
+        elements = ctypes.cast(tampon, ctypes.POINTER(Element))
+        return sum(max(0, int(elements[i].FmtValue.largeValue)) for i in range(nombre.value)
+                   if elements[i].FmtValue.CStatus in (0, 1))      # PDH_CSTATUS_VALID_DATA, _NEW_DATA
+    finally:
+        pdh.PdhCloseQuery(requete)
+
+
+def octets_carte(F) -> int | None:
+    """Mémoire de ce processus sur une carte graphique à part (octets), pour size_vram de /api/ps (agent/moteurs.ts) :
+    0 sur le processeur seul ; sous Windows, mesurée (memoire_carte_windows) ; ailleurs, au moins les poids rangés sur
+    la carte (arène de ggml). None si on ne sait pas : pas de calcul connu (faux générateur des tests, qwen4exp), ou
+    MLX (mémoire unifiée du Mac : Lumen compte alors tout sur la puce)."""
+    if F is None:
+        return None
+    m = getattr(F, "m", None)                            # ggml : le Moteur de calcul/ggml/graphe.py
+    if m is None:
+        return None if getattr(F, "puce", "cpu") != "cpu" else 0
+    if getattr(m, "be_carte", None) is None:
+        return 0
+    if os.name == "nt":
+        mesure = memoire_carte_windows()
+        if mesure is not None:
+            return mesure
+    arene = getattr(m, "arene_carte", None)
+    return int(arene.octets) if arene is not None else 0
 
 
 class Serveur:
@@ -214,8 +330,9 @@ class Serveur:
             "embeddings": False,
             # Réglage de mémoire du moteur (« rapide » ou « econome ») : Lumen le compare au réglage choisi
             "lumen_memoire": self.memoire(),
-            # Empreinte mémoire réelle du processus (octets), que Lumen affiche dans /api/ps
+            # Mémoire réelle du processus (octets) en RAM, et sur la carte graphique : /api/ps de Lumen (size, size_vram)
             "lumen_empreinte_octets": empreinte_octets(),
+            "lumen_carte_octets": octets_carte(getattr(getattr(self.gen, "modele", None), "F", None)),
             # Cache d'experts (places, réussites, lectures sur le SSD) : mesures et diagnostic
             "lumen_cache": self._stats_cache(),
             # Prédiction multi-jetons (lot M1) : tête chargée, active, taux d'acceptation, n du brouillon
@@ -360,6 +477,7 @@ class ServeurEmbeddings:
             "lumen_calcul": getattr(getattr(e, "F", None), "nom", None),
             "lumen_memoire": None,
             "lumen_empreinte_octets": empreinte_octets(),
+            "lumen_carte_octets": octets_carte(getattr(e, "F", None)),
             "lumen_cache": None,
         }
 

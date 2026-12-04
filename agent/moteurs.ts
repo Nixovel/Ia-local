@@ -26,7 +26,7 @@
  *  - une génération à la fois par modèle (tour) : les demandes suivantes attendent la fin de la précédente ;
  *  - arrêter chaque processus qu'il a lancé après l'inactivité de son modèle (keep_alive de la dernière requête à ce
  *    modèle : 30 min par défaut, -1 = jamais), quand on décharge ce modèle (keep_alive 0), et quand Lumen s'arrête ;
- *  - décrire ce qui tourne (charges, pour /lumen/api/ps) : mémoire mesurée, part sur la puce graphique, échéance,
+ *  - décrire ce qui tourne (charges, pour /lumen/api/ps) : mémoire mesurée (RAM et carte graphique), échéance,
  *    contexte, port, requêtes en attente, et le plan de placement si le moteur le donne (/props, « lumen_plan ») ;
  *  - garder dans ~/.lumen/moteurs.json les capacités et le gabarit de chaque modèle, lus quand il tourne, et la dernière
  *    liste de nos modèles (reprise si le listeur échoue) ;
@@ -876,9 +876,12 @@ export async function modelesActifs(m: Moteur): Promise<ModeleMoteur[] | null> {
 export type Charge = {
   modele: ModeleMoteur
   port: number
-  /** Mémoire occupée (mesurée, sinon prévue), en octets. */
+  /** Mémoire occupée en tout (mesurée, sinon prévue), en octets : RAM, plus ce qu'il a sur une carte graphique à part. */
   size: number
-  /** Sur la puce graphique : d'après le plan du moteur s'il le donne, sinon tout (mémoire unifiée du Mac). */
+  /**
+   * Sur la carte graphique : mesurée par notre moteur (/props, lumen_carte_octets ; 0 sur le processeur seul) ; sinon
+   * d'après le plan du moteur s'il le donne, sinon tout (mémoire unifiée du Mac).
+   */
   size_vram: number
   expires_at: string
   /** Requêtes qui attendent leur tour. */
@@ -902,9 +905,12 @@ export async function charges(m: Moteur): Promise<Charge[]> {
       if (!modeles.length) return []
       const p = lu?.props.lumen_plan
       const plan = p && typeof p === 'object' && !Array.isArray(p) ? (p as Obj) : null
-      const mesure = await memoireDe(i, lu?.props)
-      const size = mesure > 0 ? mesure : i.prevu
-      const size_vram = plan ? Math.min(size, Math.max(0, Number(plan.octets_carte) || 0)) : size
+      const { ram, carte } = await mesureDe(i, lu?.props)
+      // Comme /api/ps d'Ollama : size en tout (RAM, plus la carte graphique à part), size_vram sur la carte. Mesurées
+      // par le moteur s'il les donne (0 sur le processeur seul) ; sinon le plan de placement, sinon tout sur la puce
+      // (mémoire unifiée du Mac)
+      const size = ram > 0 ? ram + (carte ?? 0) : Math.max(i.prevu, carte ?? 0)
+      const size_vram = carte !== null ? Math.min(carte, size) : plan ? Math.min(size, Math.max(0, Number(plan.octets_carte) || 0)) : size
       return modeles.map((x) => ({ modele: x, port: i.port, size, size_vram, expires_at: echeance(m, x.id), attente: usage(m, x.id).attente, plan }))
     }),
   )
@@ -1065,25 +1071,32 @@ async function ecouteurs(url: string): Promise<number[]> {
   return [...new Set(pids)].filter((pid) => pid > 1 && pid !== process.pid)
 }
 
-const memoires = new Map<string, { at: number; octets: Promise<number> }>()
+/** Mémoire d'un processus moteur : en RAM (0 si on ne sait pas la lire), et sur une carte graphique à part (null : il ne le dit pas). */
+type Mesure = { ram: number; carte: number | null }
 
-/** Mémoire réellement occupée par un processus moteur (lui, celui qui écoute sur son port, et leurs enfants), en octets ; 0 si on ne sait pas la lire. */
-function memoireDe(i: Instance, props?: Obj): Promise<number> {
+const memoires = new Map<string, { at: number; mesure: Promise<Mesure> }>()
+
+/** Mémoire réellement occupée par un processus moteur (lui, celui qui écoute sur son port, et leurs enfants), en octets. */
+function mesureDe(i: Instance, props?: Obj): Promise<Mesure> {
   const deja = memoires.get(i.cle)
-  if (deja && Date.now() - deja.at < 2000) return deja.octets
-  const octets = (async () => {
-    // Notre moteur annonce son empreinte réelle (/props : lumen_empreinte_octets, comme le « Mémoire » du Moniteur
-    // d'activité) : la RSS de ps sous-compte la mémoire de la puce graphique de MLX (mesuré : 16,9 Go de RSS pour
-    // 20 Go d'empreinte avec CYBER-FROST).
+  if (deja && Date.now() - deja.at < 2000) return deja.mesure
+  const mesure = (async (): Promise<Mesure> => {
+    let carte: number | null = null
+    // Notre moteur annonce lui-même sa mémoire (/props) : lumen_empreinte_octets en RAM (macOS : comme le « Mémoire »
+    // du Moniteur d'activité, la RSS de ps sous-compte la mémoire de la puce graphique de MLX, mesuré : 16,9 Go de
+    // RSS pour 20 Go d'empreinte avec CYBER-FROST ; Windows : l'ensemble de travail, que ps ne donne pas), et
+    // lumen_carte_octets sur la carte graphique (0 sur le processeur seul ; absent ou null avec MLX)
     if (i.moteur === 'lumen') {
       const p = props ?? (await getJson<Obj>(`${i.url}/props`, 1500).catch((): Obj => ({})))
+      const c = p.lumen_carte_octets
+      if (typeof c === 'number' && Number.isFinite(c) && c >= 0) carte = c
       const empreinte = Number(p.lumen_empreinte_octets)
-      if (empreinte > 0) return empreinte
+      if (empreinte > 0) return { ram: empreinte, carte }
     }
-    if (estWin) return 0
+    if (estWin) return { ram: 0, carte }
     const tree = new Set(await ecouteurs(i.url))
     if (i.pid && vivant(i.pid)) tree.add(i.pid)
-    if (!tree.size) return 0
+    if (!tree.size) return { ram: 0, carte }
     const rows = (await run('ps', ['-A', '-o', 'pid=,ppid=,rss=']))
       .trim()
       .split('\n')
@@ -1092,11 +1105,14 @@ function memoireDe(i: Instance, props?: Obj): Promise<number> {
       grew = false
       for (const [pid, ppid] of rows) if (tree.has(ppid) && !tree.has(pid)) (tree.add(pid), (grew = true))
     }
-    return rows.reduce((n, [pid, , rss]) => (tree.has(pid) ? n + rss * 1024 : n), 0)
+    return { ram: rows.reduce((n, [pid, , rss]) => (tree.has(pid) ? n + rss * 1024 : n), 0), carte }
   })()
-  memoires.set(i.cle, { at: Date.now(), octets })
-  return octets
+  memoires.set(i.cle, { at: Date.now(), mesure })
+  return mesure
 }
+
+/** Mémoire réellement occupée en RAM par un processus moteur, en octets ; 0 si on ne sait pas la lire (le budget ne compte que la RAM). */
+const memoireDe = async (i: Instance, props?: Obj): Promise<number> => (await mesureDe(i, props)).ram
 
 // ---------- démarrage et arrêt
 
