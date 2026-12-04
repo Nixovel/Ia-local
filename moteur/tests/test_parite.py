@@ -412,7 +412,24 @@ def _cas() -> list[Cas]:
                  lambda F, E: F.noyau("inexistant_lumen", lambda a: F.silu(a))(_e(F, E["a"]))))
     c.append(Cas("rejouable", "cache écrit par set_rows, deux appels", lambda r: {"v": _f(r, 4, 32), "w": _f(r, 32)},
                  _rejoue))
+    c.append(Cas("rappel_hote", "entrée calculée et entrée i32, sorties i32 et f32",
+                 lambda r: {"a": _f(r, 3, 4), "ids": np.array([[2, 0], [1, 3], [0, 2]], np.int32)}, _rappel))
     return c
+
+
+def _rappel_rang(sortie, a, ids):
+    sortie[...] = np.argmax(a, axis=1)[:, None] + ids
+
+
+def _rappel_choix(sortie, a, ids):
+    sortie[...] = np.take_along_axis(a, ids, axis=1)
+
+
+def _rappel(F, E):
+    """F.rappel_hote lit une entrée calculée par le graphe (exp) et une entrée i32. Les rappels sont des fonctions du
+    module : F-ggml n'en garde qu'une référence faible jusqu'au calcul."""
+    a, ids = F.exp(_e(F, E["a"])), _e(F, E["ids"])
+    return F.rappel_hote(_rappel_rang, [a, ids], (3, 2), "i32"), F.rappel_hote(_rappel_choix, [a, ids], (3, 2), "f32")
 
 
 def _rejoue(F, E):
