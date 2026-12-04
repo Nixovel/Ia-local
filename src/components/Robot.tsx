@@ -72,7 +72,8 @@ export function RobotAccueil({ bloc, surEchec }: { bloc: RefObject<HTMLElement |
       ro?.disconnect()
       r.arreter()
     }
-  }, [bloc, surEchec])
+    // monterRobot en dépendance : une nouvelle version du robot (rechargement à chaud) remplace l'ancienne à l'écran
+  }, [bloc, surEchec, monterRobot])
 
   return (
     <div className="robot-accueil" aria-hidden="true">
