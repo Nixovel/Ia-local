@@ -2,7 +2,9 @@
 /**
  * Le robot 3D de l'accueil (src/lib/robot3d.ts ; maquette : Claude Design, « Lumen — robot 3D de l'accueil »). Il se
  * tient au-dessus de la zone de saisie et la tient de ses deux mains : ses doigts passent devant son bord haut, le reste
- * de son corps derrière. Sa tête suit le curseur ; quand on écrit, il baisse les yeux vers le texte et sourit.
+ * de son corps derrière. Sa tête et ses yeux suivent le curseur ; quand on tape, il baisse les yeux vers le texte et
+ * sourit, puis reprend le curseur une seconde et demie après la dernière touche (avoir le curseur de texte dans la zone
+ * de saisie ne suffit pas : elle l'a dès l'ouverture).
  * La toile ne capte aucun clic (pointer-events: none). Sans WebGL : surEchec(), et l'accueil garde son titre.
  */
 import { useEffect, useRef, type RefObject } from 'react'
@@ -45,22 +47,27 @@ export function RobotAccueil({ bloc, surEchec }: { bloc: RefObject<HTMLElement |
       r.regarder({ x: e.clientX - a.left, y: e.clientY - a.top })
     }
     const quitter = () => r.regarder(null)
-    const ecrire = () => r.ecrire(true)
-    const relever = (e: FocusEvent) => {
-      if (!b.contains(e.relatedTarget as Node | null)) r.ecrire(false)
+    let pause: ReturnType<typeof setTimeout> | undefined
+    const taper = () => {
+      r.ecrire(true)
+      clearTimeout(pause)
+      pause = setTimeout(() => r.ecrire(false), 1500)
+    }
+    const relever = () => {
+      clearTimeout(pause)
+      r.ecrire(false)
     }
     window.addEventListener('pointermove', suivre)
     document.documentElement.addEventListener('pointerleave', quitter)
     window.addEventListener('resize', poser)
-    b.addEventListener('focusin', ecrire)
+    b.addEventListener('input', taper)
     b.addEventListener('focusout', relever)
-    // Déjà dans la zone de saisie à l'ouverture (autoFocus)
-    if (b.contains(document.activeElement)) r.ecrire(true)
     return () => {
+      clearTimeout(pause)
       window.removeEventListener('pointermove', suivre)
       document.documentElement.removeEventListener('pointerleave', quitter)
       window.removeEventListener('resize', poser)
-      b.removeEventListener('focusin', ecrire)
+      b.removeEventListener('input', taper)
       b.removeEventListener('focusout', relever)
       ro?.disconnect()
       r.arreter()
