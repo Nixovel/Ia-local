@@ -20,13 +20,17 @@ import unittest
 import urllib.request
 from pathlib import Path
 
-import mlx.core as mx
 import numpy as np
 
-from lumen_moteur import noyaux
-from lumen_moteur.cache_experts import ExpertsEnCache
 from lumen_moteur.gguf import ouvrir
 from lumen_moteur.quants import decoder
+
+try:                                    # MLX n'existe que sur Mac ; sans lui, TestRouteMemoire tourne quand même
+    import mlx.core as mx
+    from lumen_moteur import noyaux
+    from lumen_moteur.cache_experts import ExpertsEnCache
+except ImportError:
+    mx = noyaux = ExpertsEnCache = None
 
 IQ3 = Path("~/modeles-geants/flash-next-iq3_xxs/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS-00001-of-00002.gguf"
            ).expanduser()
@@ -37,7 +41,7 @@ def ecart(a, b) -> float:
     return float(np.linalg.norm(a - b) / np.linalg.norm(b))
 
 
-@unittest.skipUnless(IQ3.exists(), "Flash-Next IQ3_XXS absent de cette machine")
+@unittest.skipUnless(mx is not None and IQ3.exists(), "MLX ou Flash-Next IQ3_XXS absent de cette machine")
 class TestCacheVariable(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -252,7 +256,15 @@ class _FauxGen:
 
 class TestRouteMemoire(unittest.TestCase):
     def test_route(self):
+        import contextlib
+        import io
+
         from lumen_moteur.serveur import Serveur, servir
+
+        # Le serveur écrit son journal (« … → … Gio ») sur la sortie standard, ici celle du lanceur de tests : redirigée
+        # sous Windows, elle suit cp1252, où « → » lève UnicodeEncodeError (le moteur lancé par Lumen passe la sienne
+        # en UTF-8 : __main__._sorties_utf8). Le journal est donc capté.
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
 
         class Tok:
             ids = {"<|im_end|>": 1, "<|endoftext|>": 2}

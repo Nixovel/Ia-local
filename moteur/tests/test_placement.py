@@ -883,6 +883,8 @@ class TestDetection(unittest.TestCase):
         self.assertEqual(puces[1].memoire_totale, 16 * GIO)
         self.assertEqual(puces[1].bande_passante, 70e9)
 
+    @unittest.skipIf(os.name == "nt", "faux /sys de Linux : « 259:2 » n'est pas un nom de fichier NTFS, et les liens "
+                                      "symboliques demandent le mode développeur ou l'administrateur")
     def test_type_disque_linux(self):
         with tempfile.TemporaryDirectory() as d:
             racine = Path(d)

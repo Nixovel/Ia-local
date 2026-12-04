@@ -59,6 +59,10 @@ LONG = ("Le moteur de Lumen lit les modèles GGUF sur Mac, Windows et Linux : il
         "l'attention, puis choisit le mot suivant.")
 
 
+def tearDownModule():
+    fabrique.ranger(_DOSSIER)                # miniatures encore projetées : sous Windows, elles ne s'effacent pas
+
+
 def encodeur(**plan):
     return A.ouvrir(ouvrir(MINIATURE), REF, A.Plan(**plan))
 

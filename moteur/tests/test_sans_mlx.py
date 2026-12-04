@@ -183,7 +183,8 @@ class TestArret(unittest.TestCase):
 
     def lancer(self, code: str) -> subprocess.CompletedProcess:
         return subprocess.run([sys.executable, "-c", textwrap.dedent(code)], cwd=MOTEUR, capture_output=True,
-                              text=True, encoding="utf-8", timeout=30)
+                              text=True, encoding="utf-8", timeout=30,
+                              env={**os.environ, "PYTHONIOENCODING": "utf-8"})   # Windows : sinon cp1252
 
     @unittest.skipUnless(hasattr(signal, "pthread_sigmask"), "Mac et Linux seulement : SIGTERM et sigwait")
     def test_sigterm(self):
@@ -209,10 +210,12 @@ class TestArret(unittest.TestCase):
         if hasattr(signal, "SIGBREAK"):
             self.assertIn(signal.SIGBREAK, signaux)
         r = self.lancer("""\
-            import os, signal, threading
+            import signal, threading
             from lumen_moteur.__main__ import preparer_arret
             attendre = preparer_arret(posix=False)
-            threading.Timer(0.2, lambda: os.kill(os.getpid(), signal.SIGINT)).start()    # Ctrl-C
+            # Ctrl-C : raise_signal passe par le gestionnaire de SIGINT, sur tous les systèmes ; sous Windows,
+            # os.kill(pid, SIGINT) ne l'envoie pas, il termine le processus (TerminateProcess, code 2).
+            threading.Timer(0.2, lambda: signal.raise_signal(signal.SIGINT)).start()
             attendre()
             print("arrêt")
             """)

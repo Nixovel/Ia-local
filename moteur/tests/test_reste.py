@@ -13,7 +13,10 @@ import math
 import time
 import unittest
 
-import mlx.core as mx
+try:
+    import mlx.core as mx
+except ImportError:                     # Linux, Windows : MLX n'existe que sur Mac
+    raise unittest.SkipTest("MLX absent : tests du calcul sur la puce Apple") from None
 import numpy as np
 
 from lumen_moteur.blocs import moe as module_moe

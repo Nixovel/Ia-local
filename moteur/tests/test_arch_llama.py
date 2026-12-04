@@ -171,6 +171,10 @@ _DOSSIER = tempfile.TemporaryDirectory(prefix="lumen-a1-")
 DOSSIER = Path(_DOSSIER.name)
 
 
+def tearDownModule():
+    fabrique.ranger(_DOSSIER)                # miniatures encore projetées : sous Windows, elles ne s'effacent pas
+
+
 def miniature(architecture: str, formats="Q8_0", **tailles) -> Path:
     return fabrique.fabriquer(architecture, formats, DOSSIER, gabarit="maison", **tailles)
 

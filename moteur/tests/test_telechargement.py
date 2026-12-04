@@ -38,6 +38,9 @@ from lumen_moteur.telechargement import ErreurTelechargement, Fichier
 
 ICI = Path(__file__).resolve().parent.parent
 SANS_PROXY = {"no_proxy": "127.0.0.1,localhost", "NO_PROXY": "127.0.0.1,localhost"}
+# Comme Lumen lance ses commandes Python (agent/bibliotheque.ts, PYTHON_UTF8) : sinon, sous Windows, une sortie
+# redirigée suit la page de code ANSI (cp1252), où « ✓ », « ✗ » ou « ≈ » n'existent pas.
+UTF8 = {"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
 
 
 # ---------- faux GGUF
@@ -496,22 +499,22 @@ class TestTelechargement(AvecDossier):
         donnees = llama(remplissage=2000, graine=9)
         self.hf.depots["test/petit-GGUF"] = {"petit-Q4_K_M.gguf": donnees}
         env = {k: v for k, v in os.environ.items() if k != "HF_TOKEN"}
-        env.update(SANS_PROXY, LUMEN_HF_URL=self.hf.base)
+        env.update(SANS_PROXY, LUMEN_HF_URL=self.hf.base, **UTF8)
         source = f"{self.hf.base}/test/petit-GGUF/resolve/main/petit-Q4_K_M.gguf"
         base = [sys.executable, "-m", "lumen_moteur.telechargement", source, "--sans-vision", "--lisible"]
         r = subprocess.run(base + ["--dossier", str(self.tmp / "m"), "--sha256", f"petit-Q4_K_M.gguf={sha(donnees)}"],
-                           cwd=ICI, env=env, capture_output=True, text=True, timeout=60)
+                           cwd=ICI, env=env, capture_output=True, encoding="utf-8", timeout=60)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("empreinte SHA-256 vérifiée", r.stdout)
         self.assertNotIn('"evenement"', r.stdout)
         r = subprocess.run(base + ["--dossier", str(self.tmp / "m2"), "--sha256", f"petit-Q4_K_M.gguf={'e' * 64}"],
-                           cwd=ICI, env=env, capture_output=True, text=True, timeout=60)
+                           cwd=ICI, env=env, capture_output=True, encoding="utf-8", timeout=60)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("✗", r.stdout)
         self.assertIn("catalogue de Lumen", r.stdout)
         self.assertFalse((self.tmp / "m2").exists())
-        r = subprocess.run(base + ["--sha256", "petit=pas-hexa"], cwd=ICI, env=env, capture_output=True, text=True,
-                           timeout=60)
+        r = subprocess.run(base + ["--sha256", "petit=pas-hexa"], cwd=ICI, env=env, capture_output=True,
+                           encoding="utf-8", timeout=60)
         self.assertEqual(r.returncode, 2)
         self.assertIn("NOM=EMPREINTE", r.stderr)
 
@@ -519,17 +522,17 @@ class TestTelechargement(AvecDossier):
         donnees = llama(remplissage=2000)
         self.hf.depots["test/petit-GGUF"] = {"petit-Q4_K_M.gguf": donnees}
         env = {k: v for k, v in os.environ.items() if k != "HF_TOKEN"}
-        env.update(SANS_PROXY, LUMEN_HF_URL=self.hf.base)
+        env.update(SANS_PROXY, LUMEN_HF_URL=self.hf.base, **UTF8)
         commande = [sys.executable, "-m", "lumen_moteur.telechargement", "hf.co/test/petit-GGUF:Q4_K_M",
                     "--dossier", str(self.tmp / "m")]
-        r = subprocess.run(commande, cwd=ICI, env=env, capture_output=True, text=True, timeout=60)
+        r = subprocess.run(commande, cwd=ICI, env=env, capture_output=True, encoding="utf-8", timeout=60)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         lignes = [json.loads(l) for l in r.stdout.splitlines()]
         self.assertEqual(lignes[-1]["evenement"], "fini")
         self.assertEqual(lignes[-1]["status"], "success")
         self.assertEqual((self.tmp / "m" / "petit-Q4_K_M.gguf").read_bytes(), donnees)
-        r = subprocess.run(commande[:3] + ["hf.co/personne/rien"], cwd=ICI, env=env, capture_output=True, text=True,
-                           timeout=60)
+        r = subprocess.run(commande[:3] + ["hf.co/personne/rien"], cwd=ICI, env=env, capture_output=True,
+                           encoding="utf-8", timeout=60)
         self.assertEqual(r.returncode, 1)
         derniere = json.loads(r.stdout.splitlines()[-1])
         self.assertEqual(derniere["evenement"], "erreur")
@@ -800,7 +803,13 @@ class TestOllama(AvecDossier):
         p = self.racine / ("manifests-v2" if v2 else "manifests") / chemin
         p.parent.mkdir(parents=True, exist_ok=True)
         if v2 == "lien":
-            p.symlink_to(self.racine / "blobs" / f"sha256-{self.blob(brut)}")
+            cible = self.racine / "blobs" / f"sha256-{self.blob(brut)}"
+            try:
+                p.symlink_to(cible)
+            except OSError:                  # Windows sans mode développeur ni administrateur : WinError 1314
+                if os.name != "nt":
+                    raise
+                os.link(cible, p)            # lien physique : manifests-v2 donne alors le manifeste lui-même
         elif v2 == "fichier":
             p.write_text(f"sha256:{self.blob(brut)}")
         else:

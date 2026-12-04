@@ -51,9 +51,11 @@ class TestQwen4ExpF(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls._env.stop()
+        fabrique.ranger(cls._tmp, cls.g)        # sous Windows, ses 378 Mo restaient sinon dans le dossier temporaire
 
     def ouvrir(self, nom: str, **reglages):
         arch = architectures.ouvrir(self.g, calcul.charger(nom), architectures.Plan(contexte=256))
+        self.addCleanup(arch.fermer)            # préchargeur et table d'experts : leurs fichiers restent ouverts sinon
         for cle, v in reglages.items():
             setattr(arch, cle, v)
         return arch

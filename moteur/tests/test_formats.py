@@ -22,13 +22,18 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import mlx.core as mx
 import numpy as np
 
-from lumen_moteur import noyaux
 from lumen_moteur.catalogue import couches, diagnostic, lister, nom_modele
 from lumen_moteur.gguf import TYPES, ouvrir
 from lumen_moteur.quants import decoder, vers_affine
+
+try:                                    # MLX n'existe que sur Mac ; sans lui, les tests sans MLX tournent quand même
+    import mlx.core as mx
+    from lumen_moteur import noyaux
+except ImportError:
+    mx = noyaux = None
+SANS_MLX = "MLX absent : noyaux Metal et affine de MLX (Mac seulement)"
 
 CYBER = Path("~/modeles-ia/cyber-frost-3.8/CYBER-FROST-3.8-Q2_K_S.gguf").expanduser()
 FLASH = Path("~/modeles-geants/flash-next-q2_0/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-Q2_0-00001-of-00002.gguf").expanduser()
@@ -121,6 +126,7 @@ class TestFormatsSynthetiques(unittest.TestCase):
                 b = np.asarray(S.dequantize(brut.reshape(-1).copy(), ty), np.float32).reshape(-1)
                 self.assertTrue(np.array_equal(a.view(np.uint32), b.view(np.uint32)), ty)
 
+    @unittest.skipIf(mx is None, SANS_MLX)
     def test_affine_sans_perte(self):
         for ty in ("Q4_0", "Q4_1", "Q5_0", "Q5_1"):
             lignes, colonnes = 64, 256
@@ -129,6 +135,7 @@ class TestFormatsSynthetiques(unittest.TestCase):
             W = np.array(mx.dequantize(codes, ech, biais, group_size=groupe, bits=bits).astype(mx.float32))
             self.assertTrue(np.array_equal(W, decoder(ty, brut).reshape(lignes, colonnes)), ty)
 
+    @unittest.skipIf(mx is None, SANS_MLX)
     def test_noyaux_tous_les_formats(self):
         L, K = 48, 2560
         for ty in noyaux.FORMATS_GPU:
@@ -143,6 +150,7 @@ class TestFormatsSynthetiques(unittest.TestCase):
                 y = noyaux.gemv(ty, mx.array(x[:T]), wm, L, K)
                 self.assertLess(ecart(y, x[:T].astype(np.float64) @ W.astype(np.float64).T), 1e-6, f"GEMV {ty} T={T}")
 
+    @unittest.skipIf(mx is None, SANS_MLX)
     def test_moe_generique_formats_melanges(self):
         """Noyau MoE générique sur une arène synthétique : formats différents pour gate, up et down."""
         D, F = 2560, 640
@@ -212,6 +220,7 @@ class TestCyberFrost(unittest.TestCase):
         self.assertEqual(couches(self.m.meta), 48)              # 49 blocs dont 1 couche MTP (blk.48)
         self.assertEqual(nom_modele(CYBER), "lumen-cyber-frost-3.8-q2_k_s")
 
+    @unittest.skipIf(mx is None, SANS_MLX)
     def test_experts_cyber_frost(self):
         from lumen_moteur.blocs import moe as M
         from lumen_moteur.cache_experts import ExpertsEnCache

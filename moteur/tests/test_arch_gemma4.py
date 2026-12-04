@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import math
 import os
+import platform
 import sys
 import tempfile
 import unittest
@@ -207,7 +208,7 @@ class TestGemma4(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cls._tmp.cleanup()
+        fabrique.ranger(cls._tmp, *cls.g.values())
 
     def arch(self, nom="dense", **plan):
         return A.ouvrir(self.g[nom], REF, A.Plan(**({"contexte": 128, "type_kv": "f32"} | plan)))
@@ -349,12 +350,13 @@ class TestGemma4(unittest.TestCase):
                  for nom, dims in (("v.patch_embd.weight", (16, 3, 32)), ("v.blk.0.attn_q.weight", (32, 32)),
                                    ("mm.input_projection.weight", (32, 256)), ("a.conv1d.0.weight", (8, 8)),
                                    ("mtp.blk.0.attn_q.weight", (256, 32)))]
-        with tempfile.TemporaryDirectory() as d:
-            g = ouvrir(miniature(d, "avec-vision", extra=extra))
-            a = A.ouvrir(g, REF, A.Plan(contexte=64, type_kv="f32"))
-            self.assertEqual(a.ignores, {"vision": 3, "audio": 1, "mtp": 1})
-            sans = self.arch()
-            self.assertTrue(np.array_equal(a.avancer(self.ids, a.etat_neuf()), sans.avancer(self.ids, sans.etat_neuf())))
+        dossier = tempfile.TemporaryDirectory()
+        g = ouvrir(miniature(dossier.name, "avec-vision", extra=extra))
+        self.addCleanup(fabrique.ranger, dossier, g)     # après le test : plus aucune architecture ne lit g
+        a = A.ouvrir(g, REF, A.Plan(contexte=64, type_kv="f32"))
+        self.assertEqual(a.ignores, {"vision": 3, "audio": 1, "mtp": 1})
+        sans = self.arch()
+        self.assertTrue(np.array_equal(a.avancer(self.ids, a.etat_neuf()), sans.avancer(self.ids, sans.etat_neuf())))
 
     def test_positions_circulaires(self):
         self.assertEqual(G.positions_circulaires(5, 7).tolist(), [5, 6, 2, 3, 4])
@@ -375,7 +377,7 @@ class TestFenetreGlissante(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cls._tmp.cleanup()
+        fabrique.ranger(cls._tmp, cls.g)
 
     def arch(self):
         a = A.ouvrir(self.g, REF, A.Plan(contexte=2048, type_kv="f32"))
@@ -455,7 +457,7 @@ class TestAutresBackends(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cls._tmp.cleanup()
+        fabrique.ranger(cls._tmp, *cls.g.values())
 
     def test_concordance(self):
         for F in self.backends:
@@ -474,8 +476,15 @@ class TestAutresBackends(unittest.TestCase):
                     # Mesuré le 27/11/2026 sur cette miniature (dense) : 1,0e-2 entre l'appel de 23 jetons et les
                     # morceaux de 5, et 3e-6 quand tout passe par les GEMV exacts (projections.NT_PAQUETS très grand) :
                     # l'écart est celui du float16, pas une erreur. Les vrais modèles se jugent contre R0
-                    # (outils/verifier_r0.py --puce). Sur le processeur : 5e-3 comme avant.
-                    tol = 2e-2 if F.nom == "mlx" else 5e-3
+                    # (outils/verifier_r0.py --puce). Sur le processeur : 5e-3 comme avant, sauf sur x86 : ggml-cpu y
+                    # fait les produits K-quants (Q4_K, Q6_K… de la miniature) d'au moins 8 lignes par son chemin
+                    # « tiled » (ggml/src/ggml-cpu/tiled, AVX2 / AVX-512), dont les sommes ne suivent pas l'ordre du
+                    # vec_dot d'une ligne (~1e-7) : quelques activations Q8 basculent d'un cran entre l'appel de 23
+                    # jetons et les morceaux. Mesuré le 04/12/2026 (Ryzen 9800X3D, Windows) : 2,2e-2 (dense) et
+                    # 2,0e-2 (moe) ; 0 avec GGML_CPU_TILED_MM=0, qui coupe ce chemin.
+                    x86 = platform.machine().lower() in ("amd64", "x86_64") and os.environ.get(
+                        "GGML_CPU_TILED_MM", "1").strip() != "0"
+                    tol = 2e-2 if F.nom == "mlx" else 5e-2 if F.nom == "ggml-cpu" and x86 else 5e-3
                     self.assertLess(_ecart(dernier, un[-1:]), tol)
                     a.morceau = 5
                     self.assertLess(_ecart(a.avancer(self.ids, a.etat_neuf(), tous_les_logits=True), un), tol)

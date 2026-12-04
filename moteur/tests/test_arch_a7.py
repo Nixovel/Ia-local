@@ -59,6 +59,10 @@ _DOSSIER = tempfile.TemporaryDirectory(prefix="lumen-a7-")
 DOSSIER = Path(_DOSSIER.name)
 
 
+def tearDownModule():
+    FA.FB.ranger(_DOSSIER)                # miniatures encore projetées : sous Windows, elles ne s'effacent pas
+
+
 def miniature(arch: str, formats="Q8_0", formats_experts=None, **tailles) -> Path:
     return FA.fabriquer(arch, DOSSIER, formats, formats_experts, **tailles)
 

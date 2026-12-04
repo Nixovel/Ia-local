@@ -13,6 +13,8 @@ moteur sans les vrais modèles, en quelques Mo, sur un exécuteur d'intégration
   entete(chemin) -> Entete
       Les TYPES des clés (u32, f32, tableau de chaînes…), que gguf.py ne garde pas, et la liste des tenseurs ; lit
       l'en-tête seulement, jamais les poids.
+  ranger(dossier, *ggufs)
+      Fin d'un groupe de tests : referme les GGUF ouverts et efface le dossier temporaire, même sous Windows.
 
 Ce qu'une miniature reprend du vrai modèle (en-têtes des modèles de l'utilisateur, relevés pour le § 8) :
   - les mêmes noms de tenseurs, couche par couche (attention complète ou GDN, fenêtre glissante, couches bouclées,
@@ -49,6 +51,7 @@ Ligne de commande : .venv/bin/python tests/fabrique.py ARCHITECTURE FORMAT[,FORM
 """
 from __future__ import annotations
 
+import gc
 import os
 import struct
 import sys
@@ -177,20 +180,40 @@ def ecrire(chemin, meta: dict[str, Valeur], tenseurs: Iterable[TenseurEcrit]):
         decalage += _arrondi(taille, alignement)
     tete += bytes(_arrondi(len(tete), alignement) - len(tete))
 
-    def vider(f):
-        f.write(tete)
+    def morceaux():
+        yield tete
         for t in tenseurs:
             donnees = memoryview(t.octets).cast("B")
-            f.write(donnees)
-            f.write(bytes(_arrondi(len(donnees), alignement) - len(donnees)))
+            yield donnees
+            yield bytes(_arrondi(len(donnees), alignement) - len(donnees))
+
+    def vider(f):
+        for m in morceaux():
+            f.write(m)
 
     if hasattr(chemin, "write"):
         vider(chemin)
         return chemin
     chemin = Path(chemin)
+    if _meme_contenu(chemin, morceaux()):        # miniature déterministe déjà écrite : on n'y touche pas
+        return chemin
     with open(chemin, "wb") as f:
         vider(f)
     return chemin
+
+
+def _meme_contenu(chemin: Path, morceaux: Iterable) -> bool:
+    """Le fichier existe-t-il déjà avec exactement ces octets ? Sous Windows, un GGUF encore projeté en mémoire par un
+    modèle ouvert (gguf.ouvrir) ne peut pas être tronqué : open(…, "wb") y échoue (EINVAL, ERROR_USER_MAPPED_FILE),
+    alors que les tests réécrivent souvent la même miniature, à l'identique, dans le dossier de leur module."""
+    try:
+        with open(chemin, "rb") as f:
+            for m in morceaux:
+                if f.read(len(m)) != m:
+                    return False
+            return f.read(1) == b""
+    except OSError:
+        return False
 
 
 @dataclass
@@ -1598,6 +1621,26 @@ def fabriquer(architecture: str, formats, dossier: str | Path, graine: int | Non
     dossier.mkdir(parents=True, exist_ok=True)
     nom = _nom_fichier(architecture, plan.formats, tailles, graine, gabarit)
     return ecrire(dossier / nom, plan.meta, plan.tenseurs)
+
+
+def ranger(dossier, *ggufs) -> None:
+    """Fin d'un groupe de tests : referme les GGUF ouverts (gguf.ouvrir) puis efface leur dossier temporaire
+    (tempfile.TemporaryDirectory). Les architectures ouvertes par les tests forment des cycles de références
+    (fermetures, tête MTP…) qui gardent des vues sur les projections jusqu'au passage du ramasse-miettes : on le lance
+    d'abord, sinon fermer() échoue (BufferError) et, sous Windows, un fichier encore projeté ne s'efface pas
+    (WinError 32). Une vue qui survit quand même garde sa projection ; sous Windows, son fichier reste alors dans le
+    dossier temporaire du système, sans faire échouer les tests."""
+    gc.collect()
+    for g in ggufs:
+        try:
+            g.fermer()
+        except BufferError:
+            pass
+    try:
+        dossier.cleanup()
+    except OSError:
+        if os.name != "nt":
+            raise
 
 
 def _principal(arguments: list[str]) -> int:

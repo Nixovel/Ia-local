@@ -465,10 +465,7 @@ class _Miniatures(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        gc.collect()                                # projecteurs retenus par un cycle (exception d'assertRaises)
-        for g in cls.g.values():
-            g.fermer()
-        cls._dossier.cleanup()
+        fabrique.ranger(cls._dossier, *cls.g.values())   # projecteurs retenus par un cycle (exception d'assertRaises)
 
     def projecteur(self, nom="clip", **reglages) -> V.Projecteur:
         return V.Projecteur(self.g[nom], REF, **reglages)
@@ -870,6 +867,7 @@ class TestServeurImages(_Miniatures):
     AUTRE image de même taille (mêmes jetons) ne le reprend pas."""
 
     def setUp(self):
+        self.addCleanup(self._liberer)              # même si setUp s'arrête sur skipTest (tearDown ne vient pas alors)
         g = self.g["texte"]
         self.arch = A.ouvrir(g, REF, A.Plan(contexte=512, type_kv="f32"))
         self.proj = self.projecteur(min_jetons=1)
@@ -885,8 +883,9 @@ class TestServeurImages(_Miniatures):
             self.skipTest("gabarit de la miniature sans images (le vrai modèle n'est pas sur cette machine)")
         self.a, self.b = self.image(64, 96, graine=11), self.image(64, 96, graine=12)
 
-    def tearDown(self):
-        del self.arch, self.proj, self.gen, self.serveur
+    def _liberer(self):
+        for nom in ("arch", "proj", "gen", "serveur"):
+            self.__dict__.pop(nom, None)
         gc.collect()
 
     def repondre(self, messages) -> dict:

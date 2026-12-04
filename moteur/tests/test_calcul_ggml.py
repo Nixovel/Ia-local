@@ -149,7 +149,13 @@ class TestJouet(unittest.TestCase):
         exact, _, _ = self._trois_lectures(g, R, "f32")
         emule, _, _ = self._trois_lectures(g, ActivationsQ8(), "f32")
         un, morceaux, dernier = self._trois_lectures(g, F, "f32")
-        self.assertLess(_ecart(un, emule), 1e-5, "ggml = numpy + activations Q8_0")
+        # Jeton par jeton. Sur ~120 000 activations quantifiées, la plus proche d'une frontière d'arrondi de Q8_0 en
+        # est à quelques ulp (5,7e-6 sur 127 ici) : qu'un expf ou un silu de ggml-cpu (AVX-512 sous x86) et celui de
+        # numpy diffèrent d'un ulp, et elle bascule d'un cran ; son jeton s'écarte alors de ~2e-3, isolé (mesuré
+        # sur Ryzen 9800X3D, Windows : jeton 15 à 2e-3, les 19 autres sous 1e-7). Un ou deux jetons ainsi, pas plus.
+        par_jeton = np.abs(np.asarray(un, np.float64) - emule).max(-1) / np.abs(emule).max()
+        self.assertLessEqual(int((par_jeton >= 1e-5).sum()), max(1, len(par_jeton) // 10),
+                             f"ggml = numpy + activations Q8_0 : {np.round(par_jeton, 7).tolist()}")
         self.assertLess(_ecart(dernier, emule[-1:]), 1e-5)
         self.assertLess(_ecart(un, exact), TP.TOLERANCES_ACTIVATIONS["q8"])
 
@@ -237,23 +243,23 @@ class TestRejeu(unittest.TestCase):
 class TestPoids(unittest.TestCase):
     def test_mmap_direct_sans_copie(self):
         import fabrique
-        with tempfile.TemporaryDirectory() as d:
-            chemin = fabrique.fabriquer("llama", "Q4_K", d)
-            g = gguf.ouvrir(chemin)
-            noms = [n for n, t in g.tenseurs.items() if len(t.dims) == 2][:4]
-            for nom in noms:
-                with self.subTest(nom):
-                    p = F.poids(g, nom)
-                    brut = np.frombuffer(g.octets(nom), np.uint8)
-                    self.assertEqual(p.noeud.stockage.adresse, brut.ctypes.data, "ggml lit la projection du fichier")
-                    self.assertIsNone(p.noeud.stockage.bloc, "aucun bloc de RAM alloué")
-                    W = decoder(p.nom_type, brut).reshape(p.forme)
-                    x = np.random.default_rng(0).standard_normal((2, p.forme[1])).astype(np.float32)
-                    y = F.vers_numpy(F.lin(F.entree(x), p))
-                    tol = TP.TOLERANCES_ACTIVATIONS[F.type_activations(p.nom_type)] or 1e-5
-                    self.assertLess(_ecart(y, x.astype(np.float64) @ W.T), tol)
-                    del p
-            F.synchroniser()
+        dossier = tempfile.TemporaryDirectory()
+        g = gguf.ouvrir(fabrique.fabriquer("llama", "Q4_K", dossier.name))
+        self.addCleanup(fabrique.ranger, dossier, g)     # après le test : sous Windows, un fichier projeté reste pris
+        noms = [n for n, t in g.tenseurs.items() if len(t.dims) == 2][:4]
+        for nom in noms:
+            with self.subTest(nom):
+                p = F.poids(g, nom)
+                brut = np.frombuffer(g.octets(nom), np.uint8)
+                self.assertEqual(p.noeud.stockage.adresse, brut.ctypes.data, "ggml lit la projection du fichier")
+                self.assertIsNone(p.noeud.stockage.bloc, "aucun bloc de RAM alloué")
+                W = decoder(p.nom_type, brut).reshape(p.forme)
+                x = np.random.default_rng(0).standard_normal((2, p.forme[1])).astype(np.float32)
+                y = F.vers_numpy(F.lin(F.entree(x), p))
+                tol = TP.TOLERANCES_ACTIVATIONS[F.type_activations(p.nom_type)] or 1e-5
+                self.assertLess(_ecart(y, x.astype(np.float64) @ W.T), tol)
+                del p
+        F.synchroniser()
 
     def test_q8_1_et_alignement(self):
         r = np.random.default_rng(1)
@@ -655,6 +661,7 @@ class TestCoeurs(unittest.TestCase):
                 with mock.patch.dict(os.environ, {"LUMEN_GGML_FILS": "3"}):
                     self.assertEqual(self.g.fils_par_defaut(), 3)
 
+    @unittest.skipUnless(sys.platform == "darwin", "Mac seulement (sysctl)")
     def test_mac_inchange(self):
         import subprocess
         r = subprocess.run(["sysctl", "-n", "hw.perflevel0.physicalcpu"], capture_output=True, text=True)

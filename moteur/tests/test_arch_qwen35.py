@@ -75,9 +75,7 @@ class _Miniatures(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        for g in cls.g.values():
-            g.fermer()
-        cls._dossier.cleanup()
+        fabrique.ranger(cls._dossier, *cls.g.values())
 
     def arch(self, nom="q8", **plan) -> qwen35.Qwen35:
         plan.setdefault("contexte", 128)
