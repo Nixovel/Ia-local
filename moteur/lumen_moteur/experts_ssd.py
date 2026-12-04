@@ -315,7 +315,13 @@ class ExpertsSSD:
         self._reservoir = _Reservoir(fils, self._fin_travail)
         self.arene = None
         self._vue = None
-        self._construire(int(budget_octets))
+        try:
+            self._construire(int(budget_octets))
+        except BaseException:                     # arène refusée (MemoryError) : fils et fichiers rendus
+            self._reservoir.fermer()
+            for lec in self._lecteurs.values():
+                lec.fermer()
+            raise
         if profil is not None:
             self.prechauffer(profil)
 

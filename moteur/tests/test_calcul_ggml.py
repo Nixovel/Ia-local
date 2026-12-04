@@ -11,6 +11,10 @@ opération par opération de tests/test_parite.py.
   TestRejeu      une étape de génération (llama miniature d'outils/banc_calcul_ggml.py : fenêtre FIXE du cache KV,
                  positions en tenseur, masque calculé dans le graphe) rejouée par F.rejouable = la même étape sans
                  rejeu = numpy ; une seule trace par signature ; caches écrits sur place ; sorties indépendantes.
+  TestRappelHote F.rappel_hote (lot P4) : nœud ggml_custom_4d qui appelle le Python dans le fil de calcul, une fois par
+                 calcul (fil 0 seulement), avec ses entrées venues du graphe et sa sortie lue par la suite du graphe,
+                 rejoué comme le reste (F.rejouable) ; une erreur met la sortie à zéro et se note ; même résultat que
+                 la réalisation générique de numpy_ref ; une arène « cpu » est une mémoire à elle, lisible par lin_id.
   TestPoids      poids d'un vrai fichier GGUF (tests/fabrique.py) en mmap direct : l'adresse donnée à ggml EST celle
                  de la projection du fichier (aucune copie) ; Q8_1 réécrit en Q8_0 ; adresse mal alignée copiée.
   TestFil        calcul dans un fil à part (calculer_async rend la main avant la fin), file dans l'ordre, nombre de
@@ -237,6 +241,80 @@ class TestRejeu(unittest.TestCase):
         with self.assertRaises(RuntimeError) as e:
             F.rejouable(etape)(F.entree(np.ones(4, np.float32)))
         self.assertIn("rejouable", str(e.exception))
+
+
+@unittest.skipUnless(DISPONIBLE, RAISON)
+class TestRappelHote(unittest.TestCase):
+    TABLE = np.arange(40, dtype=np.float32).reshape(4, 10)
+
+    class Inverse:
+        """sortie = 3 − ids ; compte ses appels et les fils qui l'appellent."""
+        def __init__(self):
+            self.appels, self.fils, self.erreur = 0, set(), None
+
+        def __call__(self, sortie, ids, autre):
+            import threading
+            self.appels += 1
+            self.fils.add(threading.get_ident())
+            self.assertion = (ids.dtype == np.int32 and not ids.flags.writeable and autre.shape == (3, 4))
+            sortie[...] = 3 - ids
+
+    def _etape(self, X, rappel, table):
+        def etape(x):
+            ids = X.top_k(x, 2)
+            places = X.rappel_hote(rappel, [ids, x], (3, 2), "i32")
+            return X.get_rows(table, X.reshape(places, (6,)))
+        return etape
+
+    def _attendu(self, v):
+        return self.TABLE[(3 - np.argsort(-v, axis=1, kind="stable")[:, :2]).reshape(-1)]
+
+    def test_dans_le_graphe_et_rejoue(self):
+        r = self.Inverse()
+        table = F.entree(self.TABLE)
+        etape = self._etape(F, r, table)
+        rejoue = F.rejouable(etape)
+        hasard = np.random.default_rng(GRAINE)
+        for i in range(5):
+            v = hasard.random((3, 4), dtype=np.float32)
+            np.testing.assert_array_equal(F.vers_numpy(rejoue(F.entree(v))), self._attendu(v))
+            np.testing.assert_array_equal(F.vers_numpy(etape(F.entree(v))), self._attendu(v))
+            self.assertEqual(r.appels, 2 * (i + 1), "un appel par calcul, du seul fil 0")
+        self.assertTrue(r.assertion, "entrées i32 en lecture seule, formes de F")
+        self.assertEqual(len(r.fils), 1, "toujours le fil de calcul du moteur")
+        self.assertEqual(rejoue.tracages, 1)
+        # numpy_ref : réalisation générique, même résultat
+        v = hasard.random((3, 4), dtype=np.float32)
+        np.testing.assert_array_equal(R.vers_numpy(self._etape(R, self.Inverse(), R.entree(self.TABLE))(
+            R.entree(v))), self._attendu(v))
+
+    def test_erreur(self):
+        class Mauvais:
+            erreur = None
+
+            def __call__(self, sortie, ids):
+                sortie[...] = 7
+                raise ValueError("boum")
+
+        m = Mauvais()
+        ids = F.top_k(F.entree(np.arange(12, dtype=np.float32).reshape(3, 4)), 2)
+        np.testing.assert_array_equal(F.vers_numpy(F.rappel_hote(m, [ids], (3, 2))), np.zeros((3, 2), np.int32))
+        self.assertIsInstance(m.erreur, ValueError)
+        with self.assertRaises(ValueError):
+            F.rappel_hote(m, [ids], (3, 2), "f16")
+
+    def test_arene_cpu(self):
+        """Arène « cpu » : mémoire à elle (rendue à sa mort, jamais à la réserve), écrite par F.ecrire, lue par
+        lin_id."""
+        w = np.random.default_rng(GRAINE).standard_normal((3, 5, 8)).astype(np.float32)
+        a = F.arene(w.nbytes + 64, "cpu")
+        F.ecrire(a, 64, w)
+        p = F.poids_arene(a, 64, "F32", w.shape)
+        x = np.ones((2, 1, 8), np.float32)
+        ids = np.array([[2], [0]], np.int32)
+        y = F.vers_numpy(F.lin_id(F.entree(x), p, F.entree(ids)))
+        np.testing.assert_allclose(y[:, 0], np.stack([w[2].sum(1), w[0].sum(1)]), rtol=1e-5)
+        self.assertIsNone(a.stockage.bloc, "pas un bloc de la réserve")
 
 
 @unittest.skipUnless(DISPONIBLE, RAISON)

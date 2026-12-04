@@ -35,15 +35,23 @@ CalculGgml(rearranger=False), garde tout en mmap.
   - convertir : q8_0 → f32 directement (vue de lignes d'un cache, pour l'agrandir), q8_0 → f16 et i32 ↔ f16 / bf16
     en passant par f32.
 
-Ajouts à l'interface F faits par ce lot (calcul/interface.py) : rejouable(fonction) et type_activations(format).
+Ajouts à l'interface F faits par ce lot (calcul/interface.py) : rejouable(fonction) et type_activations(format) ;
+par le lot P4 : rappel_hote (un calcul du Python dans le graphe : nœud ggml_custom_4d calculé par le processeur, dans le
+fil de calcul ; voir _rappel_ggml). Propre à F-ggml : ecrire_tenseur (une table lue par un graphe rejoué, réécrite sur
+place entre deux calculs).
 """
 from __future__ import annotations
 
 import ctypes
+import inspect
 import math
 import mmap
 import os
+import platform
+import struct
 import sys
+import threading
+import weakref
 from typing import Sequence
 
 import numpy as np
@@ -1611,7 +1619,23 @@ class CalculGgml(InterfaceCalcul):
         octets = int(octets)
         if ou == "carte" and self.sur_carte:
             return AreneGgml(octets, ou, self._arene_carte(max(octets, 1)))
-        return AreneGgml(octets, ou, self.m.allouer(max(octets, 1), zero=True))
+        return AreneGgml(octets, ou, self._arene_hote(max(octets, 1)))
+
+    def _arene_hote(self, octets: int) -> Stockage:
+        """Lot P4 : une arène en RAM, dans une mémoire à elle (np.zeros : pages du système mises à zéro à la première
+        écriture, rien à effacer), jamais prise dans la réserve de blocs (rendue au système à la mort du Stockage) et,
+        avec une carte, marquée « poids » : un produit qui y lit des experts se calcule sur le processeur, sans que
+        l'ordonnanceur recopie l'arène vers la carte."""
+        try:
+            memoire = np.zeros(octets + 64, np.uint8)
+        except MemoryError as e:
+            raise MemoryError(f"arène de {octets / 2**30:.2f} Gio en RAM refusée par le système") from e
+        adresse = (memoire.ctypes.data + 63) // 64 * 64
+        S = self.m.externe(octets, adresse, memoire)
+        if not S.tampon:
+            raise MemoryError(f"ggml : tampon de {octets} octets refusé")
+        self.m.marquer_poids(S)
+        return S
 
     def _arene_carte(self, octets: int) -> Stockage:
         """Lot P4 : une arène sur la carte, dans un tampon à elle (rendu à la mort du Stockage), marquée « poids » : une
@@ -1696,6 +1720,169 @@ class CalculGgml(InterfaceCalcul):
 
     def rejouable(self, fonction):
         return Rejouable(self.m, fonction)
+
+    # ============================================================================================ extensions (lot P4)
+
+    def ecrire_tenseur(self, x, valeurs) -> None:
+        """Réécrit sur place les valeurs d'un tenseur matérialisé et contigu (table de correspondance lue par des
+        graphes rejoués : même adresse, donc mêmes CUDA graphs, nouveau contenu). Attend d'abord les calculs lancés."""
+        n = self._tenseur(x)
+        if n.stockage is None or not self.m.est_contigu(n) or n.type not in _NP:
+            raise ValueError("ecrire_tenseur : tenseur matérialisé, contigu, f32, f16 ou i32 attendu")
+        v = np.ascontiguousarray(valeurs, dtype=_NP[n.type])
+        if v.size != _prod(n.forme):
+            raise ValueError(f"ecrire_tenseur : {v.size} valeurs pour un tenseur {n.forme}")
+        self.m.synchroniser()
+        n.stockage.ecrire(n.decalage, v.reshape(-1).view(np.uint8))
+
+    def rappel_hote(self, fonction, entrees, forme, type="i32"):
+        """Voir calcul/interface.py : un nœud ggml_custom_4d (une seule tâche), que seul le processeur sait calculer :
+        l'ordonnanceur le range dans un morceau du processeur et y copie ses entrées. Il appelle _rappel_ggml, qui
+        retrouve `fonction` (référence faible) et les formes par la clé passée en userdata."""
+        if type not in ("i32", "f32"):
+            raise ValueError(f"rappel_hote : type {type!r} (i32 ou f32)")
+        E = [self._tenseur(e) for e in entrees]
+        if not 1 <= len(E) <= 10:
+            raise ValueError(f"rappel_hote : de 1 à 10 entrées ({len(E)})")
+        for n in E:
+            if n.type not in (I32, F32):
+                raise TypeError(f"rappel_hote : entrées i32 ou f32 (reçu {NOMS_F.get(n.type, n.type)})")
+        forme = tuple(int(d) for d in forme)
+        if not 1 <= len(forme) <= 4 or min(forme) < 1:
+            raise ValueError(f"rappel_hote : forme de sortie {forme}")
+        code = I32 if type == "i32" else F32
+        cle = _cle_rappel(fonction, tuple((n.forme, n.type) for n in E), forme, code)
+        ne = _ne(forme)
+
+        def op(b, *ts, ne=ne, cle=cle, code=code):
+            args = (ctypes.c_void_p * len(ts))(*[_cont(b, t) for t in ts])
+            return b.G.ggml_custom_4d(b.ctx, code, ne[0], ne[1], ne[2], ne[3], args, len(ts), _TRAMPOLINE_ADRESSE, 1,
+                                      cle)
+
+        return self._nouveau(code, forme, op, E, cout=2 + 2 * len(E))
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Rappels hôte (F.rappel_hote) : nœuds ggml_custom_4d qui appellent le Python
+
+_RAPPELS: dict[int, tuple] = {}       # clé (userdata) → (référence faible, formes et types des entrées, forme, type)
+_CLES: dict[tuple, int] = {}          # (id de la fonction, formes…) → clé
+_VERROU_RAPPELS = threading.Lock()
+_NP_CODES = {I32: np.int32, F32: np.float32}
+erreurs_rappels = 0                   # rappels qui ont levé une erreur (sortie mise à zéro), tous moteurs confondus
+
+
+def _cle_rappel(fonction, entrees: tuple, forme: tuple, code: int) -> int:
+    """La clé (entier > 0, passée à ggml en userdata) d'une fonction et des formes de ses entrées et de sa sortie : la
+    même d'un graphe à l'autre (la table reste petite). Les entrées dont la fonction est morte sont retirées."""
+    ref = weakref.WeakMethod(fonction) if inspect.ismethod(fonction) else weakref.ref(fonction)
+    with _VERROU_RAPPELS:
+        for k in [k for k, v in _RAPPELS.items() if v[0]() is None]:
+            del _RAPPELS[k]
+        for c in [c for c, k in _CLES.items() if k not in _RAPPELS]:
+            del _CLES[c]
+        sig = (id(fonction), entrees, forme, code)
+        cle = _CLES.get(sig)
+        if cle is None or _RAPPELS[cle][0]() is not fonction:
+            cle = max(_RAPPELS, default=0) + 1
+            _CLES[sig] = cle
+            _RAPPELS[cle] = (ref, entrees, forme, code)
+        return cle
+
+
+def _tableau(adresse: int, forme: tuple, code: int) -> np.ndarray:
+    dtype = _NP_CODES[code]
+    n = _prod(forme)
+    brut = (ctypes.c_uint8 * (n * np.dtype(dtype).itemsize)).from_address(adresse)
+    return np.frombuffer(brut, dtype=dtype, count=n).reshape(forme)
+
+
+def _rappel_ggml(dst, ith, nth, userdata) -> None:
+    """Appelé par le processeur de ggml, GIL repris par ctypes. ggml appelle la fonction d'un nœud ggml_custom_4d
+    depuis CHACUN de ses fils (ith = 0 … nth − 1, quel que soit n_tasks) : seul le fil 0, celui qui lance le calcul (le
+    fil de calcul du moteur), fait le travail. Ne lève jamais : une erreur met la sortie à zéro (des indices valides
+    pour la suite du graphe) et se note dans fonction.erreur."""
+    global erreurs_rappels
+    if ith:
+        return
+    sortie = None
+    fonction = None
+    try:
+        s = L.tenseur(dst)
+        info = _RAPPELS.get(int(userdata or 0))
+        if info is None:
+            raise RuntimeError("rappel hôte inconnu (fonction disparue ?)")
+        ref, entrees, forme, code = info
+        if s.type != code or tuple(s.ne) != _ne(forme):
+            raise RuntimeError("rappel hôte : sortie inattendue")
+        sortie = _tableau(int(s.data), forme, code)
+        fonction = ref()
+        if fonction is None:
+            raise RuntimeError("rappel hôte : la fonction n'existe plus")
+        valeurs = []
+        for i, (f, c) in enumerate(entrees):
+            v = _tableau(int(L.tenseur(s.src[i]).data), f, c)
+            v.flags.writeable = False
+            valeurs.append(v)
+        fonction(sortie, *valeurs)
+    except BaseException as e:                       # noqa: BLE001 (rien ne doit remonter dans ggml)
+        erreurs_rappels += 1
+        try:
+            if sortie is not None:
+                sortie[...] = 0
+            else:
+                s = L.tenseur(dst)
+                ctypes.memset(int(s.data), 0, 4 * _prod(s.ne))
+            if fonction is not None and hasattr(fonction, "erreur"):
+                fonction.erreur = e
+            else:
+                sys.stderr.write(f"[lumen] rappel hôte : {e}\n")
+        except BaseException:                        # noqa: BLE001
+            pass
+
+
+def _filtre_natif(cible: int):
+    """Quelques octets de code machine x86-64 qui ne passent au rappel Python que l'appel du fil 0 : les autres fils de
+    ggml reviennent tout de suite, sans entrer dans Python. Sans eux, chaque fil créait son état de fil Python et
+    attendait le GIL : ≈ 0,4 ms par nœud avec 8 fils, contre ≈ 0,03 ms ainsi (mesuré le 04/12/2026, Ryzen 7 9800X3D).
+        test ith, ith ; jne fin ; mov rax, cible ; jmp rax ; fin: ret
+    ith est le 2e argument : edx (Windows x64), esi (System V). (adresse, mémoire gardée) ; None ailleurs (ARM…) ou si
+    le système refuse une page exécutable : le rappel Python filtre alors lui-même (if ith: return)."""
+    if ctypes.sizeof(ctypes.c_void_p) != 8 or platform.machine().lower() not in ("amd64", "x86_64", "x64"):
+        return None
+    test = bytes.fromhex("85d2" if os.name == "nt" else "85f6")
+    code = test + bytes.fromhex("750c48b8") + struct.pack("<Q", cible) + bytes.fromhex("ffe0c3")
+    try:
+        if os.name == "nt":
+            k = ctypes.WinDLL("kernel32", use_last_error=True)
+            k.VirtualAlloc.restype = ctypes.c_void_p
+            k.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32]
+            k.VirtualProtect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32,
+                                         ctypes.POINTER(ctypes.c_uint32)]
+            k.FlushInstructionCache.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]
+            k.GetCurrentProcess.restype = ctypes.c_void_p
+            adresse = k.VirtualAlloc(None, 4096, 0x3000, 0x04)            # MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE
+            if not adresse:
+                return None
+            ctypes.memmove(adresse, code, len(code))
+            ancien = ctypes.c_uint32()
+            if not k.VirtualProtect(adresse, 4096, 0x20, ctypes.byref(ancien)):   # PAGE_EXECUTE_READ
+                return None
+            k.FlushInstructionCache(k.GetCurrentProcess(), adresse, len(code))
+            return adresse, None
+        page = mmap.mmap(-1, mmap.PAGESIZE, prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC)
+        page.write(code)
+        ancre = ctypes.c_char.from_buffer(page)
+        adresse = ctypes.addressof(ancre)
+        return adresse, (page, ancre)
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+_TRAMPOLINE = L.RAPPELS["ggml_custom_op_t"](_rappel_ggml)          # gardé vivant tout le processus
+_FILTRE = None if os.environ.get("LUMEN_GGML_FILTRE_NATIF", "").strip() == "0" else _filtre_natif(
+    ctypes.cast(_TRAMPOLINE, ctypes.c_void_p).value)
+_TRAMPOLINE_ADRESSE = _FILTRE[0] if _FILTRE else ctypes.cast(_TRAMPOLINE, ctypes.c_void_p).value
 
 
 def _vers_bf16(a: np.ndarray) -> np.ndarray:

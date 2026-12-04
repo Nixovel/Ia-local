@@ -997,10 +997,25 @@ Dépend de : C2, C3, S2
   ≥ 0,996 ; jeton rejoué et passe ordinaire : mêmes jetons. `tests/test_arch_qwen4exp_f.py` (miniature de la fabrique,
   poids F16) : numpy et ggml-cpu à 1e-4 près, découpage du prompt, couche par couche, jeton rejoué au bit près,
   indexeur forcé à 4 blocs, et avec `LUMEN_PARITE=…,ggml-cuda` la carte (arène partielle, relais).
+  *Suite (04/12/2026, « flashnext »)* : la génération ne lit plus ses experts froids par défauts de page. Un nœud
+  `F.rappel_hote` par couche (ggml_custom_4d, calculé par le processeur dans le fil de calcul, à l'intérieur du graphe
+  rejoué ; quelques octets de code machine ne laissent entrer dans Python que le fil 0 de ggml) reçoit les 10 choix du
+  routeur et rend leurs places dans une arène des experts en RAM (`ExpertsRam`, sur `experts_ssd.ExpertsSSD` : LRU
+  par classe de formats, remplie au chargement d'après le profil, lectures directes sur 16 fils ; les prompts de 64
+  jetons au plus y passent aussi) ; il compte l'usage réel de chaque expert, et sait lancer la lecture d'avance des
+  experts probables de la couche suivante (routeur de l + 1 appliqué à l'entrée du MoE de l, calculé sur la carte ;
+  coupée par défaut : 11 à 14 % de ces lectures servaient, et elles évinçaient du LRU). Tous les 8 jetons, l'arène de
+  la carte échange au plus 16 experts contre ceux que la génération demande davantage (usage récent, demi-vie 256
+  jetons, et un quart du profil) : copie depuis l'arène en RAM, tables réécrites sur place (`F.ecrire_tenseur`, mêmes
+  adresses). Mesures (même PC, 300 jetons gloutons, réponse longue) : 12,0 → 13,4 à 13,7 jetons/s (médiane 78 → 71
+  ms par jeton) ; SSD pendant la génération 10 Go lus à 0,4 Go/s → 7,2 à 7,7 Go à 0,33 Go/s ; arène en RAM de 16,4 Gio
+  (RAM disponible moins 6 Gio), 94 à 95 % de réussites ; premier mot 8,0 s → 8,7 à 9,5 s à froid ; VRAM inchangée.
+  Question courte, 64 jetons : 8,9 → 12,5 jetons/s, mêmes 64 jetons ; sur 300 jetons, la suite diffère d'abord à une
+  quasi-égalité (0,03 de logit).
 - *Reste* : vérification contre Strata ou modele.py sur Mac (95/96) ; profil d'usage recalculé sur PC (celui du Mac sert
-  au choix de l'arène) ; experts de l'arène choisis pendant l'usage (LRU sur la carte, comme `experts_ssd`) au lieu du
-  profil seul ; lecture d'avance des experts de la génération (le routeur de la couche suivante, comme sur Mac) pour
-  remplacer les défauts de page du SSD ; tête MTP de Flash-Next sur F ; Vulkan.
+  au choix de l'arène) ; lecture d'avance utile (places réservées hors du LRU, meilleur prédicteur) ; premier mot (le
+  cache de fichiers est plus petit à côté de l'arène en RAM) ; copies de l'arène adaptative en asynchrone ; tête MTP de
+  Flash-Next sur F ; Vulkan.
 
 **G1 · qwen35moe : Qwen3.5-397B-A17B heretic sur Mac, experts lus sur le SSD par l'interface F** · L · Puce :
 créneau (modèle seul sur la machine) · Dépend de : A2, C1, S2

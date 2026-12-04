@@ -43,7 +43,9 @@ Opérations (une méthode chacune ; « déf. » : réalisation générique écri
   Mémoire       calculer, calculer_async (déf.), arene, ecrire, poids_arene, cache_kv
   Rejeu         rejouable (déf.) : fonction tracée une fois puis rejouée (graphes de génération ; lot C2) ;
                 type_activations (déf.) : précision des activations dans les produits (tolérances des tests)
-  Extensions    noyau (déf.) : opération fusionnée propre à un backend, toujours avec un repli générique
+  Extensions    noyau (déf.) : opération fusionnée propre à un backend, toujours avec un repli générique ;
+                rappel_hote (déf.) : un calcul fait par le Python sur le processeur, au moment où le graphe y arrive
+                (lot P4 : places des experts lus sur le SSD, décidées pendant le calcul d'un jeton)
 
 Une classe qui réalise F dérive d'InterfaceCalcul : Python refuse de l'instancier s'il lui manque une opération.
 """
@@ -590,3 +592,31 @@ class InterfaceCalcul(abc.ABC):
         `repli`, la version générique écrite avec F. Les deux doivent donner le même résultat aux tolérances près
         (test_parite les compare). Par défaut : toujours le repli."""
         return repli
+
+    def rappel_hote(self, fonction: Callable, entrees: Sequence[Tenseur], forme: Sequence[int],
+                    type: str = "i32") -> Tenseur:
+        """
+        Un calcul fait par le Python, sur le processeur, au moment où le calcul y arrive (ajout du lot P4) :
+        fonction(sortie, *valeurs) reçoit les entrées en tableaux NumPy (à lire seulement, valables pendant l'appel)
+        et remplit `sortie` (forme `forme`, type "i32" ou "f32", contiguë). Rend ce tenseur.
+          - F-ggml en fait un nœud du graphe (ggml_custom_4d, calculé par le processeur dans le fil de calcul) : il se
+            rejoue avec le graphe (F.rejouable), et `fonction` tourne à CHAQUE calcul, entre les opérations qui
+            produisent ses entrées et celles qui lisent sa sortie ;
+          - `fonction` ne se sert pas de F, ne garde aucune référence aux tableaux, et ne doit pas lever d'erreur :
+            sinon la sortie est mise à zéro et l'erreur notée dans fonction.erreur (si elle a cet attribut) ;
+          - F-ggml ne garde qu'une référence faible à `fonction` : l'appelant la tient vivante tant qu'un graphe peut
+            l'appeler.
+        Par défaut (numpy_ref, F-mlx) : les entrées calculées (vers_numpy), l'appel, puis entree(sortie).
+        """
+        import numpy as np
+        if type not in ("i32", "f32"):
+            raise ValueError(f"rappel_hote : type {type!r} (i32 ou f32)")
+        valeurs = [np.ascontiguousarray(self.vers_numpy(e)) for e in entrees]
+        sortie = np.zeros(tuple(int(d) for d in forme), dtype=np.int32 if type == "i32" else np.float32)
+        try:
+            fonction(sortie, *valeurs)
+        except Exception as e:                              # même contrat que F-ggml : sortie à zéro, erreur notée
+            sortie[...] = 0
+            if hasattr(fonction, "erreur"):
+                fonction.erreur = e
+        return self.entree(sortie, type)

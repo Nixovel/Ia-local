@@ -9,7 +9,12 @@ jusqu'à changer le mot : cosinus 0,94 à 0,99 ; en F16 et F32, 1e-4 près, mesu
   - sur ggml, le jeton rejoué (F.rejouable) donne exactement les logits de la passe ordinaire ;
   - l'indexeur, forcé à 4 blocs (au lieu de 512), garde les mêmes logits entre numpy et ggml-cpu ;
   - avec LUMEN_PARITE contenant « ggml-cuda » : la carte (une partie des experts dans l'arène de la carte, le reste
-    sur le processeur) donne les logits de ggml-cpu, et le même mot.
+    sur le processeur) donne les logits de ggml-cpu, et le même mot ; de même quand l'arène de la carte échange ses
+    experts à chaque jeton (arène adaptative) ;
+  - génération par l'arène des experts en RAM (rappel hôte dans le graphe, 3 places : remplacements et lectures
+    d'avance) : exactement les logits du fichier projeté, rejouée ou non ; de même pour un prompt court lu par l'arène
+    (90 places) ;
+  - choix des échanges de l'arène adaptative (sans carte : une ExpertsCarte factice).
 """
 from __future__ import annotations
 
@@ -115,6 +120,65 @@ class TestQwen4ExpF(unittest.TestCase):
         for i in range(len(ref)):
             self.assertGreater(_cosinus(ref[i], cpu[i]), 0.9999, i)
         self.assertGreater(float(np.abs(ref - dense).max()), 1e-4)    # l'indexeur a bien écarté des positions
+
+    def test_experts_ram(self):
+        from lumen_moteur.architectures import qwen4exp_f
+        with mock.patch.dict(os.environ, {"LUMEN_GGML_EXPERTS_RAM": "0"}):
+            fichier = self.ouvrir("ggml-cpu")
+        self.assertIsNone(fichier.ram, "sans carte ni arène en RAM : le chemin d'avant")
+        attendu = self.suite(fichier, n=6)
+        with mock.patch.dict(os.environ, {"LUMEN_GGML_EXPERTS_RAM": "0.0001", "LUMEN_GGML_ANTICIPES": "2"}), \
+                mock.patch.object(qwen4exp_f, "MIN_PLACES_RAM", 3):
+            arch = self.ouvrir("ggml-cpu")
+        self.assertIsNotNone(arch.ram.cache)
+        self.assertEqual(sum(c.places for c in arch.ram.cache.classes), 3)
+        np.testing.assert_array_equal(self.suite(arch, n=6), attendu)
+        s = arch.ram.stats()
+        self.assertEqual(s["jetons"], 6)
+        self.assertGreater(s["lus"], 0)
+        self.assertGreater(s["anticipes_lus"], 0, "lectures d'avance de la couche suivante")
+        self.assertFalse(arch.ram.accepte(len(PROMPT), arch.k), "3 places : le prompt passe par le fichier projeté")
+        arch.rejouer = False
+        np.testing.assert_array_equal(self.suite(arch, n=6), attendu)
+        self.assertEqual(arch.ram.stats()["jetons"], 12)
+        with mock.patch.dict(os.environ, {"LUMEN_GGML_EXPERTS_RAM": "0.0001", "LUMEN_GGML_ANTICIPES": "2"}), \
+                mock.patch.object(qwen4exp_f, "MIN_PLACES_RAM", 90):
+            grand = self.ouvrir("ggml-cpu")
+        self.assertTrue(grand.ram.accepte(len(PROMPT), grand.k))
+        etat = grand.etat_neuf()
+        np.testing.assert_array_equal(np.asarray(grand.avancer(PROMPT, etat))[-1], attendu[0])
+        self.assertGreater(grand.ram.stats()["lus"], 0, "le prompt a lu ses experts dans l'arène")
+        np.testing.assert_array_equal(self.suite(grand, n=6), attendu)
+
+    def test_echanges_proposes(self):
+        from lumen_moteur.architectures.qwen4exp_f import ExpertsCarte
+        ex = object.__new__(ExpertsCarte)
+        ex.occupants = {0: np.array([0, 1, 2]), 1: np.array([5, 6])}
+        ex.sur_carte = {l: np.isin(np.arange(8), o) for l, o in ex.occupants.items()}
+        score = np.zeros((2, 8))
+        score[0] = [0.5, 0.01, 0.2, 0.3, 0.02, 0.0, 0.0, 0.0]          # 3 remplace 1 (gain 0,29) ; 4 non (2 vaut plus)
+        score[1] = [0.0, 0.0, 0.0, 0.0, 0.9, 0.1, 0.6, 0.05]           # 4 remplace 5 (gain 0,8) ; 7 non (6 vaut plus)
+        p = ex.echanges_proposes(score, maximum=8, seuil=0.03)
+        self.assertEqual([(l, place, c) for _, l, place, c in p], [(1, 0, 4), (0, 1, 3)])
+        self.assertEqual(len(ex.echanges_proposes(score, maximum=1, seuil=0.03)), 1)
+        self.assertEqual(ex.echanges_proposes(score, maximum=8, seuil=0.9), [])
+
+    @unittest.skipUnless("ggml-cuda" in os.environ.get("LUMEN_PARITE", ""), "carte : LUMEN_PARITE=…,ggml-cuda")
+    def test_carte_adaptative(self):
+        """Arène de la carte révisée à CHAQUE jeton, sans seuil : des experts changent de place, les tables suivent, et
+        les logits restent ceux de ggml-cpu."""
+        from lumen_moteur.architectures import qwen4exp_f
+        with mock.patch.dict(os.environ, {"LUMEN_GGML_EXPERTS_CARTE": "0.004"}):
+            carte = self.ouvrir("ggml-cuda")
+        self.assertTrue(carte.adaptative and carte.ram is not None)
+        with mock.patch.object(qwen4exp_f, "PERIODE_ADAPTATION", 1), mock.patch.object(qwen4exp_f, "SEUIL_ECHANGE",
+                                                                                      -1.0):
+            gpu = self.suite(carte, n=6)
+        self.assertGreater(carte.experts.echanges, 0)
+        cpu = self.suite(self.ouvrir("ggml-cpu"), n=6)
+        for i in range(len(cpu)):
+            self.assertGreater(_cosinus(gpu[i], cpu[i]), 0.999, i)
+            self.assertEqual(int(np.argmax(gpu[i])), int(np.argmax(cpu[i])), i)
 
     @unittest.skipUnless("ggml-cuda" in os.environ.get("LUMEN_PARITE", ""), "carte : LUMEN_PARITE=…,ggml-cuda")
     def test_carte(self):

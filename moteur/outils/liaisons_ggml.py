@@ -3,9 +3,10 @@
 Générateur des liaisons ctypes de ggml (lot S3, docs/multiplateforme.md § 11) : un petit analyseur à nous lit les
 en-têtes de la copie figée (moteur/ggml/include : ggml.h, ggml-backend.h, ggml-alloc.h, ggml-cpu.h) et écrit
 lumen_moteur/calcul/ggml/_lib.py : constantes (#define), énumérations (ggml_type, ggml_op…), structures (ggml_tensor,
-ggml_init_params…), prototypes de rappels, et la signature ctypes de chaque fonction retenue (SELECTION : 263 sur
+ggml_init_params…), prototypes de rappels, et la signature ctypes de chaque fonction retenue (SELECTION : 264 sur
 les ~580 des quatre en-têtes, ce dont F-ggml aura besoin aux lots C2, C3 et P1 ; --reste liste les autres). Le lot C2
-a ajouté ggml_step, ggml_abs, ggml_cumsum (top_k stable de F-ggml) et la pause du réservoir de fils.
+a ajouté ggml_step, ggml_abs, ggml_cumsum (top_k stable de F-ggml) et la pause du réservoir de fils ; le lot P4,
+ggml_custom_4d (F.rappel_hote : un calcul du Python dans le graphe, sur le processeur).
 
   python outils/liaisons_ggml.py              écrit lumen_moteur/calcul/ggml/_lib.py
   python outils/liaisons_ggml.py --verifier   code 1 si _lib.py n'est plus celui que donneraient les en-têtes
@@ -46,7 +47,7 @@ SELECTION = {
         ggml_set_name ggml_set_input ggml_set_output
         ggml_dup ggml_add ggml_add_id ggml_sub ggml_mul ggml_div ggml_sqr ggml_sqrt ggml_log ggml_sum ggml_sum_rows
         ggml_mean ggml_argmax ggml_repeat ggml_repeat_4d ggml_concat ggml_neg ggml_exp ggml_tanh ggml_sigmoid
-        ggml_step ggml_abs ggml_cumsum
+        ggml_step ggml_abs ggml_cumsum ggml_custom_4d
         ggml_silu ggml_gelu ggml_gelu_erf ggml_relu ggml_softplus ggml_swiglu_split ggml_geglu_split
         ggml_geglu_erf_split ggml_norm ggml_rms_norm ggml_l2_norm ggml_mul_mat ggml_mul_mat_id ggml_prec_set_acc ggml_prec_set_src ggml_prec_get_acc
         ggml_scale ggml_scale_bias ggml_clamp ggml_cpy ggml_cast ggml_cont ggml_reshape ggml_reshape_1d

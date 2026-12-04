@@ -21,17 +21,33 @@ Même calcul que modele.py et ses blocs (docs/blocs.md, docs/attention.md), ré�
   où Strata et modele.py départagent par indice).
   MoE : routeur en f32 exact (softmax sur 512, top-10, renormalisé) + expert partagé sous porte σ(w · x).
 
-Experts (lot P4, § 5) : ExpertsCarte.
-  - Carte : une arène FIXE (F.arene « carte ») avec, pour chaque couche, les experts les plus demandés d'après le profil
+Experts (lot P4, § 5) : ExpertsCarte, ExpertsRam.
+  - Carte : une arène (F.arene « carte ») avec, pour chaque couche, les experts les plus demandés d'après le profil
     d'usage (moteur/profils/<nom>.npy), au plus que la mémoire libre de la carte permet. Lus une fois au chargement,
-    sur le SSD, en lecture directe (es.Lecteur : FILE_FLAG_NO_BUFFERING sous Windows).
-  - Processeur : les autres, calculés par ggml sur le fichier projeté en mémoire (mmap) : le cache de fichiers du
-    système sert d'étage RAM (les experts déjà lus y restent tant que la RAM est libre), le SSD d'étage froid.
-  - Aucun aller-retour Python par couche : la correspondance numéro d'expert → place de l'arène est une table (512, 1)
-    sur la carte, lue dans le graphe (get_rows) ; un expert absent de l'arène y pointe vers la place 0 avec un poids
-    nul, et côté processeur un expert de l'arène vers un expert « factice » (le plus demandé hors de l'arène) au poids
-    nul : ggml calcule une seule fois un expert demandé par plusieurs lignes. Un jeton de génération est donc UN graphe
-    rejoué (F.rejouable, CUDA graphs), coupé par ggml_backend_sched entre la carte et le processeur.
+    sur le SSD, en lecture directe (es.Lecteur : FILE_FLAG_NO_BUFFERING sous Windows). ADAPTATIVE : tous les
+    PERIODE_ADAPTATION jetons, au plus ECHANGES_MAX de ses experts cèdent leur place aux experts hors de la carte que
+    la génération demande davantage (score : usage récent, demi-vie DEMI_VIE_USAGE jetons, et PART_PROFIL du profil) ;
+    l'expert entrant est copié depuis l'arène en RAM (ou lu sur le SSD), et les tables de la couche réécrites sur place
+    (mêmes adresses : les graphes rejoués restent valables).
+  - Processeur, génération (un jeton) : ExpertsRam, une arène en RAM (experts_ssd.ExpertsSSD : LRU par classe de
+    formats, remplie au chargement des experts les plus demandés hors de la carte). Le rappel hôte de chaque couche
+    (F.rappel_hote : nœud du graphe calculé par le processeur, dans le fil de calcul, juste avant les experts de la
+    couche) reçoit les 10 choix du routeur, lit sur le SSD les absents (lecture directe, 16 fils, au lieu des défauts de
+    page du fichier projeté) et rend leurs places ; il peut aussi lancer la lecture d'avance des ANTICIPES experts les
+    plus probables de la couche suivante (le routeur de l + 1 appliqué à l'entrée du MoE de l, calculé sur la carte ;
+    coupée par défaut, voir ANTICIPES) ; il compte l'usage réel de chaque expert (arène de la carte adaptative). Sans
+    arène en RAM (LUMEN_GGML_EXPERTS_RAM=0), le rappel ne fait que compter l'usage et rendre les numéros d'experts :
+    calcul sur le fichier projeté, comme avant. Un prompt court (au plus SEUIL_COUCHE jetons, s'il tient dans les
+    places de l'arène) passe aussi par l'arène en RAM : les experts de ses ADOPTES_PROMPT derniers jetons y entrent
+    « récents », les autres « anciens », et la lecture d'avance prend les choix les plus fréquents de la couche suivante.
+  - Processeur, lecture d'un long prompt : le fichier projeté en mémoire (mmap) ; le cache de fichiers du système sert
+    d'étage RAM, le SSD d'étage froid.
+  - Aucun aller-retour Python par couche hors du graphe : la correspondance numéro d'expert → place de l'arène de la
+    carte est une table (512, 1) sur la carte, lue dans le graphe (get_rows) ; un expert absent de l'arène y pointe vers
+    la place 0 avec un poids nul, et côté processeur un expert de l'arène vers un autre expert de la ligne (ou un expert
+    « factice », le plus demandé hors de l'arène) au poids nul : ggml calcule une seule fois un expert demandé par
+    plusieurs lignes. Un jeton de génération est donc UN graphe rejoué (F.rejouable, CUDA graphs), coupé par
+    ggml_backend_sched entre la carte et le processeur ; les rappels hôte en font partie.
   - Le déchargement des gros produits vers la carte (op_offload) est coupé : il recopierait les 512 experts d'une
     couche à chaque passe d'un prompt (essayé : 153 s au lieu de 39 pour un prompt de 1 350 jetons).
   - Long prompt (plus de SEUIL_COUCHE jetons) : lu COUCHE PAR COUCHE (tous ses jetons passent la couche l, par morceaux
@@ -45,9 +61,11 @@ Experts (lot P4, § 5) : ExpertsCarte.
 État d'une séquence (EtatCouches) : GDN {"conv", "S"} ; QSA {"K", "V" (f16), "kb" (clés brutes f32), "Kb" (clés de
 blocs f32)} par paliers de PAS positions ; extra {"ple_hist" (9, 10 240) f32, "ple_derniers" [id t−1, id t−2]}.
 
-Réglages : Plan.memoire « rapide » (la plus grande arène que la carte permet) ou « econome » (moitié de la carte
-laissée aux autres programmes) ; LUMEN_GGML_EXPERTS_CARTE (Gio) impose la taille de l'arène (0 : tous les experts sur
-le processeur).
+Réglages : Plan.memoire « rapide » (la plus grande arène que la carte permet ; en RAM, la RAM disponible moins
+MARGE_RAM, au plus PART_RAM de la RAM) ou « econome » (moitié de chacune laissée aux autres programmes) ;
+LUMEN_GGML_EXPERTS_CARTE (Gio) impose la taille de l'arène de la carte (0 : tous les experts sur le processeur),
+LUMEN_GGML_EXPERTS_RAM celle de l'arène en RAM (0 : fichier projeté), LUMEN_GGML_ANTICIPES le nombre d'experts lus
+d'avance par couche (0 : aucun), LUMEN_GGML_CARTE_ADAPTATIVE=0 fige l'arène de la carte.
 """
 from __future__ import annotations
 
@@ -87,6 +105,26 @@ MARGE_RAPIDE = 2.75               # Gio laissés libres sur la carte après l'ar
                                   # instantanés de conversation (≈ 1)
 PART_ECONOME = 0.5                # mémoire « econome » : l'arène ne prend que la moitié de ce que permet « rapide »
 VAR_EXPERTS = "LUMEN_GGML_EXPERTS_CARTE"
+VAR_RAM = "LUMEN_GGML_EXPERTS_RAM"     # Gio de l'arène des experts en RAM (0 : fichier projeté, comme avant)
+MARGE_RAM = 6.0                       # Gio de RAM disponible laissés au système et aux autres programmes
+PART_RAM = 0.5                        # l'arène en RAM ne prend jamais plus de cette part de la RAM totale
+MIN_RAM = 1.0                         # Gio : en deçà, pas d'arène en RAM
+FILS_RAM = 16                         # lectures directes en parallèle (8 à 16 saturent un NVMe)
+MIN_PLACES_RAM = None                 # places au moins par classe de l'arène en RAM (None : experts_ssd.MIN_PLACES ;
+                                      # les tests le baissent pour forcer les remplacements)
+VAR_ANTICIPES = "LUMEN_GGML_ANTICIPES"
+ANTICIPES = 0                         # experts de la couche l + 1 lus d'avance pendant la couche l. Flash-Next IQ3_XXS,
+                                      # RTX 5080 (04/12/2026, 300 jetons) : 0 → 13,4 à 13,7 jetons/s ; 1 → 13,1 ;
+                                      # 4 → 11,4 (11 à 14 % des lectures d'avance servent, et elles évincent du LRU)
+CANDIDATS_ANTICIPES = 16              # choix du routeur de l + 1 passés au rappel (ceux de la carte écartés ensuite)
+ADOPTES_PROMPT = 8                    # prompt court : experts de ses 8 derniers jetons gardés « récents » dans le LRU
+VAR_PROMPT_RAM = "LUMEN_GGML_PROMPT_RAM"   # 0 : prompts courts lus par le fichier projeté
+VAR_ADAPTATIVE = "LUMEN_GGML_CARTE_ADAPTATIVE"
+DEMI_VIE_USAGE = 256                  # jetons : demi-vie de l'usage récent des experts (arène de la carte adaptative)
+PERIODE_ADAPTATION = 8                # jetons de génération entre deux révisions de l'arène de la carte
+ECHANGES_MAX = 16                     # experts échangés au plus par révision (≈ 2 Mio chacun, copiés vers la carte)
+SEUIL_ECHANGE = 0.03                  # gain de score minimal d'un échange (demandes par jeton)
+PART_PROFIL = 0.25                    # poids du profil d'usage dans le score (le reste : usage récent)
 _DENSES = {"hc_attn_norm.weight", "hc_ffn_norm.weight", "ffn_gate_inp.weight", "ffn_gate_inp_shexp.weight",
            "ssm_a", "ssm_conv1d.weight", "ssm_dt.bias", "ssm_norm.weight", "attn_q_norm.weight", "attn_k_norm.weight",
            "indexer.q_proj.weight", "indexer.k_proj.weight", "indexer.q_norm.weight", "indexer.k_norm.weight",
@@ -187,7 +225,8 @@ class TableNgram:
 class ExpertsCarte:
     """Voir l'en-tête du module. poids_carte[l] : (gate, up, down) de l'arène, ids = places ; poids_cpu[l] : les tenseurs
     du fichier, ids = numéros d'experts ; table_carte[l] (512, 1) i32, masque_carte[l] (512, 1) f32, table_cpu[l]
-    (512, 1) i32 : tables de correspondance lues dans le graphe."""
+    (512, 1) i32 : tables de correspondance lues dans le graphe. Côté Python (mêmes valeurs, tenues à jour par
+    adapter) : occupants[l] (expert de chaque place), sur_carte[l] (512 booléens), factice[l]."""
 
     def __init__(self, F, gguf, couches: Sequence[int], budget: int, profil, journal=print):
         from ..experts_ssd import matrices_experts
@@ -201,6 +240,15 @@ class ExpertsCarte:
         self.masque_carte: dict = {}
         self.table_cpu: dict = {}
         self.choisis: dict[int, np.ndarray] = {}
+        self.occupants: dict[int, np.ndarray] = {}   # place → expert, par couche (arène adaptative)
+        self.sur_carte: dict[int, np.ndarray] = {}   # expert → dans l'arène ? (lu par les rappels hôte d'ExpertsRam)
+        self.factice: dict[int, int] = {}
+        self.regions: dict[int, list] = {}
+        self._tables: dict[int, tuple] = {}          # copies NumPy de (table, masque, cpu)
+        self.echanges = 0                            # experts remplacés dans l'arène depuis le chargement
+        self.octets_echanges = 0
+        self._lecteurs = {}
+        self.etage_ram = None                        # ExpertsRam (stats)
         self.arene = None
         self.octets_arene = 0
         self.part_usage = 0.0                 # part des demandes du profil que l'arène couvre
@@ -253,7 +301,7 @@ class ExpertsCarte:
             if not choix[l]:
                 choix[l].append(int(np.argmax(score[l])))
         total = 0
-        regions = {}
+        regions = self.regions
         for l in self.couches:
             n = len(choix[l])
             regions[l] = []
@@ -292,6 +340,10 @@ class ExpertsCarte:
                 cpu = np.arange(self.nombre, dtype=np.int32).reshape(-1, 1)
                 cpu[ids, 0] = factice
                 self.table_carte[l], self.masque_carte[l], self.table_cpu[l] = entree(table), entree(masque), entree(cpu)
+                self.occupants[l] = ids.copy()
+                self.sur_carte[l] = masque[:, 0] > 0
+                self.factice[l] = factice
+                self._tables[l] = (table, masque, cpu)
         finally:
             for lec in lecteurs.values():
                 lec.fermer()
@@ -316,21 +368,278 @@ class ExpertsCarte:
             self.F.ecrire(self.relais, r, hote[h:h + mat.octets * self.nombre])
 
     def stats(self) -> dict:
-        """Pour /props du serveur : experts sur la carte, taille de l'arène, part des demandes du profil couverte."""
+        """Pour /props du serveur : experts sur la carte, taille de l'arène, part des demandes du profil couverte,
+        échanges de l'arène adaptative."""
         places = sum(len(v) for v in self.choisis.values())
+        ram = self.etage_ram
         return {"places_carte": places, "experts": self.nombre * len(self.couches), "octets_arene": self.octets_arene,
                 "octets_relais": self.octets_relais, "part_usage_profil": round(self.part_usage, 3),
-                "processeur": "fichier projeté (cache du système)"}
+                "echanges": self.echanges, "octets_echanges": self.octets_echanges,
+                "processeur": "fichier projeté (cache du système)" if ram is None or ram.cache is None else
+                "arène en RAM (génération), fichier projeté (prompts)",
+                "ram": None if ram is None else ram.stats()}
+
+    # ---------- arène adaptative
+
+    def echanges_proposes(self, score: np.ndarray, maximum: int, seuil: float) -> list[tuple[float, int, int, int]]:
+        """Les échanges qui rapportent le plus : (gain, couche, place, expert entrant), au plus `maximum`, chacun d'un
+        gain de score de plus de `seuil` (score[l, e] : demandes de l'expert par jeton). Dans une couche, le k-ième
+        meilleur expert hors de l'arène prend la place du k-ième moins bon de l'arène, tant que le gain dépasse le
+        seuil ; puis les meilleurs gains, toutes couches confondues."""
+        propositions = []
+        for l, occ in self.occupants.items():
+            s = score[l]
+            hors = np.flatnonzero(~self.sur_carte[l])
+            if not hors.size or not occ.size:
+                continue
+            entrants = hors[np.argsort(-s[hors], kind="stable")[:maximum]]
+            places = np.argsort(s[occ], kind="stable")[:maximum]
+            for c, p in zip(entrants.tolist(), places.tolist()):
+                gain = float(s[c] - s[occ[p]])
+                if gain <= seuil:
+                    break
+                propositions.append((gain, l, p, c))
+        propositions.sort(key=lambda g: -g[0])
+        return propositions[:maximum]
+
+    def adapter(self, score: np.ndarray, octets_expert, maximum: int = ECHANGES_MAX,
+                seuil: float = SEUIL_ECHANGE) -> int:
+        """Arène adaptative (voir l'en-tête du module) : applique echanges_proposes. octets_expert(l, e) rend les trois
+        matrices de l'expert (np.uint8, celles de l'arène en RAM) ou None (lues alors sur le SSD). Aucun calcul ne doit
+        être en cours (l'appelant est entre deux jetons ; F.ecrire_tenseur attend de toute façon). Rend le nombre
+        d'échanges."""
+        if self.arene is None or not self.occupants:
+            return 0
+        propositions = self.echanges_proposes(score, maximum, seuil)
+        if not propositions:
+            return 0
+        F = self.F
+        F.synchroniser()
+        touchees = set()
+        for _, l, p, c in propositions:
+            mats = octets_expert(l, c) if octets_expert is not None else None
+            if mats is None:
+                mats = self._lire_expert(l, c)
+            for mat, debut, brut in zip(self.matrices[l], self.regions[l], mats):
+                F.ecrire(self.arene, debut + p * mat.octets, brut)
+                self.octets_echanges += mat.octets
+            occ = self.occupants[l]
+            v = int(occ[p])
+            occ[p] = c
+            sur = self.sur_carte[l]
+            sur[v], sur[c] = False, True
+            table, masque, _ = self._tables[l]
+            table[c, 0] = p
+            masque[v, 0], masque[c, 0] = 0.0, 1.0
+            self.echanges += 1
+            touchees.add(l)
+        for l in touchees:
+            table, masque, cpu = self._tables[l]
+            sur = self.sur_carte[l]
+            if sur[self.factice[l]]:                    # le factice est entré sur la carte : le mieux noté des autres
+                hors = np.flatnonzero(~sur)
+                self.factice[l] = int(hors[np.argmax(score[l, hors])]) if hors.size else 0
+            cpu[:, 0] = np.arange(self.nombre, dtype=np.int32)
+            cpu[sur, 0] = self.factice[l]
+            F.ecrire_tenseur(self.table_carte[l], table)
+            F.ecrire_tenseur(self.masque_carte[l], masque)
+            F.ecrire_tenseur(self.table_cpu[l], cpu)
+            self.choisis[l] = np.sort(self.occupants[l])
+        return len(propositions)
+
+    def _lire_expert(self, l: int, e: int) -> list:
+        """Les trois matrices de l'expert e de la couche l, lues sur le SSD (lecture directe)."""
+        from ..es.lecteur import Lecteur
+        sortie = []
+        for mat in self.matrices[l]:
+            lec = self._lecteurs.get(mat.fichier)
+            if lec is None:
+                lec = self._lecteurs[mat.fichier] = Lecteur(mat.fichier, sans_cache=True)
+            tampon = np.empty(mat.octets, np.uint8)
+            lec.lire(mat.debut + e * mat.octets, mat.octets, tampon)
+            sortie.append(tampon)
+        return sortie
 
     def fermer(self) -> None:
         self.poids_carte, self.table_carte, self.masque_carte, self.table_cpu = {}, {}, {}, {}
         self.poids_cpu = {}
         self.arene = self.relais = None
+        for lec in self._lecteurs.values():
+            lec.fermer()
+        self._lecteurs = {}
 
 
 def _code(nom_type: str) -> int:
     from ..calcul.ggml.graphe import CODES_GGUF
     return CODES_GGUF[nom_type]
+
+
+class _Rappel:
+    """Rappel hôte d'une couche (F.rappel_hote) : ExpertsRam.servir. F-ggml n'en garde qu'une référence faible ;
+    ExpertsRam les tient."""
+
+    __slots__ = ("ram", "l", "erreur", "__weakref__")
+
+    def __init__(self, ram: "ExpertsRam", l: int):
+        self.ram, self.l, self.erreur = weakref.ref(ram), int(l), None
+
+    def __call__(self, sortie, ids, pred=None):
+        ram = self.ram()
+        if ram is None:
+            raise RuntimeError("experts en RAM déjà fermés")
+        ram.servir(self.l, sortie, ids, pred)
+
+
+class ExpertsRam:
+    """Experts hors de la carte pendant la génération (un jeton ; voir l'en-tête du module). cache : ExpertsSSD (arène
+    en RAM) ou None (mode « fichier » : les rappels comptent l'usage et rendent des numéros d'experts, que ggml lit
+    dans le fichier projeté). carte : l'ExpertsCarte, dont les rappels lisent sur_carte et factice.
+
+    Le rappel de la couche l tourne dans le fil de calcul, quand les experts des couches précédentes sont calculés
+    (leurs sorties sont les entrées de la couche l) : il désépingle tout, épingle les experts de la couche l (lus en
+    urgence s'ils manquent), lance la lecture d'avance de la couche l + 1, attend ses lectures, et écrit les places."""
+
+    def __init__(self, F, gguf, couches: Sequence[int], budget: int, carte: ExpertsCarte, profil=None,
+                 anticipes: int = ANTICIPES, journal=print, min_places: int | None = None):
+        self.F = F
+        self.couches = list(couches)
+        self.premiere = min(self.couches)
+        self.carte = carte
+        self.nombre = carte.nombre
+        self.anticipes = max(0, int(anticipes))
+        self.erreur: BaseException | None = None
+        self.usage = np.zeros((max(self.couches) + 1, self.nombre))     # demandes récentes par jeton (moyenne mobile)
+        self._oubli = 0.5 ** (1.0 / DEMI_VIE_USAGE)
+        self.jetons = 0
+        self.attente_s = 0.0                    # temps passé dans les rappels (lectures attendues comprises)
+        self.rappels = {l: _Rappel(self, l) for l in self.couches}
+        self.cache = None
+        # jamais plus que tous les experts (et leurs alignements) : utile pour les petits modèles
+        tous = sum(mat.octets for l in self.couches for mat in carte.matrices[l]) * self.nombre
+        budget = min(int(budget), tous + 3 * len(self.couches) * 16384)
+        if budget > 0:
+            from ..experts_ssd import MIN_PLACES, ExpertsSSD
+            t0 = time.perf_counter()
+            if min_places is None:
+                min_places = MIN_PLACES if MIN_PLACES_RAM is None else MIN_PLACES_RAM
+            self.cache = ExpertsSSD(F, gguf, self.couches, budget, fils=FILS_RAM, sans_cache=True, ou="cpu",
+                                    min_places=min_places)
+            n = 0
+            if profil is not None and np.shape(profil) == (len(self.usage), self.nombre):
+                usage = np.array(profil, dtype=np.float64)
+                for l, sur in carte.sur_carte.items():
+                    usage[l, sur] = 0.0                 # déjà sur la carte : jamais demandés ici
+                n = self.cache.prechauffer(usage)
+            journal(f"experts en RAM : arène de {self.cache.octets_arene / GIO:.2f} Gio, "
+                    f"{sum(c.places for c in self.cache.classes)} places, {n} experts lus en "
+                    f"{time.perf_counter() - t0:.1f} s")
+
+    def accepte(self, T: int, k: int) -> bool:
+        """Une passe de T jetons peut-elle prendre ce chemin ? Un jeton toujours ; un prompt court seulement avec
+        l'arène en RAM (sauf LUMEN_GGML_PROMPT_RAM=0), si ses T × k choix (et les lectures d'avance en vol) tiennent
+        dans la plus petite classe."""
+        if T == 1:
+            return True
+        c = self.cache
+        if c is None or os.environ.get(VAR_PROMPT_RAM, "").strip() == "0":
+            return False
+        return T * k + c.max_anticipes <= min(cl.places for cl in c.classes)
+
+    def poids(self, l: int) -> tuple:
+        """Les poids que lit le produit des experts du processeur (ids : ce que rend le rappel de la couche l)."""
+        return self.cache.poids(l) if self.cache is not None else self.carte.poids_cpu[l]
+
+    def servir(self, l: int, sortie: np.ndarray, ids: np.ndarray, pred: np.ndarray | None) -> None:
+        """Le rappel de la couche l (voir la classe) ; sortie (T, k) : places dans l'arène en RAM (ou numéros d'experts
+        en mode fichier) ; un choix rangé sur la carte (poids nul côté processeur) prend la place d'un autre choix de sa
+        ligne, sinon celle de l'expert factice de la couche."""
+        t0 = time.perf_counter()
+        try:
+            plats = ids.reshape(-1)
+            T = ids.shape[0]
+            if l == self.premiere:
+                self.usage *= self._oubli ** T
+                self.jetons += T == 1
+            np.add.at(self.usage[l], plats, 1.0 - self._oubli)
+            sur = self.carte.sur_carte.get(l)
+            choix = plats.tolist()
+            hors = choix if sur is None else [e for e in choix if not sur[e]]
+            if not hors:
+                hors = [self.carte.factice.get(l, choix[0])]
+            demandes = list(dict.fromkeys(hors))
+            out = sortie.reshape(-1)
+            c = self.cache
+            if c is None:
+                place_de = {e: e for e in demandes}
+            else:
+                c.liberer()                             # les couches précédentes sont calculées (voir la classe)
+                chauds = None if T == 1 else ids[-ADOPTES_PROMPT:]
+                d = c.demander(l, demandes, chauds)
+                if pred is not None and self.anticipes and l + 1 in self.rappels:
+                    s1 = self.carte.sur_carte.get(l + 1)
+                    if T == 1:
+                        cand, n = pred.reshape(-1).tolist(), self.anticipes
+                    else:                               # prompt court : les plus fréquents parmi les k premiers
+                        v, nb = np.unique(pred[:, :ids.shape[1]], return_counts=True)
+                        cand, n = v[np.argsort(-nb, kind="stable")].tolist(), c.max_anticipes
+                    cand = [e for e in cand if s1 is None or not s1[e]]
+                    if cand:
+                        c.anticiper(l + 1, cand, n)
+                place_de = dict(zip(demandes, d.attendre().tolist()))
+            defaut = place_de[demandes[0]]
+            for i, e in enumerate(choix):
+                out[i] = place_de.get(e, defaut)
+        except BaseException as e:
+            if self.erreur is None:
+                self.erreur = e
+            raise
+        finally:
+            self.attente_s += time.perf_counter() - t0
+
+    def octets_expert(self, l: int, e: int) -> list | None:
+        """Les trois matrices de l'expert (vues NumPy dans l'arène en RAM, sans copie), s'il y est tout entier ; sinon
+        None. Entre deux jetons seulement (aucun rappel en cours)."""
+        c = self.cache
+        if c is None or c._vue is None or not c.en_memoire(l, e):
+            return None
+        cl = c.classe(l)
+        ent = cl.lru.get((l, e)) or cl.anticipes.get((l, e))
+        return [c._vue[r + ent.place * o: r + (ent.place + 1) * o] for r, o in zip(cl.regions, cl.octets)]
+
+    def verifier(self) -> None:
+        """Après un calcul qui a appelé les rappels : lève l'erreur d'un rappel (sa sortie était fausse)."""
+        e = self.erreur
+        if e is not None:
+            self.erreur = None
+            raise RuntimeError(f"experts en RAM : {e}") from e
+
+    def redimensionner(self, budget: int) -> dict:
+        """Nouvelle taille de l'arène en RAM (aucun graphe ne doit plus la lire : l'appelant a libéré ses graphes
+        rejoués) ; les plus récemment utilisés y sont relus."""
+        if self.cache is None:
+            return {}
+        return self.cache.redimensionner(budget)
+
+    def stats(self) -> dict:
+        s = {"jetons": self.jetons, "rappels_s": round(self.attente_s, 3), "anticipes_par_couche": self.anticipes}
+        if self.cache is None:
+            return dict(s, mode="fichier projeté")
+        c = self.cache.stats()
+        return dict(s, mode="arène en RAM", octets_arene=c["octets_arene"], places=c["places"], trouves=c["trouves"],
+                    lus=c["lus"], taux=round(c["taux"], 4), octets_lus=c["octets_lus"], attente_ssd_s=c["attente_s"],
+                    anticipes_lus=c["anticipes_lus"], anticipes_utiles=c["anticipes_utiles"],
+                    anticipes_annules=c["anticipes_annules"], anticipes_perdus=c["anticipes_perdus"])
+
+    def remettre_compteurs(self) -> None:
+        self.attente_s = 0.0
+        if self.cache is not None:
+            self.cache.remettre_compteurs()
+
+    def fermer(self) -> None:
+        self.rappels = {}
+        if self.cache is not None:
+            self.cache.fermer()
+            self.cache = None
 
 
 class Prechargeur:
@@ -414,8 +723,14 @@ class Qwen4ExpF(Qwen35):
         super().__init__()
         self.journal = journal
         self.experts: ExpertsCarte | None = None
+        self.ram: ExpertsRam | None = None
+        self.adaptative = False
         self.table: TableNgram | None = None
         self.budget_experts_gio = 0.0
+        self.budget_ram_gio = 0.0
+        self._jetons_generes = 0
+        self._profil_jeton = None
+        self._par_couche = False                 # pendant _passe_par_couche : pas de rappel hôte (fichier projeté)
         self._relais = None                      # (couche, poids du relais) pendant un long prompt
 
     # ---------- chargement
@@ -493,8 +808,28 @@ class Qwen4ExpF(Qwen35):
         self.journal(f"partie dense chargée en {time.perf_counter() - t0:.1f} s"
                      + (f" ({rep.explication()})" if rep is not None else ""))
         # Experts
-        self.experts = ExpertsCarte(F, gguf, range(d.couches), self._budget_experts(), self._profil(), self.journal)
+        profil = self._profil()
+        self.experts = ExpertsCarte(F, gguf, range(d.couches), self._budget_experts(), profil, self.journal)
         self.budget_experts_gio = round(self.experts.octets_arene / GIO, 2)
+        self._profil_jeton = None                    # profil en demandes par jeton (score de l'arène adaptative)
+        if profil is not None and np.shape(profil) == (d.couches, self.experts.nombre):
+            p = np.asarray(profil, dtype=np.float64)
+            self._profil_jeton = p / np.maximum(p.sum(axis=1, keepdims=True), 1.0) * self.k
+        self.ram = None
+        if getattr(F, "rappel_hote", None) is not None and str(getattr(F, "nom", "")).startswith("ggml"):
+            budget = self._budget_ram()
+            self.adaptative = (self.experts.arene is not None and os.environ.get(VAR_ADAPTATIVE, "").strip().lower()
+                               not in ("0", "non", "faux", "false", "no"))
+            if budget > 0 or self.adaptative:
+                try:
+                    self.ram = ExpertsRam(F, gguf, range(d.couches), budget, self.experts, profil,
+                                          self._anticipes(), self.journal)
+                except MemoryError as e:
+                    self.journal(f"experts en RAM : {e} ; fichier projeté")
+                    self.ram = ExpertsRam(F, gguf, range(d.couches), 0, self.experts, None, 0, self.journal)
+            if self.ram is not None and self.ram.cache is not None:
+                self.budget_ram_gio = round(self.ram.cache.octets_arene / GIO, 2)
+            self.experts.etage_ram = self.ram
         self.prechargeur = Prechargeur(self.experts.matrices, self.experts.nombre)
         self._etape_rejouee = F.rejouable(self._etape)
         self._etape_verif_rejouee = None
@@ -511,6 +846,28 @@ class Qwen4ExpF(Qwen35):
             return np.load(p) if p.exists() else None
         except (OSError, ValueError, ImportError):
             return None
+
+    def _anticipes(self) -> int:
+        env = os.environ.get(VAR_ANTICIPES, "").strip()
+        try:
+            return max(0, int(env)) if env else ANTICIPES
+        except ValueError:
+            return ANTICIPES
+
+    def _budget_ram(self) -> int:
+        """Octets de l'arène des experts en RAM (voir MARGE_RAM, PART_RAM, PART_ECONOME, VAR_RAM ; 0 : aucune)."""
+        env = os.environ.get(VAR_RAM, "").strip().replace(",", ".")
+        if env:
+            try:
+                return max(0, int(float(env) * GIO))
+            except ValueError:
+                pass
+        from ..placement import _ram, _systeme
+        totale, _, disponible = _ram(_systeme())
+        budget = min(disponible - MARGE_RAM * GIO, PART_RAM * totale)
+        if self.plan.memoire == "econome":
+            budget *= PART_ECONOME
+        return int(budget) if budget >= MIN_RAM * GIO else 0
 
     def _budget_experts(self) -> int:
         """Octets de l'arène des experts sur la carte (voir MARGE_RAPIDE, PART_ECONOME, VAR_EXPERTS)."""
@@ -537,6 +894,9 @@ class Qwen4ExpF(Qwen35):
         if self.experts is not None:
             self.experts.fermer()
             self.experts = None
+        if self.ram is not None:
+            self.ram.fermer()
+            self.ram = None
         if getattr(self, "prechargeur", None) is not None:
             self.prechargeur.fermer()
             self.prechargeur = None
@@ -546,12 +906,25 @@ class Qwen4ExpF(Qwen35):
         self.couches, self.emb, self.sortie = [], None, None
 
     def changer_memoire(self, memoire: str) -> dict:
-        """Instantanés de conversation (4 ou 2) ; l'arène des experts garde sa taille jusqu'au prochain chargement."""
+        """Instantanés de conversation (4 ou 2) et taille de l'arène en RAM (sauf LUMEN_GGML_EXPERTS_RAM) ; l'arène de
+        la carte garde sa taille jusqu'au prochain chargement."""
         if memoire not in ("rapide", "econome"):
             raise ValueError(f"mémoire « {memoire} » inconnue (rapide, econome)")
+        ancien = self.plan.memoire
         self.plan.memoire = memoire
         self.instantanes = 2 if memoire == "econome" else 4
-        return {"memoire": memoire, "pris_en_compte": True, "budget_experts_gio": self.budget_experts_gio}
+        sortie = {"memoire": memoire, "pris_en_compte": True, "budget_experts_gio": self.budget_experts_gio}
+        ram = self.ram
+        if ram is not None and ram.cache is not None and memoire != ancien and not os.environ.get(VAR_RAM, "").strip():
+            budget = max(self._budget_ram(), int(MIN_RAM * GIO))
+            # les graphes rejoués gardent l'ancienne arène vivante (poids) : rendus d'abord
+            liberer = getattr(getattr(self, "_etape_rejouee", None), "liberer", None)
+            if callable(liberer):
+                liberer()
+            sortie["ram"] = ram.redimensionner(budget)
+            self.budget_ram_gio = round(ram.cache.octets_arene / GIO, 2)
+        sortie["budget_ram_gio"] = self.budget_ram_gio
+        return sortie
 
     @property
     def memoire(self) -> str:
@@ -776,8 +1149,25 @@ class Qwen4ExpF(Qwen35):
         ex = self.experts
         cpu = ex.poids_cpu[l]
         relais = getattr(self, "_relais", None)
+        ram = self.ram
+        if ram is not None and (self._par_couche or not ram.accepte(T, k)):
+            ram = None
         if relais is not None and relais[0] == l:                       # long prompt : toute la couche sur la carte
             y = F.moe(x, relais[1], ids, w)
+        elif ram is not None:                                           # génération : rappel hôte (ExpertsRam)
+            entrees = [ids]
+            if ram.anticipes and ram.cache is not None and l + 1 < len(self.couches):
+                suivante = self.couches[l + 1].p["ffn_gate_inp"]        # routeur de l + 1 sur l'entrée de l
+                entrees.append(F.top_k(F.lin(x, suivante), min(CANDIDATS_ANTICIPES, ex.nombre)))
+            places = F.rappel_hote(ram.rappels[l], entrees, (T, k), "i32")
+            if l in ex.poids_carte:
+                plat = F.reshape(ids, (T * k,))
+                pc = F.reshape(F.get_rows(ex.table_carte[l], plat), (T, k))
+                wc = F.mul(w, F.reshape(F.get_rows(ex.masque_carte[l], plat), (T, k)))
+                y = F.moe(x, ex.poids_carte[l], pc, wc)
+                y = F.add(y, F.moe(x, ram.poids(l), places, F.sub(w, wc)))
+            else:
+                y = F.moe(x, ram.poids(l), places, w)
         elif l in ex.poids_carte:
             plat = F.reshape(ids, (T * k,))
             pc = F.reshape(F.get_rows(ex.table_carte[l], plat), (T, k))
@@ -844,6 +1234,10 @@ class Qwen4ExpF(Qwen35):
                              f"({self.capacite_max})")
         if len(ids) == 1 and not tous_les_logits and getattr(self, "rejouer", False):
             return self._un_jeton(ids[0], etat)
+        if len(ids) == 1 and self.ram is not None:
+            sortie = self._passe(ids, etat, tous_les_logits, True)
+            self._apres_jeton()
+            return sortie
         par_couche = len(ids) > SEUIL_COUCHE and getattr(self, "prechargeur", None) is not None
         pas = GROUPE_COUCHE if par_couche else self.morceau
         sorties = []
@@ -853,6 +1247,8 @@ class Qwen4ExpF(Qwen35):
             logits = passe(ids[a:a + pas], etat, tous_les_logits, dernier)
             if logits is not None:
                 sorties.append(logits)
+        if self.ram is not None:
+            self.ram.verifier()
         return sorties[0] if len(sorties) == 1 else np.concatenate(sorties)
 
     def _passe_par_couche(self, ids: list[int], etat: EtatCouches, tous: bool, dernier: bool):
@@ -882,6 +1278,7 @@ class Qwen4ExpF(Qwen35):
         if not relais:
             pre.lancer(0)
         try:
+            self._par_couche = True
             for l, c in enumerate(etat.couches):
                 if relais:                      # couche l : de la RAM au relais de la carte ; couche l + 1 : lue
                     for f in futurs:            # dans la RAM pendant le calcul de la couche l
@@ -897,6 +1294,7 @@ class Qwen4ExpF(Qwen35):
                 F.calculer(*R, *[v for v in c.values() if v is not None], *([] if hist is None else [hist]))
         finally:
             self._relais = None
+            self._par_couche = False
             for f in futurs:                    # plus rien n'écrit dans `hote` après ce point
                 try:
                     f.result()
@@ -974,7 +1372,23 @@ class Qwen4ExpF(Qwen35):
             etat.extra["ple_hist"] = hist
         etat.longueur += 1
         etat.ids.append(i)
-        return F.vers_numpy(logits)
+        sortie = F.vers_numpy(logits)
+        self._apres_jeton()
+        return sortie
+
+    def _apres_jeton(self) -> None:
+        """Après le calcul d'un jeton de génération : erreur d'un rappel hôte, puis (tous les PERIODE_ADAPTATION jetons)
+        révision de l'arène de la carte (voir l'en-tête du module)."""
+        ram = self.ram
+        if ram is None:
+            return
+        ram.verifier()
+        self._jetons_generes += 1
+        if self.adaptative and self._jetons_generes % PERIODE_ADAPTATION == 0:
+            score = (1.0 - PART_PROFIL) * ram.usage
+            if self._profil_jeton is not None:
+                score = score + PART_PROFIL * self._profil_jeton
+            self.experts.adapter(score, ram.octets_expert, ECHANGES_MAX, SEUIL_ECHANGE)
 
     def _etape(self, ids, e, pos: dict, etats: list, hist, clairseme: bool):
         """Un jeton en pur graphe pour F.rejouable : états et caches écrits sur place (mêmes adresses d'un appel à

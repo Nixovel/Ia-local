@@ -3,7 +3,7 @@
 # ggml.h, ggml-backend.h, ggml-alloc.h, ggml-cpu.h. Ne pas le modifier à la main : relancer le générateur. Code à nous ; seules
 # les déclarations (noms, types, valeurs des énumérations) viennent des en-têtes de ggml (MIT, moteur/ggml/LICENSE).
 """
-Liaisons ctypes vers ggml (lot S3, docs/multiplateforme.md § 11) : 263 fonctions, les énumérations (ggml_type,
+Liaisons ctypes vers ggml (lot S3, docs/multiplateforme.md § 11) : 264 fonctions, les énumérations (ggml_type,
 ggml_op…), les structures (ggml_tensor, ggml_init_params, ggml_type_traits…) et les prototypes des rappels.
 
   charger(dossier=None) -> Ggml   la bibliothèque, une par processus et par dossier. Cherchée dans LUMEN_GGML_LIB
@@ -889,6 +889,7 @@ FONCTIONS = {
     "ggml_step": (c_void_p, [c_void_p, c_void_p], "ggml.h"),
     "ggml_abs": (c_void_p, [c_void_p, c_void_p], "ggml.h"),
     "ggml_cumsum": (c_void_p, [c_void_p, c_void_p], "ggml.h"),
+    "ggml_custom_4d": (c_void_p, [c_void_p, c_int, c_int64, c_int64, c_int64, c_int64, c_void_p, c_int, c_void_p, c_int, c_void_p], "ggml.h"),
     "ggml_silu": (c_void_p, [c_void_p, c_void_p], "ggml.h"),
     "ggml_gelu": (c_void_p, [c_void_p, c_void_p], "ggml.h"),
     "ggml_gelu_erf": (c_void_p, [c_void_p, c_void_p], "ggml.h"),

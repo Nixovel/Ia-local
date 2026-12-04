@@ -1709,9 +1709,16 @@ class Rejouable:
         self.traces.clear()
 
     def __del__(self):
+        """Sans attendre : le ramasse-miettes passe dans n'importe quel fil, y compris un fil qu'un calcul en cours
+        attend (lecteurs des experts d'un rappel hôte, lot P4 : attendre ici le fil de calcul les bloquait tous les
+        deux). Les traces sont rendues par le fil de calcul lui-même, après les calculs déjà lancés (file dans l'ordre ;
+        de même dans le fil de calcul, qui peut être au milieu d'un graphe, dans un rappel hôte)."""
         try:
-            if self.traces:
-                self.liberer()
+            if not self.traces:
+                return
+            traces = list(self.traces.values())
+            self.traces.clear()
+            self.m.soumettre(lambda traces=traces: [t.liberer() for t in traces], [], "traces rendues")
         except Exception:
             pass
 
