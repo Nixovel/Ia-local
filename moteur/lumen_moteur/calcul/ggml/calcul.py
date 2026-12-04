@@ -1880,7 +1880,9 @@ def _filtre_natif(cible: int):
 
 
 _TRAMPOLINE = L.RAPPELS["ggml_custom_op_t"](_rappel_ggml)          # gardé vivant tout le processus
-_FILTRE = None if os.environ.get("LUMEN_GGML_FILTRE_NATIF", "").strip() == "0" else _filtre_natif(
+# Filtre natif (17 octets de code machine écrits en mémoire, ≈ 0,4 ms gagnée par appel) : coupé par défaut, car plus
+# difficile à relire et susceptible d'alerter un antivirus ; LUMEN_GGML_FILTRE_NATIF=1 l'active.
+_FILTRE = None if os.environ.get("LUMEN_GGML_FILTRE_NATIF", "").strip() != "1" else _filtre_natif(
     ctypes.cast(_TRAMPOLINE, ctypes.c_void_p).value)
 _TRAMPOLINE_ADRESSE = _FILTRE[0] if _FILTRE else ctypes.cast(_TRAMPOLINE, ctypes.c_void_p).value
 
