@@ -53,7 +53,30 @@ l'adresse publique dehors. Pour qu'il y ait une adresse publique, il faut, **sur
    sur le Mac (Réglages → PC distant → « Ajouter » : nom ou IP publique, suivi de `:port` si la box redirige un autre
    port).
 
-Le PC doit rester allumé, sans veille, Lumen ouvert.
+Le PC doit rester allumé, sans veille, Lumen ouvert (voir ci-dessous).
+
+## Le PC en serveur, sans personne devant
+
+Sur le PC, Réglages → Accès depuis le téléphone (code : `agent/veille.ts`, `agent/demarrage.ts`, `bureau/windows/Lumen.cs` ;
+banc d'essai `scripts/banc-serveur.ts`) :
+
+- **Empêcher la mise en veille tant que l'accès est ouvert** (active par défaut, sans effet tant que l'accès est
+  arrêté). Un petit processus (`powershell.exe`, ou `caffeinate -i` sur un Mac) demande « système requis »
+  (`SetThreadExecutionState`) ; la demande est rendue dès que l'accès se ferme ou que Lumen s'arrête, même brutalement.
+  Aucun réglage d'alimentation n'est changé, aucun droit d'administrateur : l'écran s'éteint toujours, et le PC s'endort
+  quand on le demande (menu, bouton, capot fermé). Vérifier : `powercfg /requests` dans un terminal administrateur
+  (rubrique SYSTEM : `powershell.exe`).
+- **Démarrer Lumen avec Windows** (coupée par défaut) : un raccourci « Lumen » dans le dossier Démarrage de l'utilisateur
+  (`shell:startup`) lance `Lumen.exe --arriere-plan` à l'ouverture de session (serveur sans fenêtre, icône près de
+  l'horloge). La couper retire le raccourci. Même option que « Démarrer avec Windows » du menu de l'icône.
+  **La session doit s'ouvrir** : après une coupure de courant, Windows attend sur l'écran de connexion. Pour un PC
+  serveur, à régler soi-même : connexion automatique (ou, pour les mises à jour, « Utiliser mes informations de
+  connexion pour terminer automatiquement la configuration après une mise à jour »), et dans le BIOS/UEFI, redémarrage
+  après une coupure de courant (« Restore on AC power loss »).
+- **Relance du serveur** : ouvert par l'application de bureau (`Lumen.exe`, raccourci « Lumen »), le serveur ne dépend
+  d'aucune fenêtre, et s'il s'arrête de lui-même pendant que l'accès est activé, il est relancé (10 s après, 5 fois en
+  15 min au plus). Ouvert par la commande `lumen` dans un terminal, fermer ce terminal coupe l'accès, et rien ne le
+  relance : la page Réglages le signale.
 
 ## Dehors sans toucher à la box : Tor
 

@@ -11,7 +11,15 @@
   répond pas déjà ; sa sortie va dans `%LOCALAPPDATA%\Lumen\lumen.log` ;
 - **une icône près de l'horloge** : « Ouvrir Lumen » (aussi au double-clic), « Ouvrir dans le navigateur »,
   « Démarrer avec Windows » (serveur seul à l'ouverture de session, `Lumen.exe --arriere-plan`), « Quitter Lumen »
-  (ferme la fenêtre, arrête le serveur et le moteur qu'il a lancé : `taskkill /T`, puis `/F`) ;
+  (ferme la fenêtre, arrête le serveur et le moteur qu'il a lancé : `taskkill /T`, puis `/F`). « Démarrer avec
+  Windows » est la même option que « Démarrer Lumen avec Windows » des Réglages (Accès depuis le téléphone,
+  `agent/demarrage.ts`, raccourci `Lumen.lnk` du dossier Démarrage) : cochée si la valeur `Lumen` de
+  `HKCU\…\Run` ou ce raccourci existe, décocher retire les deux ;
+- **le serveur relancé** : s'il s'arrête de lui-même (plantage, processus tué, sans « Quitter Lumen ») alors que
+  l'accès distant est activé (`"actif": true` dans `~\.lumen\distant\etat.json`, ou `LUMEN_ETAT_DIR`), il est relancé
+  10 s plus tard, 5 fois en 15 min au plus (une relance ratée compte aussi), puis une bulle le dit. Chaque décision
+  est écrite dans `lumen.log`, qui n'est pas refait à une relance (la fin du précédent dit pourquoi il s'est arrêté).
+  Le serveur reçoit `LUMEN_BUREAU` (chemin de `Lumen.exe`) : la page Réglages sait qu'il est suivi ;
 - **une seule instance** : relancer Lumen ramène la fenêtre déjà ouverte au premier plan ;
 - pendant le démarrage du serveur (30 s au plus), « Lumen démarre… » ; s'il ne répond pas, un message donne le
   chemin du journal.
@@ -34,7 +42,8 @@ csc.exe … /win32icon:Lumen.ico …                       (deuxième passe : l'
 ```
 
 L'installateur écrit aussi `Lumen.ini` (`app=` dossier de Lumen, `node=` dossier de node.exe, les mêmes que
-`lumen.ps1`) et fait pointer les raccourcis « Lumen » du Bureau et du menu Démarrer vers `Lumen.exe`. Sans
+`lumen.ps1` ; `port=`, facultatif, change le port du serveur, 4173 par défaut : une instance à part par port, pour un
+second Lumen ou des essais à côté de celui qui tourne) et fait pointer les raccourcis « Lumen » du Bureau et du menu Démarrer vers `Lumen.exe`. Sans
 compilateur, ou si la compilation échoue, les raccourcis gardent l'ancien lanceur. La commande `lumen` (et `lumen
 doctor|modele|update`) ne change pas. Si `Lumen.exe` tourne pendant une mise à jour, il est renommé
 (`Lumen.exe.ancien-…`, effacé à l'installation suivante) et le nouveau sert dès le prochain lancement.
@@ -66,3 +75,9 @@ Reste à voir sur un PC x64 réel, après une installation complète (`irm … |
 8. Antivirus (Defender ou autre) : rien ne bloque un `Lumen.exe` compilé sur place.
 9. `lumen` dans un terminal pendant que l'application tourne : ouvre Lumen dans un onglet, sans second serveur ; et
    l'inverse (Lumen lancé par `lumen`, puis « Quitter Lumen » : le serveur du terminal continue, et l'application le dit).
+
+Relance du serveur, déjà essayée sur un PC x64 avec un `Lumen.exe` d'essai (`port=4177`, état et dossier Démarrage à
+part) : serveur tué → relancé en 12 s, journal gardé ; relance ratée (page absente) → réessayée 10 s plus tard ;
+6ᵉ arrêt en 15 min → plus de relance ; accès distant coupé → pas de relance. Reste à voir : la case du menu de l'icône
+décochée alors que le raccourci des Réglages existe (les deux retirés), et « Quitter Lumen » pendant l'attente d'une
+relance (rien ne repart).

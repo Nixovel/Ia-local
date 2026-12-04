@@ -85,9 +85,18 @@
  *   POST /distant/tor {"actif"}                   → service .onion (accès par Tor)
  *   POST /distant/jumelage {"ordinateur"?} · POST /distant/revoquer {"id"} · POST /distant/web {"actif"}
  *   POST /distant/permission {"id", "gestion"}     → télécharger et supprimer des modèles depuis cet appareil
+ *   POST /distant/eveil {"actif"}                  → empêcher la mise en veille tant que l'accès écoute (agent/veille.ts)
+ *   POST /distant/demarrage {"actif"}              → démarrer Lumen avec Windows (agent/demarrage.ts)
+ *
+ * Ordinateur serveur, pour un usage loin de lui (le Mac dehors, par Tor) :
+ *  - tant que l'accès distant écoute, l'ordinateur ne se met pas en veille tout seul (option « eveil », ACTIVE par
+ *    défaut, et sans effet tant que l'accès est arrêté) : demande rendue dès qu'il se ferme ou que Lumen s'arrête ;
+ *  - « Démarrer Lumen avec Windows » (COUPÉE par défaut) : raccourci dans le dossier Démarrage de l'utilisateur ;
+ *  - lancé par l'application de bureau (Lumen.exe), le serveur est relancé par elle s'il s'arrête de lui-même alors que
+ *    l'accès distant est activé (bureau/windows/Lumen.cs) ; LUMEN_BUREAU, donné par Lumen.exe, le dit à la page.
  *
  * Fichiers : ~/.lumen/distant/ (LUMEN_ETAT_DIR/distant si ce réglage est donné) — etat.json (activé, port, appareils,
- * web), cle.pem + certificat.pem (droits 600), journal.jsonl (≤ 2 Mo, puis journal.1.jsonl).
+ * web, eveil), cle.pem + certificat.pem (droits 600), journal.jsonl (≤ 2 Mo, puis journal.1.jsonl).
  */
 import type { Connect, Plugin } from 'vite'
 import http, { type IncomingMessage, type Server, type ServerResponse } from 'node:http'
@@ -103,7 +112,9 @@ import { BIBLIOTHEQUE, ETAT_DIR } from './bibliotheque'
 import { creerCertificat, empreinteDe } from './distant-certificat'
 import { qrSvg } from './distant-qr'
 import { adresseNonPublique, adressePublique, fermerPort, ouvrirPort, trouverBox, type Box } from './distant-upnp'
+import { etatDemarrage, reglerDemarrage } from './demarrage'
 import { lancerTor, lireOnion, trouverTor, type Tor } from './tor'
+import { etatVeille, garderEveille } from './veille'
 import { lirePage, NOMS, rechercher } from './web'
 
 const DOSSIER = path.join(ETAT_DIR, 'distant')
@@ -159,6 +170,8 @@ type Etat = {
   web: boolean
   /** Accès par Tor (service .onion) : joignable dehors sans rien ouvrir dans la box. */
   tor: boolean
+  /** Pas de mise en veille d'inactivité tant que l'accès écoute (agent/veille.ts). Active par défaut. */
+  eveil: boolean
 }
 
 type Ligne = { t: string; ip: string; appareil: string | null; nom?: string; methode: string; route: string; statut: number; ms: number; modele?: string; internet?: boolean }
@@ -167,7 +180,7 @@ export type Adresse = { ip: string; type: 'reseau' | 'prive' | 'nom' | 'internet
 
 // ---------- état sur disque
 
-let etat: Etat = { actif: false, port: PORT_DEFAUT, appareils: [], internet: false, publique: '', regle: false, web: true, tor: false }
+let etat: Etat = { actif: false, port: PORT_DEFAUT, appareils: [], internet: false, publique: '', regle: false, web: true, tor: false, eveil: true }
 let etatLu: Promise<void> | null = null
 
 function lireEtat(): Promise<void> {
@@ -186,6 +199,7 @@ function lireEtat(): Promise<void> {
         publique: typeof e.publique === 'string' && NOM_PUBLIC.test(e.publique) ? e.publique : '',
         web: e.web !== false,
         tor: e.tor === true,
+        eveil: e.eveil !== false,
       }
     })
     .catch(() => undefined)
@@ -1262,6 +1276,7 @@ async function demarrer(inst: Instance): Promise<void> {
   serveur.on('error', (e) => (inst.erreur = e.message))
   inst.serveur = serveur
   inst.erreur = null
+  appliquerEveil()
   if (etat.internet) void ouvrirInternet(inst)
   if (etat.tor) void demarrerTor(inst)
 }
@@ -1376,9 +1391,18 @@ async function fermerInternet(inst: Instance): Promise<void> {
   Object.assign(n, { ouvert: false, ip: null, erreur: null, bail: 0 })
 }
 
+/**
+ * Ordinateur gardé éveillé tant que l'accès distant de l'instance en cours écoute et que l'option le veut ; rendu dès
+ * que l'un des deux cesse. L'arrêt d'une instance remplacée (rechargement de Vite) ne rend rien si la nouvelle écoute.
+ */
+function appliquerEveil(): void {
+  garderEveille(!!G.instance?.serveur && etat.eveil)
+}
+
 async function arreter(inst: Instance): Promise<void> {
   const s = inst.serveur
   inst.serveur = null
+  appliquerEveil()
   await fermerInternet(inst)
   await arreterTor(inst)
   if (!s) return
@@ -1467,6 +1491,8 @@ async function vueEtat(inst: Instance) {
       erreur: inst.tor.erreur,
       installe: !!trouverTor(),
     },
+    eveil: { demande: etat.eveil, ...etatVeille() },
+    demarrage: await etatDemarrage(),
     journal: (await journalRecent(60)).reverse(),
   }
 }
@@ -1580,6 +1606,22 @@ async function routeReglages(inst: Instance, req: Connect.IncomingMessage, res: 
     if (route === '/web') {
       etat.web = b.actif === true
       await ecrireEtat()
+      return envoyer(res, 200, await vueEtat(inst))
+    }
+
+    // Empêcher la mise en veille tant que l'accès écoute (actif par défaut) : appliqué tout de suite
+    if (route === '/eveil') {
+      if (typeof b.actif !== 'boolean') return envoyer(res, 400, { error: 'Attendu : {"actif": true|false}.' })
+      etat.eveil = b.actif
+      await ecrireEtat()
+      appliquerEveil()
+      return envoyer(res, 200, await vueEtat(inst))
+    }
+
+    // Démarrer Lumen avec Windows (coupé par défaut) : raccourci du dossier Démarrage, retiré quand on coupe
+    if (route === '/demarrage') {
+      if (typeof b.actif !== 'boolean') return envoyer(res, 400, { error: 'Attendu : {"actif": true|false}.' })
+      await reglerDemarrage(b.actif)
       return envoyer(res, 200, await vueEtat(inst))
     }
 

@@ -23,6 +23,10 @@ type Internet = {
 }
 /** Accès par Tor (service .onion, agent/tor.ts) : joignable dehors sans rien ouvrir dans la box. */
 type AccesTor = { demande: boolean; etat: 'arrete' | 'demarrage' | 'pret' | 'erreur'; progression: number; onion: string | null; erreur: string | null; installe: boolean }
+/** Pas de mise en veille tant que l'accès écoute (agent/veille.ts) ; « demande » : l'option, active par défaut. */
+type Eveil = { demande: boolean; voulu: boolean; etat: 'libre' | 'demarrage' | 'tenu' | 'erreur' | 'indisponible'; erreur: string | null; depuis: string | null }
+/** Démarrer Lumen avec Windows (agent/demarrage.ts), coupé par défaut. */
+type Demarrage = { pris: boolean; actif: boolean; raccourci: boolean; registre: boolean; bureau: string | null; lanceParBureau: boolean }
 type Appareil = { id: string; nom: string; plateforme: string; ordinateur?: boolean; gestion?: boolean; cree: string; vu: string | null; ip: string | null; enLigne: boolean }
 type Ligne = { t: string; ip: string; appareil: string | null; nom?: string; methode: string; route: string; statut: number; ms: number; modele?: string; internet?: boolean }
 type Etat = {
@@ -36,6 +40,8 @@ type Etat = {
   appareils: Appareil[]
   internet: Internet
   tor?: AccesTor
+  eveil?: Eveil
+  demarrage?: Demarrage
   web: boolean
   journal: Ligne[]
 }
@@ -208,6 +214,91 @@ function TorSection({ etat, surEtat }: { etat: Etat; surEtat: (e: Etat) => void 
   )
 }
 
+/**
+ * Cet ordinateur en serveur, pour s'en servir loin de lui : pas de veille tant que l'accès écoute, démarrage avec
+ * Windows, et ce qui se passe si le serveur de Lumen s'arrête (relancé par l'application de bureau, ou pas).
+ */
+function ServeurSection({ etat, surEtat }: { etat: Etat; surEtat: (e: Etat) => void }) {
+  const [occupe, setOccupe] = useState(false)
+  const v = etat.eveil
+  const d = etat.demarrage
+  const envoyer = async (chemin: string, actif: boolean) => {
+    setOccupe(true)
+    try {
+      surEtat(await appel<Etat>(chemin, { actif }))
+    } catch (err) {
+      toast((err as Error).message, 'danger')
+    } finally {
+      setOccupe(false)
+    }
+  }
+  const detailEveil = !v
+    ? ''
+    : !v.demande
+      ? 'Désactivé : l’ordinateur suit ses réglages d’alimentation. Endormi, il ne répond plus au téléphone ni au Mac.'
+      : v.etat === 'tenu'
+        ? 'Cet ordinateur ne s’endort pas tout seul tant que l’accès est ouvert (l’écran, lui, s’éteint). Rendu dès que l’accès se ferme ou que Lumen s’arrête ; la veille demandée (menu, bouton, capot fermé) reste possible.'
+        : v.etat === 'demarrage'
+          ? 'Demande en cours…'
+          : v.etat === 'erreur'
+            ? 'La demande ne tient pas (nouvel essai automatique) : voir ci-dessous.'
+            : v.etat === 'indisponible'
+              ? (v.erreur ?? 'Non pris en charge sur ce système.')
+              : 'En attente : l’accès n’écoute pas encore.'
+  const montrerDemarrage = !!d?.pris && (etat.demande || d.actif)
+  return (
+    <>
+      {v && etat.demande ? (
+        <>
+          <button type="button" className="toggle-row" onClick={() => void envoyer('/eveil', !v.demande)} aria-pressed={v.demande} disabled={occupe}>
+            <span className="toggle-text">
+              <span className="label-sm">
+                {v.demande && v.etat === 'tenu' ? <StatusDot tone="success" /> : null} Empêcher la mise en veille tant que l’accès est ouvert
+              </span>
+              <span className="caption muted">{detailEveil}</span>
+            </span>
+            <span className={`switch${v.demande ? ' is-on' : ''}`}>
+              <i />
+            </span>
+          </button>
+          {v.demande && v.etat === 'erreur' && v.erreur ? <p className="caption danger">{v.erreur}</p> : null}
+        </>
+      ) : null}
+      {d && montrerDemarrage ? (
+        <button
+          type="button"
+          className="toggle-row"
+          onClick={() => void envoyer('/demarrage', !d.actif)}
+          aria-pressed={d.actif}
+          // Activer demande Lumen.exe (c'est lui que Windows lance) ; couper est toujours possible
+          disabled={occupe || (!d.actif && !d.bureau)}
+        >
+          <span className="toggle-text">
+            <span className="label-sm">Démarrer Lumen avec Windows</span>
+            <span className="caption muted">
+              {d.actif
+                ? `Lumen démarre sans fenêtre à l’ouverture de votre session Windows${d.registre && !d.raccourci ? ' (activé depuis le menu de l’icône près de l’horloge)' : ''} : l’accès revient tout seul après un redémarrage (mise à jour, coupure de courant), dès que la session s’ouvre.`
+                : d.bureau
+                  ? 'Désactivé (par défaut) : après un redémarrage de l’ordinateur, l’accès ne revient qu’une fois Lumen rouvert.'
+                  : 'Indisponible : l’application de bureau de Lumen (Lumen.exe), que Windows lancerait, est introuvable. Relancez l’installation (« lumen update »).'}
+            </span>
+          </span>
+          <span className={`switch${d.actif ? ' is-on' : ''}`}>
+            <i />
+          </span>
+        </button>
+      ) : null}
+      {d?.pris && etat.actif ? (
+        <p className="caption muted">
+          {d.lanceParBureau
+            ? 'Lancé par l’application de bureau : fermer la fenêtre de Lumen ne coupe pas l’accès, et si le serveur de Lumen s’arrête de lui-même, elle le relance (5 fois en 15 minutes au plus). « Quitter Lumen » (icône près de l’horloge) arrête tout.'
+            : 'Lumen tourne ici hors de l’application de bureau (commande « lumen » dans un terminal) : fermer cette fenêtre coupe l’accès, et rien ne relance le serveur s’il s’arrête. Pour un ordinateur serveur, ouvrez plutôt Lumen par son raccourci « Lumen ».'}
+        </p>
+      ) : null}
+    </>
+  )
+}
+
 export function AccesDistantSection() {
   const [etat, setEtat] = useState<Etat | null>(null)
   const [indispo, setIndispo] = useState(false)
@@ -351,6 +442,7 @@ export function AccesDistantSection() {
             </span>
           </button>
           {etat.erreur ? <p className="caption danger">{etat.erreur}</p> : null}
+          <ServeurSection etat={etat} surEtat={setEtat} />
 
           {etat.actif ? (
             <>

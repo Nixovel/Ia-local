@@ -13,9 +13,15 @@
 //   Lumen.exe --arriere-plan         démarre seulement le serveur, sans fenêtre (« Démarrer avec Windows »)
 //   Lumen.exe --ecrire-icone <.ico>  écrit l'icône de Lumen (16 à 256 px) pour les raccourcis, puis s'arrête
 //
+// Serveur relancé : s'il s'arrête de lui-même (sans « Quitter Lumen ») alors que l'accès distant est activé (Réglages →
+// Accès depuis le téléphone, « "actif": true » dans ~\.lumen\distant\etat.json), il est relancé 10 s plus tard, 5 fois
+// en 15 min au plus. Le serveur reçoit LUMEN_BUREAU (chemin de Lumen.exe) : la page Réglages sait qu'il est suivi, et
+// le raccourci « Démarrer Lumen avec Windows » (agent/demarrage.ts) vise ce programme.
+//
 // Fichiers, dans le dossier de Lumen.exe (%LOCALAPPDATA%\Lumen) :
 //   Lumen.ini    écrit par install.ps1 : app=<dossier de l'application>, node=<dossier de node.exe> (sans lui : app\ et
-//                node\ à côté de Lumen.exe, sinon le node.exe du PATH)
+//                node\ à côté de Lumen.exe, sinon le node.exe du PATH) ; port=<port du serveur> facultatif (4173 par
+//                défaut ; un autre port : une instance à part, pour un second Lumen ou des essais)
 //   lumen.log    journal du serveur : sa sortie, refaite à chaque lancement (comme lumen.log d'install.sh)
 //   serveur.pid  le serveur lancé par l'application (numéro et heure de départ du processus) : relancée après un arrêt
 //                brutal, l'application le reconnaît et peut encore l'arrêter
@@ -32,6 +38,7 @@ using System.IO;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -68,11 +75,14 @@ namespace Lumen.Bureau
 
             try
             {
+                // Une instance par port : celle du port par défaut garde les noms d'avant
+                int port = Reglages.Lire(Path.GetDirectoryName(Application.ExecutablePath)).Port;
+                string suffixe = port == Reglages.PortDefaut ? "" : "." + port.ToString(CultureInfo.InvariantCulture);
                 // L'événement d'abord, le verrou ensuite : une deuxième instance trouve toujours l'événement de la première
-                using (EventWaitHandle ouvrir = new EventWaitHandle(false, EventResetMode.AutoReset, NomOuvrir))
+                using (EventWaitHandle ouvrir = new EventWaitHandle(false, EventResetMode.AutoReset, NomOuvrir + suffixe))
                 {
                     bool premiere;
-                    using (Mutex verrou = new Mutex(true, NomVerrou, out premiere))
+                    using (Mutex verrou = new Mutex(true, NomVerrou + suffixe, out premiere))
                     {
                         if (!premiere)
                         {
@@ -95,7 +105,7 @@ namespace Lumen.Bureau
                         {
                             MessageBox.Show("Erreur inattendue dans Lumen : " + e.Exception.Message, "Lumen", MessageBoxButtons.OK, MessageBoxIcon.Error);
                         };
-                        Application.Run(new Appli(ouvrir, arrierePlan));
+                        Application.Run(new Appli(ouvrir, arrierePlan, port));
                         verrou.ReleaseMutex();
                     }
                 }
@@ -128,12 +138,19 @@ namespace Lumen.Bureau
     // L'icône près de l'horloge, son menu, le serveur et la fenêtre
     sealed class Appli : ApplicationContext
     {
-        const string Adresse = "http://127.0.0.1:4173";
         const string TitreFenetre = "Lumen"; // <title> d'index.html : le titre de la fenêtre en mode application
         const int AttenteMs = 30000; // le serveur a 30 s pour répondre
         const string CleDemarrage = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string ValeurDemarrage = "Lumen";
+        // Même raccourci que « Démarrer Lumen avec Windows » des Réglages (agent/demarrage.ts) : une seule option
+        const string RaccourciDemarrage = "Lumen.lnk";
+        // Relance du serveur arrêté de lui-même pendant l'accès distant : 10 s après, 5 fois en 15 min au plus
+        const int RelanceMs = 10000;
+        const int RelancesMax = 5;
+        static readonly TimeSpan RelancesFenetre = TimeSpan.FromMinutes(15);
 
+        readonly string adresse; // http://127.0.0.1:4173 (port= de Lumen.ini)
+        readonly int port;
         readonly string dossierLumen; // dossier de Lumen.exe : %LOCALAPPDATA%\Lumen
         readonly string journal;
         readonly string fichierPid;
@@ -147,16 +164,22 @@ namespace Lumen.Bureau
         readonly object verrou = new object();
         Process serveur; // serveur lancé par cette application (cmd.exe, puis node.exe et le moteur), sinon null
         bool quitte; // « Quitter Lumen » choisi : plus rien ne démarre
+        bool garderJournal; // relance automatique : le journal continue (il dit pourquoi le serveur s'est arrêté)
 
         // Fil de l'interface seulement
         bool enDemarrage;
         MethodInvoker apresDemarrage; // à faire dès que le serveur répond : ouvrir la fenêtre, ou le navigateur
         Process fenetre; // navigateur en mode application lancé par cette application
         DateTime derniereOuverture = DateTime.MinValue;
+        readonly List<DateTime> relances = new List<DateTime>(); // relances automatiques récentes
+        System.Windows.Forms.Timer minuterieRelance;
+        bool relanceEnCours; // le démarrage en cours est une relance automatique : une bulle plutôt qu'un message bloquant
 
-        public Appli(EventWaitHandle ouvrir, bool arrierePlan)
+        public Appli(EventWaitHandle ouvrir, bool arrierePlan, int port)
         {
             this.ouvrir = ouvrir;
+            this.port = port;
+            adresse = "http://127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture);
             dossierLumen = Path.GetDirectoryName(Application.ExecutablePath);
             journal = Path.Combine(dossierLumen, "lumen.log");
             fichierPid = Path.Combine(dossierLumen, "serveur.pid");
@@ -335,6 +358,9 @@ namespace Lumen.Bureau
             enDemarrage = false;
             MethodInvoker ensuite = apresDemarrage;
             apresDemarrage = null;
+            bool relance = relanceEnCours;
+            relanceEnCours = false;
+            lock (verrou) garderJournal = false;
             if (quitte) return;
             if (pret)
             {
@@ -344,6 +370,13 @@ namespace Lumen.Bureau
             }
             icone.Text = "Lumen : le serveur ne répond pas";
             if (erreur == null) erreur = "Le serveur de Lumen ne répond pas.";
+            // Relance automatique (personne devant l'écran, peut-être) : pas de message à fermer, un nouvel essai plus tard
+            // dans la même limite (5 en 15 min), puis une bulle
+            if (relance && ensuite == null)
+            {
+                PlanifierRelance("relance impossible (" + Regex.Replace(erreur, @"\s+", " ").Trim().TrimEnd('.') + ")");
+                return;
+            }
             if (!voirJournal)
             {
                 Avertir(erreur, MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -368,11 +401,13 @@ namespace Lumen.Bureau
                     serveur.Dispose();
                     serveur = null;
                 }
-                // Journal refait à chaque lancement ; UTF-8 avec BOM, pour que le Bloc-notes lise en UTF-8 la sortie de node
+                // Journal refait à chaque lancement (sauf une relance automatique : la fin du précédent dit pourquoi le
+                // serveur s'est arrêté) ; UTF-8 avec BOM, pour que le Bloc-notes lise en UTF-8 la sortie de node
+                string quand = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
                 try
                 {
-                    File.WriteAllText(journal, "Lumen.exe : démarrage du serveur de Lumen, le " +
-                        DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + Environment.NewLine, new UTF8Encoding(true));
+                    if (garderJournal) File.AppendAllText(journal, Environment.NewLine + "Lumen.exe : relance automatique du serveur de Lumen, le " + quand + Environment.NewLine, new UTF8Encoding(false));
+                    else File.WriteAllText(journal, "Lumen.exe : démarrage du serveur de Lumen, le " + quand + Environment.NewLine, new UTF8Encoding(true));
                 }
                 catch (Exception) { } // journal pris : le serveur s'y ajoutera quand même
 
@@ -380,7 +415,8 @@ namespace Lumen.Bureau
                 // journal. Aucune console : CreateNoWindow, dont héritent node.exe et le moteur qu'il lance.
                 ProcessStartInfo psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"));
                 psi.Arguments = "/d /s /c \"\"" + Path.Combine(r.Node, "node.exe") +
-                    "\" node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port 4173 --strictPort >> \"" + journal + "\" 2>&1\"";
+                    "\" node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port " + port.ToString(CultureInfo.InvariantCulture) +
+                    " --strictPort >> \"" + journal + "\" 2>&1\"";
                 psi.WorkingDirectory = r.App;
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
@@ -388,6 +424,8 @@ namespace Lumen.Bureau
                 string chemin = psi.EnvironmentVariables["PATH"];
                 psi.EnvironmentVariables["PATH"] = r.Node + ";" + (chemin ?? "");
                 psi.EnvironmentVariables["NO_COLOR"] = "1"; // vite colore toujours sous Windows : journal sans codes ANSI
+                // Le serveur sait qu'il est suivi par cette application (relancé s'il s'arrête), et où elle est
+                psi.EnvironmentVariables["LUMEN_BUREAU"] = Application.ExecutablePath;
                 try
                 {
                     serveur = Process.Start(psi);
@@ -414,10 +452,101 @@ namespace Lumen.Bureau
                 p.EnableRaisingEvents = true;
                 p.Exited += delegate
                 {
-                    SurUi(delegate { if (!quitte && !enDemarrage) icone.Text = "Lumen : serveur arrêté"; });
+                    SurUi(delegate { ServeurArrete(p); });
                 };
             }
             catch (Exception) { }
+        }
+
+        // Le serveur s'est arrêté sans « Quitter Lumen » (plantage, processus tué) : relancé si l'accès distant est activé,
+        // pour que le téléphone ou le Mac le retrouvent sans personne devant l'écran (fil de l'interface)
+        void ServeurArrete(Process p)
+        {
+            if (quitte) return;
+            lock (verrou)
+                if (serveur != p) return; // déjà remplacé
+            if (enDemarrage) return; // pendant un démarrage : Preparer le voit, FinDemarrage décide
+            PlanifierRelance("le serveur s'est arrêté de lui-même (code " + CodeDeSortie(p) + ")");
+        }
+
+        // Relance dans 10 s si l'accès distant est activé, 5 fois en 15 min au plus (une relance qui échoue compte aussi) ;
+        // chaque décision est notée dans le journal (fil de l'interface)
+        void PlanifierRelance(string raison)
+        {
+            if (quitte) return;
+            string quand = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            if (!AccesDistantActif())
+            {
+                icone.Text = "Lumen : serveur arrêté";
+                Journaliser("Lumen.exe : " + raison + ", le " + quand + " ; accès distant désactivé : pas de relance.");
+                return;
+            }
+            DateTime maintenant = DateTime.UtcNow;
+            relances.RemoveAll(delegate(DateTime t) { return maintenant - t > RelancesFenetre; });
+            if (relances.Count >= RelancesMax)
+            {
+                icone.Text = "Lumen : serveur arrêté";
+                Journaliser("Lumen.exe : " + raison + ", le " + quand + " ; " + RelancesMax + " relances en " +
+                    RelancesFenetre.TotalMinutes + " min : plus de relance automatique.");
+                icone.ShowBalloonTip(15000, "Lumen : serveur arrêté",
+                    Court("Le serveur de Lumen s'arrête sans cesse : il n'est plus relancé. Journal : " + journal), ToolTipIcon.Warning);
+                return;
+            }
+            relances.Add(maintenant);
+            icone.Text = "Lumen : relance du serveur…";
+            Journaliser("Lumen.exe : " + raison + ", le " + quand + " ; accès distant activé : relance dans " + (RelanceMs / 1000) + " s.");
+            if (minuterieRelance == null)
+            {
+                minuterieRelance = new System.Windows.Forms.Timer();
+                minuterieRelance.Interval = RelanceMs;
+                minuterieRelance.Tick += delegate
+                {
+                    minuterieRelance.Stop();
+                    if (quitte) return;
+                    relanceEnCours = true;
+                    lock (verrou) garderJournal = true;
+                    Demarrer(null); // rien si un autre serveur répond déjà (« lumen » dans un terminal, par exemple)
+                };
+            }
+            minuterieRelance.Stop();
+            minuterieRelance.Start();
+        }
+
+        static string CodeDeSortie(Process p)
+        {
+            try { return p.ExitCode.ToString(CultureInfo.InvariantCulture); }
+            catch (Exception) { return "?"; } // serveur repris d'une instance précédente : code inconnu
+        }
+
+        // Accès distant activé dans les Réglages : « "actif": true » dans <LUMEN_ETAT_DIR, sinon ~\.lumen>\distant\etat.json
+        // (écrit par agent/distant.ts)
+        static bool AccesDistantActif()
+        {
+            try
+            {
+                string profil = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                string dossier = Environment.GetEnvironmentVariable("LUMEN_ETAT_DIR");
+                if (string.IsNullOrEmpty(dossier)) dossier = Path.Combine(profil, ".lumen");
+                else if (dossier == "~" || dossier.StartsWith("~/") || dossier.StartsWith(@"~\")) dossier = profil + dossier.Substring(1);
+                string texte = File.ReadAllText(Path.Combine(Path.Combine(dossier, "distant"), "etat.json"), Encoding.UTF8);
+                return Regex.IsMatch(texte, "\"actif\"\\s*:\\s*true");
+            }
+            catch (Exception)
+            {
+                return false; // pas d'état : l'accès n'a jamais été activé
+            }
+        }
+
+        void Journaliser(string ligne)
+        {
+            try { File.AppendAllText(journal, ligne + Environment.NewLine, new UTF8Encoding(false)); }
+            catch (Exception) { }
+        }
+
+        // Texte d'une bulle : Windows en coupe la fin au-delà de 255 caractères
+        static string Court(string texte)
+        {
+            return texte.Length <= 250 ? texte : texte.Substring(0, 249) + "…";
         }
 
         // serveur.pid : le serveur lancé par une instance précédente, s'il tourne encore (même numéro, même heure de
@@ -450,11 +579,11 @@ namespace Lumen.Bureau
         }
 
         // Réponse HTTP correcte de http://127.0.0.1:4173 (comme la fonction Up de lumen.ps1)
-        static bool Repond(int ms)
+        bool Repond(int ms)
         {
             try
             {
-                HttpWebRequest requete = (HttpWebRequest)WebRequest.Create(Adresse + "/");
+                HttpWebRequest requete = (HttpWebRequest)WebRequest.Create(adresse + "/");
                 requete.Proxy = null; // jamais de proxy pour 127.0.0.1 (ni sa détection, qui peut prendre des secondes)
                 requete.Timeout = ms;
                 requete.ReadWriteTimeout = ms;
@@ -502,7 +631,7 @@ namespace Lumen.Bureau
             try
             {
                 ProcessStartInfo psi = new ProcessStartInfo(navigateur,
-                    "--app=" + Adresse + " --user-data-dir=\"" + profil + "\" --no-first-run --no-default-browser-check");
+                    "--app=" + adresse + " --user-data-dir=\"" + profil + "\" --no-first-run --no-default-browser-check");
                 psi.UseShellExecute = false;
                 psi.WorkingDirectory = Path.GetDirectoryName(navigateur);
                 Natif.AllowSetForegroundWindow(Natif.ASFW_ANY); // la nouvelle fenêtre peut passer devant
@@ -590,13 +719,13 @@ namespace Lumen.Bureau
             try
             {
                 Natif.AllowSetForegroundWindow(Natif.ASFW_ANY);
-                ProcessStartInfo psi = new ProcessStartInfo(Adresse);
+                ProcessStartInfo psi = new ProcessStartInfo(adresse);
                 psi.UseShellExecute = true; // navigateur par défaut
                 using (Process.Start(psi)) { }
             }
             catch (Exception e)
             {
-                Avertir("Impossible d'ouvrir le navigateur : " + e.Message + "\n\nAdresse de Lumen : " + Adresse,
+                Avertir("Impossible d'ouvrir le navigateur : " + e.Message + "\n\nAdresse de Lumen : " + adresse,
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
@@ -612,7 +741,14 @@ namespace Lumen.Bureau
 
         // ── Démarrer avec Windows ────────────────────────────────────────────────
 
+        // Coché si Lumen démarre avec Windows d'une façon ou de l'autre : valeur Run posée ici, ou raccourci du dossier
+        // Démarrage posé par les Réglages (« Démarrer Lumen avec Windows », agent/demarrage.ts)
         static bool DemarrageActif()
+        {
+            return RegistreDemarrage() || File.Exists(CheminRaccourciDemarrage());
+        }
+
+        static bool RegistreDemarrage()
         {
             try
             {
@@ -625,15 +761,28 @@ namespace Lumen.Bureau
             }
         }
 
-        // HKCU\…\Run, valeur « Lumen » : serveur seulement à l'ouverture de session (--arriere-plan), sans fenêtre
+        static string CheminRaccourciDemarrage()
+        {
+            try { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), RaccourciDemarrage); }
+            catch (Exception) { return ""; }
+        }
+
+        // HKCU\…\Run, valeur « Lumen » : serveur seulement à l'ouverture de session (--arriere-plan), sans fenêtre. Décocher
+        // retire aussi le raccourci des Réglages : c'est la même option
         void BasculerDemarrage()
         {
             try
             {
+                bool actif = DemarrageActif();
                 using (RegistryKey k = Registry.CurrentUser.CreateSubKey(CleDemarrage))
                 {
-                    if (k.GetValue(ValeurDemarrage) != null) k.DeleteValue(ValeurDemarrage, false);
+                    if (actif) k.DeleteValue(ValeurDemarrage, false);
                     else k.SetValue(ValeurDemarrage, "\"" + Application.ExecutablePath + "\" --arriere-plan", RegistryValueKind.String);
+                }
+                if (actif)
+                {
+                    string raccourci = CheminRaccourciDemarrage();
+                    if (raccourci.Length > 0 && File.Exists(raccourci)) File.Delete(raccourci);
                 }
             }
             catch (Exception e)
@@ -655,6 +804,7 @@ namespace Lumen.Bureau
                 p = serveur;
                 serveur = null;
             }
+            if (minuterieRelance != null) minuterieRelance.Stop();
             icone.Visible = false;
             if (p != null && !Termine(p))
             {
@@ -727,12 +877,15 @@ namespace Lumen.Bureau
     // Où sont l'application et node.exe : Lumen.ini (écrit par install.ps1), sinon à côté de Lumen.exe, sinon le PATH
     sealed class Reglages
     {
+        public const int PortDefaut = 4173;
         public string App; // dossier de l'application (package.json, node_modules, dist)
         public string Node; // dossier de node.exe, ou null s'il est introuvable
+        public int Port; // port du serveur de Lumen (port=, 4173 par défaut)
 
         public static Reglages Lire(string dossierLumen)
         {
             string app = null, node = null;
+            int port = PortDefaut;
             string ini = Path.Combine(dossierLumen, "Lumen.ini");
             try
             {
@@ -747,12 +900,18 @@ namespace Lumen.Bureau
                         string valeur = ligne.Substring(egal + 1).Trim();
                         if (cle == "app") app = valeur;
                         else if (cle == "node") node = valeur;
+                        else if (cle == "port")
+                        {
+                            int p;
+                            if (int.TryParse(valeur, NumberStyles.None, CultureInfo.InvariantCulture, out p) && p > 1023 && p < 65536) port = p;
+                        }
                     }
             }
             catch (Exception) { } // illisible : valeurs par défaut
             Reglages r = new Reglages();
             r.App = string.IsNullOrEmpty(app) ? Path.Combine(dossierLumen, "app") : app;
             r.Node = TrouverNode(node, dossierLumen);
+            r.Port = port;
             return r;
         }
 
