@@ -12,6 +12,7 @@ import { VpnView } from './views/VpnView'
 import { ProjectsView } from './views/ProjectsView'
 import { Logo } from './components/ui'
 import { fetchHardware, isLowMemory } from './lib/hardware'
+import { preparerALOuverture } from './chat'
 
 export default function App() {
   const hydrated = useStore((s) => s.hydrated)
@@ -27,6 +28,31 @@ export default function App() {
       () => {},
     )
   }, [])
+
+  // Ouverture de Lumen : le moteur prépare le modèle choisi (chat.ts, preparerALOuverture). Une fois quand la page
+  // devient visible pour la première fois (pas pendant une ouverture de session, fenêtre cachée), puis à chaque fois que
+  // l'application de bureau ramène sa fenêtre (« lumen:ouverture »). La liste des modèles doit être connue.
+  useEffect(() => {
+    if (!hydrated) return
+    let fait = false
+    const essayer = () => {
+      if (document.visibilityState !== 'visible') return
+      const r = useStore.getState().runtime
+      if (r.connected !== true || !r.models.length) return
+      fait = true
+      void preparerALOuverture()
+    }
+    const premiereFois = () => !fait && essayer()
+    const desabonner = useStore.subscribe(premiereFois)
+    document.addEventListener('visibilitychange', premiereFois)
+    window.addEventListener('lumen:ouverture', essayer)
+    premiereFois()
+    return () => {
+      desabonner()
+      document.removeEventListener('visibilitychange', premiereFois)
+      window.removeEventListener('lumen:ouverture', essayer)
+    }
+  }, [hydrated])
 
   // État du runtime : modèles chargés toutes les 4 s, liste complète toutes les 30 s.
   useEffect(() => {

@@ -1,6 +1,7 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { thinkModeOf, toast, useStore, type Attachment, type Conversation, type Message, type Project, type Stats, type ToolCall } from './store'
-import { draftOptions, isPcModel, ollama, type ApiMessage, type ApiToolCall, type ModelInfo } from './lib/ollama'
+import { draftOptions, isApiModel, isPcModel, isRemoteModel, ollama, type ApiMessage, type ApiToolCall, type ModelInfo } from './lib/ollama'
+import { notifier } from './lib/notifications'
 import { formatCtx, isChatModel, prettyName, sameModel, supportsThinking, supportsTools, supportsVision } from './lib/models'
 import {
   agentInfo, agentSystemPrompt, callTool, CLIENT_TOOLS, LAB_TOOL_NAMES, LAB_TOOLS, labSystemPrompt, needsApproval, parseTextToolCalls, TOOL_NAMES, TOOLS, turnContext, WEB_TOOL_NAMES, WEB_TOOLS, webSystemPrompt,
@@ -553,10 +554,12 @@ function stepSignature(convId: string, msgId: string): string {
 async function runClientTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
   if (name === 'system_info') {
     const hw = await fetchHardware()
-    // Les modèles du PC distant tournent sur le PC : listés à part, sans les juger d'après la mémoire de cet ordinateur
-    const tous = useStore.getState().runtime.models.filter((m) => !isPcModel(m.name))
+    // Les modèles du PC distant et ceux en ligne ne tournent pas ici : listés à part, sans les juger d'après la mémoire
+    // de cet ordinateur
+    const tous = useStore.getState().runtime.models.filter((m) => !isRemoteModel(m.name))
     const models = tous.filter(isChatModel)
     const surPc = useStore.getState().runtime.models.filter((m) => isPcModel(m.name) && isChatModel(m))
+    const enLigne = useStore.getState().runtime.models.filter((m) => isApiModel(m.name) && isChatModel(m))
     const lim = fluidLimit(hw)
     const pref = useStore.getState().modelVariant
     const deja = (c: (typeof CATALOG)[number]) => (catalogueInstalle(c, tous) ? ' — déjà installé' : '')
@@ -570,6 +573,9 @@ async function runClientTool(name: string, args: Record<string, unknown>): Promi
         ? models.map((m) => `- ${prettyName(m.name)} [${m.name}] (${GiB(m.size).toFixed(1)} Go) : ${FIT_INFO[fitOf(memoryGB(m), hw)].label}`)
         : ['- aucun']),
       ...(surPc.length ? ['', 'Sur le PC distant jumelé (ils tournent sur le PC, pas sur cette machine) :', ...surPc.map((m) => `- ${prettyName(m.name)} [${m.name}] (${GiB(m.size).toFixed(1)} Go)`)] : []),
+      ...(enLigne.length
+        ? ['', 'En ligne, avec la clé d’API de l’utilisateur (ils tournent chez le fournisseur, qui reçoit les messages et les facture) :', ...enLigne.slice(0, 40).map((m) => `- ${prettyName(m.name)} [${m.name}]`)]
+        : []),
       '',
       `Préférence de l'utilisateur : versions ${VARIANT_LABEL[pref].toLowerCase()}s.`,
       ...(['standard', 'uncensored'] as Variant[]).flatMap((v) => [
@@ -680,6 +686,11 @@ async function generate(convId: string, opts?: { think?: boolean }) {
     }
   } finally {
     controllers.delete(convId)
+    // Réponse finie (ou arrêtée par une erreur) alors que Lumen n'est pas sous les yeux : notification du système
+    if (!ctrl.signal.aborted) {
+      const fin = useStore.getState().conversations[convId]?.messages.at(-1)
+      notifier(convId, fin?.error || fin?.overflow ? 'erreur' : 'prete')
+    }
     // Arrêté avant d'avoir lu des messages en attente : ils reviennent dans la zone de saisie
     const unread = takeQueue(convId)
     if (unread.length) {
@@ -738,6 +749,7 @@ async function executeTools(convId: string, msgId: string, signal: AbortSignal) 
       (dyn === 'command' ? !allowed.includes(call.name) : dyn ? false : needsApproval(call.name, call.args, cwd, info.home, allowed))
     if (approve) {
       patch(call.id, { status: 'pending', needsApproval: true })
+      notifier(convId, 'accord')
       const d = await waitDecision(call.id, signal)
       if (d === 'deny') {
         patch(call.id, { status: 'denied', needsApproval: false, output: signal.aborted ? "Arrêté par l'utilisateur." : "Refusé par l'utilisateur." })
@@ -906,12 +918,13 @@ let warmingKey = '' // préchauffage en cours
  * Mesuré sur Qwen3.8 27B (Mac M5) : 1er message en mode Agent 34 s → 0,8 s si la saisie a laissé le temps de tout lire ;
  * envoyé plus tôt, le préchauffage est interrompu et ce qu'il a déjà lu reste acquis.
  */
-export async function prewarm(text: string) {
+export async function prewarm(text: string, o: { ouverture?: boolean } = {}) {
   const s = useStore.getState()
   const model = s.selectedModel
   const info = s.runtime.models.find((m) => m.name === model)
   const conv = s.activeId ? s.conversations[s.activeId] : undefined
-  if (!model || !info || !text.trim() || (conv && s.streaming[conv.id])) return
+  if (!model || !info || (!text.trim() && !o.ouverture) || (conv && s.streaming[conv.id])) return
+  if (isApiModel(model)) return // modèle en ligne : un préchauffage serait facturé
   // Mêmes modes que ceux qu'activera l'envoi (autoEnableTools)
   const auto = s.autoTools && supportsTools(info)
   const lab = s.labMode || (auto && wantsLab(text))
@@ -944,6 +957,27 @@ export async function prewarm(text: string) {
   })
   if (warmingKey === key) warmingKey = ''
   if (ok) warmedKey = key // interrompu ou en erreur : sera refait à la prochaine frappe
+}
+
+/**
+ * Lumen s'ouvre (la page devient visible pour la première fois, ou l'application de bureau ramène sa fenêtre : évènement
+ * « lumen:ouverture ») : le moteur démarre et charge le modèle choisi, consignes et conversation ouverte déjà lues, pour
+ * que le premier message parte tout de suite. Réglage store.autoStart (« Préparer le modèle dès l'ouverture de Lumen »,
+ * activé par défaut). Rien si un modèle est déjà en mémoire (jamais deux à la fois), si le modèle choisi est sur le PC
+ * distant ou n'est pas installé, ou s'il est trop lourd pour cette machine. Il se décharge ensuite comme d'habitude
+ * (30 min sans servir, sauf « Toujours prêt »).
+ */
+export async function preparerALOuverture() {
+  const s = useStore.getState()
+  if (!s.autoStart || s.runtime.connected !== true || s.runtime.running.length) return
+  const info = s.runtime.models.find((m) => m.name === s.selectedModel)
+  if (!info || isRemoteModel(info.name) || !isChatModel(info)) return
+  try {
+    if (fitOf(memoryGB(info), await fetchHardware()) === 'lourd') return
+  } catch {
+    return
+  }
+  await prewarm('', { ouverture: true })
 }
 
 async function runGeneration(convId: string, signal: AbortSignal, opts?: { think?: boolean }): Promise<{ msgId: string; calls: ToolCall[] }> {

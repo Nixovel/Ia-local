@@ -1,5 +1,5 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
-import { PC_PREFIX, type ModelInfo } from './ollama'
+import { API_PREFIX, PC_PREFIX, type ModelInfo } from './ollama'
 
 export type Tone = 'neutral' | 'accent' | 'success' | 'info' | 'violet' | 'danger'
 
@@ -67,6 +67,7 @@ export function retenirTitres(liste: { name: string; titre: string }[]) {
 export function retenirModeles(models: ModelInfo[]) {
   let change = false
   for (const m of models) {
+    if (m.titre) titres.set(m.name, m.titre) // nom donné par le moteur (modèles en ligne)
     if (m.identifiant && origines.get(m.name) !== m.identifiant) {
       origines.set(m.name, m.identifiant)
       change = true
@@ -94,6 +95,8 @@ export function prettyName(name: string): string {
   }
   const titre = titres.get(name)
   if (titre) return titre
+  // Modèle en ligne pas encore listé : son identifiant chez le fournisseur
+  if (name.startsWith(API_PREFIX)) return `En ligne · ${name.slice(API_PREFIX.length).split('/').slice(1).join('/') || name}`
   const origine = origines.get(name)
   if (origine) return lisible(origine)
   return /^(?:lumen|strata)\//.test(name) ? depuisNomMoteur(name) : lisible(name)

@@ -3,7 +3,7 @@ import { useMemo, useRef, useState } from 'react'
 import { Box, Check, ChevronRight, Search } from 'lucide-react'
 import { useStore } from '../store'
 import { capabilityTags, formatCtx, isChatModel, isGiantModel, prettyName } from '../lib/models'
-import { isPcModel, type ModelInfo } from '../lib/ollama'
+import { isApiModel, isPcModel, isRemoteModel, type ModelInfo } from '../lib/ollama'
 import { FIT_INFO, fitHint, fitOf, memoryGB, useHardware } from '../lib/hardware'
 import { LetterTile, Tag, useClickOutside } from './ui'
 import { MemoireBadge } from './MemoireMoteur'
@@ -19,7 +19,7 @@ export function ModelPicker({ placement = 'down', onClose }: { placement?: 'up' 
   const ref = useRef<HTMLDivElement>(null)
   useClickOutside(ref, onClose)
 
-  const { inMemory, installed, onPc } = useMemo(() => {
+  const { inMemory, installed, onPc, online } = useMemo(() => {
     const query = q.trim().toLowerCase()
     const list = models
       .filter(isChatModel)
@@ -28,8 +28,10 @@ export function ModelPicker({ placement = 'down', onClose }: { placement?: 'up' 
     return {
       // En mémoire : ici ou sur le PC distant (« PC · … »)
       inMemory: list.filter((m) => loaded.has(m.name)),
-      installed: list.filter((m) => !loaded.has(m.name) && !isPcModel(m.name)),
+      installed: list.filter((m) => !loaded.has(m.name) && !isRemoteModel(m.name)),
       onPc: list.filter((m) => !loaded.has(m.name) && isPcModel(m.name)),
+      // En ligne (Claude, GPT…) : chez le fournisseur, avec la clé de l'utilisateur
+      online: list.filter((m) => isApiModel(m.name)),
     }
   }, [models, running, q])
 
@@ -55,9 +57,14 @@ export function ModelPicker({ placement = 'down', onClose }: { placement?: 'up' 
             {t.label}
           </Tag>
         ))}
-        {isGiantModel(m) && !isPcModel(m.name) && <MemoireBadge />}
-        {/* Mémoire de CET ordinateur : sans objet pour un modèle qui tourne sur le PC distant */}
-        {hw && !isPcModel(m.name) && fitOf(memoryGB(m), hw) !== 'fluide' && (
+        {isGiantModel(m) && !isRemoteModel(m.name) && <MemoireBadge />}
+        {isApiModel(m.name) && (
+          <span title={`Tourne chez ${m.en_ligne?.nom ?? 'le fournisseur'} : vos messages lui sont envoyés, et il les facture.`}>
+            <Tag tone="info">En ligne</Tag>
+          </span>
+        )}
+        {/* Mémoire de CET ordinateur : sans objet pour un modèle qui tourne sur le PC distant ou en ligne */}
+        {hw && !isRemoteModel(m.name) && fitOf(memoryGB(m), hw) !== 'fluide' && (
           <span title={fitHint(fitOf(memoryGB(m), hw), hw)}>
             <Tag tone={FIT_INFO[fitOf(memoryGB(m), hw)].tone}>{FIT_INFO[fitOf(memoryGB(m), hw)].label}</Tag>
           </span>
@@ -71,17 +78,19 @@ export function ModelPicker({ placement = 'down', onClose }: { placement?: 'up' 
     <div ref={ref} className={`popover model-picker ${placement}`} role="dialog" aria-label="Choisir un modèle">
       <div className="mp-search">
         <Search size={14} className="muted" />
-        <input autoFocus placeholder="Rechercher un modèle local…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <input autoFocus placeholder={online.length ? 'Rechercher un modèle…' : 'Rechercher un modèle local…'} value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
       <div className="mp-list">
         {!connected && <p className="mp-empty">Le moteur de Lumen ne répond pas. Relancez Lumen (« lumen » ou « npm run dev »).</p>}
-        {connected && !inMemory.length && !installed.length && !onPc.length && <p className="mp-empty">Aucun modèle trouvé.</p>}
+        {connected && !inMemory.length && !installed.length && !onPc.length && !online.length && <p className="mp-empty">Aucun modèle trouvé.</p>}
         {inMemory.length > 0 && <div className="overline mp-group">En mémoire</div>}
         {inMemory.map(row)}
         {installed.length > 0 && <div className="overline mp-group">Installés</div>}
         {installed.map(row)}
         {onPc.length > 0 && <div className="overline mp-group">Sur le PC distant</div>}
         {onPc.map(row)}
+        {online.length > 0 && <div className="overline mp-group">En ligne · les messages partent chez le fournisseur</div>}
+        {online.map(row)}
       </div>
       <button
         type="button"

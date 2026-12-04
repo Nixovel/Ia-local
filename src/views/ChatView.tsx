@@ -1,5 +1,5 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
-import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import {
   Brain, Check, ChevronDown, ChevronRight, Code, FileCode, FileText, FolderInput, FolderKanban, Gauge, Globe, Mail, Monitor, Palette, PanelLeft,
   PanelRight, ScanLine, Settings, Share, ShieldCheck, Terminal, TriangleExclamationPoint, Upload, WifiOff, Zap,
@@ -9,12 +9,14 @@ import { addFiles, addScreenCapture } from '../chat'
 import { canPreview, conversationFiles, type CodeFile } from '../lib/codeblocks'
 import { compact, fr, momentOfDay } from '../lib/format'
 import { formatCtx, prettyName, type Tone } from '../lib/models'
-import { isPcModel } from '../lib/ollama'
+import { isApiModel, isPcModel } from '../lib/ollama'
 import { basename, downloadText } from '../lib/files'
 import { langLabel } from '../lib/highlight'
 import { Composer } from '../components/Composer'
 import { ModelPicker } from '../components/ModelPicker'
 import { MessageView } from '../components/Message'
+import { Deroule, etapesDuTour } from '../components/Deroule'
+import { RobotAccueil } from '../components/Robot'
 import { FilePanel } from '../components/FilePanel'
 import { isSvgCode } from '../components/SvgImage'
 import { VoiceDock } from '../components/VoiceDock'
@@ -130,13 +132,20 @@ export function ChatView() {
   )
 }
 
+/** Modèle en ligne choisi (« api/… ») : le nom de son fournisseur, sinon null. */
+const fournisseurEnLigne = (s: ReturnType<typeof useStore.getState>) =>
+  isApiModel(s.selectedModel) ? (s.runtime.models.find((m) => m.name === s.selectedModel)?.en_ligne?.nom ?? 'le fournisseur') : null
+
 function PrivacyNote() {
   const web = useStore((s) => s.webSearch)
   const surPc = useStore((s) => isPcModel(s.selectedModel))
+  const enLigne = useStore(fournisseurEnLigne)
   return (
     <div className="footnote">
-      {web ? <Globe size={12} strokeWidth={1.6} /> : <ShieldCheck size={12} strokeWidth={1.6} />}
-      {surPc
+      {web || enLigne ? <Globe size={12} strokeWidth={1.6} /> : <ShieldCheck size={12} strokeWidth={1.6} />}
+      {enLigne
+        ? `Modèle en ligne chez ${enLigne} — vos messages, images et résultats d’outils lui sont envoyés, et il les facture. Les actions (Agent, fichiers, labos) restent sur cet ordinateur.`
+        : surPc
         ? `Modèle de votre PC distant — vos messages ne vont qu’à lui (connexion chiffrée, certificat épinglé)${web ? ' ; les recherches web passent par Internet' : ''}.`
         : web
           ? 'Modèles 100 % locaux — seules les recherches web et la météo demandées par le modèle passent par Internet.'
@@ -315,6 +324,7 @@ function ProjectMenu({ conv }: { conv: Conversation }) {
 }
 
 function Thread({ conv, files }: { conv: Conversation; files: CodeFile[] }) {
+  const enCours = useStore((s) => !!s.streaming[conv.id])
   const ref = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
   const byMsg = useMemo(() => {
@@ -358,9 +368,16 @@ function Thread({ conv, files }: { conv: Conversation; files: CodeFile[] }) {
     >
       <div className="thread-inner" ref={innerRef}>
         <OfflineBanner />
-        {conv.messages.map((m, i) => (
-          <MessageView key={m.id} msg={m} convId={conv.id} files={byMsg.get(m.id)} isLast={i === conv.messages.length - 1} />
-        ))}
+        {conv.messages.map((m, i) => {
+          // Sous un message qui a fait travailler l'IA avec des outils : la vue d'ensemble animée du tour
+          const etapes = etapesDuTour(conv.messages, i)
+          return (
+            <Fragment key={m.id}>
+              <MessageView msg={m} convId={conv.id} files={byMsg.get(m.id)} isLast={i === conv.messages.length - 1} />
+              {etapes && <Deroule demande={m} etapes={etapes} enCours={enCours && !conv.messages.slice(i + 1).some((x) => x.role === 'user' && !x.midTurn)} />}
+            </Fragment>
+          )
+        })}
       </div>
     </div>
   )
@@ -380,6 +397,11 @@ function Home() {
   const voiceOn = useVoice((s) => s.phase !== 'off')
   const webSearch = useStore((s) => s.webSearch)
   const selected = useStore((s) => s.selectedModel)
+  const enLigne = useStore(fournisseurEnLigne)
+  // Le robot 3D tient la zone de saisie ; sans WebGL, l'accueil garde son logo et son titre
+  const blocSaisie = useRef<HTMLDivElement>(null)
+  const [robotOk, setRobotOk] = useState(true)
+  const sansRobot = useCallback(() => setRobotOk(false), [])
   const sidebarOpen = useStore((s) => s.sidebarOpen)
   const running = useStore((s) => s.runtime.running)
   const connected = useStore((s) => s.runtime.connected)
@@ -426,7 +448,12 @@ function Home() {
           {picker && <ModelPicker placement="down" onClose={() => setPicker(false)} />}
         </div>
         <span className="spacer" />
-        {webSearch ? (
+        {enLigne ? (
+          <span className="pill pill-info" title={`Ce modèle tourne chez ${enLigne} : vos messages lui sont envoyés, et il les facture.`}>
+            <Globe size={12} />
+            En ligne · {enLigne}
+          </span>
+        ) : webSearch ? (
           <button type="button" className="pill pill-info" onClick={() => useStore.getState().setWebSearch(false)} title="Recherche Internet activée — cliquer pour repasser hors ligne">
             <Globe size={12} />
             Recherche web
@@ -443,19 +470,30 @@ function Home() {
       <div className="home-center">
         <div className="halo" />
         <div className="home-inner">
-          <Logo size={48} glow />
-          <h1 className="display">
-            Que construit-on <em>{momentOfDay()}</em> ?
-          </h1>
-          <p className="lead">
-            {isPcModel(selected) ? 'Ce modèle tourne sur votre PC distant : vos messages ne vont qu’à lui, chiffrés.' : 'Vos modèles tournent sur cette machine. Rien ne sort, tout reste rapide.'}
+          {robotOk ? (
+            <RobotAccueil bloc={blocSaisie} surEchec={sansRobot} />
+          ) : (
+            <>
+              <Logo size={48} glow />
+              <h1 className="display">
+                Que construit-on <em>{momentOfDay()}</em> ?
+              </h1>
+            </>
+          )}
+          <p className={`lead${robotOk ? ' lead-sous' : ''}`}>
+            {enLigne
+              ? `Ce modèle tourne chez ${enLigne} : vos messages, images et résultats d’outils lui sont envoyés, et il les facture.`
+              : isPcModel(selected)
+                ? 'Ce modèle tourne sur votre PC distant : vos messages ne vont qu’à lui, chiffrés.'
+                : 'Vos modèles tournent sur cette machine. Rien ne sort, tout reste rapide.'}
           </p>
           {connected === false && (
-            <div className="home-banner">
+            <div className="home-banner" style={robotOk ? { order: -1 } : undefined}>
               <OfflineBanner />
             </div>
           )}
-          <div className="home-composer">
+          {/* Avec le robot : il est en tête, la zone de saisie juste sous ses mains, la phrase et la suite dessous */}
+          <div className="home-composer" ref={blocSaisie} style={robotOk ? { order: -1 } : undefined}>
             {voiceOn ? <VoiceDock /> : <Composer placeholder="Décrivez une tâche, collez du code ou glissez une capture d'écran…" autoFocus />}
           </div>
           <div className="chips">
@@ -517,8 +555,14 @@ function Home() {
       </div>
 
       <div className="home-foot">
-        {webSearch ? <Globe size={12} strokeWidth={1.6} /> : <ShieldCheck size={12} strokeWidth={1.6} />}
-        {isPcModel(selected) ? `Modèle du PC distant${webSearch ? ' · recherche web activée' : ''}` : webSearch ? 'Modèles locaux · recherche web activée' : 'Lumen fonctionne sans Internet'}
+        {webSearch || enLigne ? <Globe size={12} strokeWidth={1.6} /> : <ShieldCheck size={12} strokeWidth={1.6} />}
+        {enLigne
+          ? `Modèle en ligne · ${enLigne}`
+          : isPcModel(selected)
+            ? `Modèle du PC distant${webSearch ? ' · recherche web activée' : ''}`
+            : webSearch
+              ? 'Modèles locaux · recherche web activée'
+              : 'Lumen fonctionne sans Internet'}
         {selected ? ` · ${prettyName(selected)}${loaded ? ' en mémoire' : ''}` : ''}
         <span className="home-credit">
           ·{' '}

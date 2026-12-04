@@ -68,6 +68,12 @@ const STATUS: Record<ToolCall['status'], string> = {
   denied: 'Refusé',
 }
 
+/** Libellé, icône et détail d'un outil, y compris ceux fabriqués par l'IA (aussi pour la vue d'ensemble, Deroule.tsx). */
+export function toolMeta(name: string): { label: string; icon: LucideIcon; detail: (a: Record<string, unknown>) => string } {
+  const custom = META[name] ? undefined : toolboxTools().find((t) => t.name === name)
+  return META[name] ?? (custom ? { label: custom.name, icon: Wrench, detail: () => custom.description } : { label: name, icon: Code, detail: () => '' })
+}
+
 export function ToolCallView({ call, msgId }: { call: ToolCall; msgId: string }) {
   const openPanel = useStore((s) => s.openPanel)
   // Outil fabriqué par l'IA (boîte à outils) : libellé = son nom, détail = sa description.
@@ -96,7 +102,7 @@ export function ToolCallView({ call, msgId }: { call: ToolCall; msgId: string })
   const previewLines = preview.split('\n')
 
   return (
-    <div className={`tool is-${call.status}${waiting ? ' is-waiting' : ''}`}>
+    <div id={`outil-${call.id}`} className={`tool is-${call.status}${waiting ? ' is-waiting' : ''}`}>
       <button type="button" className="tool-head" onClick={() => setOpen((v) => !v)} aria-expanded={open} disabled={waiting}>
         <span className="tool-icon">
           <meta.icon size={14} strokeWidth={1.7} />

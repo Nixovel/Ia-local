@@ -1,0 +1,354 @@
+/* Lumen — © 2026 Nixovel. Tous droits réservés. Vue d'ensemble du travail de l'IA (Deroule.tsx) : un graphe façon
+   workflow sur fond pointillé, blocs aux coins arrondis, liens courbes et lueurs qui filent vers l'étape en cours.
+   Orange : en cours · vert d'eau : fait · ambre : attend votre accord · rouge : erreur. */
+
+.deroule {
+  margin: 4px 0 16px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+.deroule.is-vivant {
+  border-color: rgba(255, 138, 76, 0.22);
+}
+
+.deroule-tete {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 12px;
+  background: none;
+  border: 0;
+  color: var(--text-primary);
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+.deroule-tete:hover {
+  background: var(--bg-hover);
+}
+.deroule-tete .caption {
+  min-width: 0;
+}
+.deroule-chevron {
+  flex: none;
+  color: var(--text-tertiary);
+  transition: transform 0.2s ease;
+}
+.deroule-chevron.is-open {
+  transform: rotate(180deg);
+}
+.deroule-puce {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+}
+.deroule-puce.is-actif {
+  background: #ff8a4c;
+  animation: deroule-pouls 1.6s ease-out infinite;
+}
+.deroule-puce.is-accord {
+  background: #fbbf24;
+  animation: deroule-pouls-ambre 1.6s ease-out infinite;
+}
+.deroule-puce.is-fait {
+  background: #2dd4bf;
+}
+
+/* La toile : défile de côté, suit l'étape en cours */
+.deroule-vue {
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-top: 1px solid var(--border-subtle);
+  scrollbar-width: thin;
+  background:
+    radial-gradient(ellipse 60% 90% at 20% 0%, rgba(255, 122, 69, 0.07), transparent 70%),
+    radial-gradient(ellipse 50% 80% at 90% 100%, rgba(45, 212, 191, 0.05), transparent 70%),
+    radial-gradient(circle, rgba(255, 255, 255, 0.07) 1px, transparent 1.3px) 0 0 / 18px 18px,
+    #0a0a0d;
+}
+.deroule-toile {
+  position: relative;
+  margin: 0 auto; /* graphe court : centré ; long : il défile */
+}
+.deroule-liens {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+
+/* Liens */
+.deroule-lien {
+  fill: none;
+  stroke: #34343e;
+  stroke-width: 1.5;
+  transition: stroke 0.4s ease;
+}
+.deroule-lien.is-attente {
+  stroke: #2a2a33;
+  stroke-dasharray: 3 5;
+}
+.deroule-lien.is-fait {
+  stroke: rgba(45, 212, 191, 0.38);
+}
+.deroule-lien.is-actif {
+  stroke: rgba(255, 138, 76, 0.4);
+}
+.deroule-lien.is-accord {
+  stroke: rgba(251, 191, 36, 0.4);
+}
+.deroule-lien.is-erreur,
+.deroule-lien.is-refuse {
+  stroke: rgba(248, 113, 113, 0.35);
+}
+
+/* Lueurs : un trait court qui file le long du lien (longueur du chemin ramenée à 100) */
+.deroule-comete {
+  fill: none;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-dasharray: 16 220;
+  stroke-dashoffset: 16;
+}
+.deroule-comete.is-actif {
+  stroke: #ffc49a;
+  filter: drop-shadow(0 0 2px #ff7a45) drop-shadow(0 0 7px rgba(255, 122, 69, 0.85));
+  animation: deroule-comete 1.5s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+.deroule-comete.is-accord {
+  stroke: #fde68a;
+  filter: drop-shadow(0 0 2px #fbbf24) drop-shadow(0 0 7px rgba(251, 191, 36, 0.75));
+  animation: deroule-comete 2.2s ease-in-out infinite;
+}
+.deroule-comete.is-fait {
+  stroke: #b8fbef;
+  filter: drop-shadow(0 0 2px #2dd4bf) drop-shadow(0 0 7px rgba(45, 212, 191, 0.8));
+  animation: deroule-comete 0.9s ease-out 1 both;
+}
+@keyframes deroule-comete {
+  from {
+    stroke-dashoffset: 16;
+  }
+  to {
+    stroke-dashoffset: -104;
+  }
+}
+
+/* Blocs */
+.deroule-bloc {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--text-primary);
+  font: inherit;
+  cursor: default;
+  animation: deroule-apparait 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.deroule-bloc.is-outil {
+  cursor: pointer;
+}
+.deroule-bloc.is-outil:hover .deroule-carre {
+  transform: translateY(-1px);
+}
+.deroule-carre {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  border-radius: 14px;
+  color: #c9c9d6;
+  background: linear-gradient(160deg, #24242c, #15151a);
+  border: 1px solid #363642;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 8px 20px rgba(0, 0, 0, 0.5);
+  transition:
+    border-color 0.35s ease,
+    color 0.35s ease,
+    transform 0.2s ease;
+}
+/* Les deux « ports » d'un bloc, comme dans un éditeur de workflow */
+.deroule-carre::before,
+.deroule-carre::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  margin-top: -3.5px;
+  border-radius: 50%;
+  background: #3e3e4a;
+  border: 1.5px solid #0a0a0d;
+  transition: background 0.35s ease;
+}
+.deroule-carre::before {
+  left: -5px;
+}
+.deroule-carre::after {
+  right: -5px;
+}
+.deroule-titre {
+  margin-top: 9px;
+  max-width: 100%;
+  font-size: 12px;
+  font-weight: 500;
+  color: #e4e4ea;
+}
+.deroule-detail {
+  max-width: 100%;
+  margin-top: 1px;
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+}
+
+.deroule-bloc.is-actif .deroule-carre {
+  color: #ffd6ba;
+  border-color: #ff8a4c;
+  background: linear-gradient(160deg, #3d2417, #1d130e);
+  animation: deroule-lueur 1.6s ease-in-out infinite;
+}
+.deroule-bloc.is-actif .deroule-titre {
+  color: #ffd6ba;
+}
+.deroule-bloc.is-actif .deroule-carre::before,
+.deroule-bloc.is-actif .deroule-carre::after {
+  background: #ff8a4c;
+}
+.deroule-bloc.is-fait .deroule-carre {
+  color: #c4f8ee;
+  border-color: rgba(45, 212, 191, 0.45);
+  animation: deroule-fini 0.9s ease-out 1;
+}
+.deroule-bloc.is-fait .deroule-carre::before,
+.deroule-bloc.is-fait .deroule-carre::after {
+  background: #2dd4bf;
+}
+.deroule-bloc.is-accord .deroule-carre {
+  color: #fde68a;
+  border-color: #fbbf24;
+  background: linear-gradient(160deg, #3b3013, #1c170b);
+  animation: deroule-lueur-ambre 2s ease-in-out infinite;
+}
+.deroule-bloc.is-accord .deroule-titre {
+  color: #fde68a;
+}
+.deroule-bloc.is-erreur .deroule-carre {
+  color: #fecaca;
+  border-color: rgba(248, 113, 113, 0.7);
+}
+.deroule-bloc.is-refuse .deroule-carre,
+.deroule-bloc.is-attente .deroule-carre {
+  opacity: 0.5;
+}
+
+.deroule-badge {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid #0a0a0d;
+  color: #0a0a0d;
+}
+.is-fait > .deroule-carre .deroule-badge {
+  background: #2dd4bf;
+}
+.is-erreur > .deroule-carre .deroule-badge {
+  background: #f87171;
+}
+.is-refuse > .deroule-carre .deroule-badge {
+  background: #6b6b76;
+}
+.is-accord > .deroule-carre .deroule-badge {
+  background: #fbbf24;
+}
+
+@keyframes deroule-lueur {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px rgba(255, 138, 76, 0.2),
+      0 0 16px rgba(255, 122, 69, 0.3),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px rgba(255, 138, 76, 0.5),
+      0 0 34px rgba(255, 122, 69, 0.65),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+}
+@keyframes deroule-lueur-ambre {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px rgba(251, 191, 36, 0.2),
+      0 0 14px rgba(251, 191, 36, 0.25);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px rgba(251, 191, 36, 0.5),
+      0 0 30px rgba(251, 191, 36, 0.55);
+  }
+}
+@keyframes deroule-fini {
+  0% {
+    box-shadow:
+      0 0 0 1px rgba(45, 212, 191, 0.6),
+      0 0 30px rgba(45, 212, 191, 0.6);
+  }
+  100% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.06),
+      0 8px 20px rgba(0, 0, 0, 0.5);
+  }
+}
+@keyframes deroule-apparait {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes deroule-pouls {
+  0% {
+    box-shadow: 0 0 0 0 rgba(255, 138, 76, 0.55);
+  }
+  100% {
+    box-shadow: 0 0 0 8px rgba(255, 138, 76, 0);
+  }
+}
+@keyframes deroule-pouls-ambre {
+  0% {
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.55);
+  }
+  100% {
+    box-shadow: 0 0 0 8px rgba(251, 191, 36, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .deroule-bloc,
+  .deroule-carre,
+  .deroule-puce,
+  .deroule-comete {
+    animation: none !important;
+  }
+  .deroule-comete {
+    display: none;
+  }
+}

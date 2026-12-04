@@ -1,0 +1,24 @@
+/* Lumen — © 2026 Nixovel. Tous droits réservés. Le robot 3D de l'accueil (Robot.tsx) : un espace au-dessus de la zone
+   de saisie ; la toile déborde vers le bas sur son bord haut, où passent les doigts, et ne capte aucun clic. */
+.robot-accueil {
+  position: relative;
+  width: 100%;
+  height: 250px;
+  flex: none;
+  order: -2;
+}
+.robot-toile {
+  position: absolute;
+  left: 50%;
+  top: -40px;
+  transform: translateX(-50%);
+  width: min(960px, 100vw);
+  height: 360px;
+  pointer-events: none;
+  z-index: 5;
+}
+/* Sous la zone de saisie, la phrase sur la confidentialité, plus discrète */
+.lead.lead-sous {
+  margin-top: 14px;
+  font-size: 13px;
+}

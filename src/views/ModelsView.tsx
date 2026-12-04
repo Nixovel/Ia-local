@@ -5,7 +5,7 @@ import {
   Search, Sparkles, Square, Target, Trash, X, Zap, type LucideIcon,
 } from 'lucide-react'
 import { thinkModeOf, toast, useStore } from '../store'
-import { isPcModel, isStrataModel, ollama, type ModelInfo, type RunningModel } from '../lib/ollama'
+import { isPcModel, isRemoteModel, isStrataModel, ollama, type ModelInfo, type RunningModel } from '../lib/ollama'
 import { PcDistantVue } from '../components/PcDistant'
 import { useMemoireMoteur } from '../lib/moteurMemoire'
 import { MemoireBadge, MemoireBascule } from '../components/MemoireMoteur'
@@ -37,8 +37,9 @@ export function ModelsView() {
 
   const running = useMemo(() => new Map(runtime.running.map((r) => [r.name, r])), [runtime.running])
   const q = filter.trim().toLowerCase()
-  // Les modèles du PC distant (« pc/… ») ont leur onglet : ni dans la liste, ni dans le disque, ni dans la mémoire d'ici
-  const locaux = runtime.models.filter((m) => !isPcModel(m.name))
+  // Les modèles du PC distant (« pc/… ») ont leur onglet, ceux en ligne (« api/… ») leurs Réglages : ni dans la liste,
+  // ni dans le disque, ni dans la mémoire d'ici
+  const locaux = runtime.models.filter((m) => !isRemoteModel(m.name))
   const chargesIci = runtime.running.filter((r) => !isPcModel(r.name))
   const models = locaux.filter((m) => !q || m.name.toLowerCase().includes(q) || prettyName(m.name).toLowerCase().includes(q))
   // Espace occupé par les modèles du moteur : une fois chaque fichier (un alias, comme « mon-ia », ne prend rien en plus ;

@@ -18,6 +18,8 @@ import { Button, IconButton, Logo, useArmed, useClickOutside } from './ui'
 import { LabSettings } from './LabSettings'
 import { AccesDistantSection } from './AccesDistant'
 import { PcDistantSection } from './PcDistant'
+import { ApiEnLigneSection } from './ApiEnLigne'
+import { autorisation, demanderAutorisation } from '../lib/notifications'
 
 export function SettingsDialog() {
   const count = useStore((s) => s.order.length)
@@ -48,6 +50,16 @@ export function SettingsDialog() {
       (e: Error) => toast(`Recherche web : ${e.message}`, 'danger'),
     )
   const autoTools = useStore((s) => s.autoTools)
+  const notifyDone = useStore((s) => s.notifyDone)
+  const autoStart = useStore((s) => s.autoStart)
+  const [permNotif, setPermNotif] = useState(autorisation)
+  // Activer demande l'autorisation du navigateur (sur ce clic : c'est exigé) ; déjà actif sans autorisation : la demande
+  const basculerNotif = async () => {
+    if (notifyDone && permNotif !== 'a-demander') return useStore.getState().setNotifyDone(false)
+    useStore.getState().setNotifyDone(true)
+    await demanderAutorisation()
+    setPermNotif(autorisation())
+  }
   const approveAll = useStore((s) => s.approveAll)
   const vp = useStore((s) => s.voice)
   const hw = useHardware()
@@ -123,6 +135,8 @@ export function SettingsDialog() {
         <AccesDistantSection />
 
         <PcDistantSection />
+
+        <ApiEnLigneSection />
 
         <section className="dialog-section">
           <label className="label" htmlFor="agent-cwd">
@@ -344,6 +358,38 @@ export function SettingsDialog() {
               <span className="caption muted">Une petite bulle propose un autre modèle quand il est plus fort pour votre demande (frontend, code…).</span>
             </span>
             <span className={`switch${suggestOn ? ' is-on' : ''}`}>
+              <i />
+            </span>
+          </button>
+          <button type="button" className="toggle-row" onClick={() => useStore.getState().setAutoStart(!autoStart)} aria-pressed={autoStart}>
+            <span className="toggle-text">
+              <span className="label-sm">Préparer le modèle dès l’ouverture de Lumen</span>
+              <span className="caption muted">
+                {autoStart
+                  ? 'Le moteur démarre et charge le modèle choisi dès que Lumen s’ouvre : le premier message part tout de suite. Il se décharge après 30 min sans servir (sauf « Toujours prêt »). Jamais deux modèles à la fois, ni un modèle trop lourd.'
+                  : 'Désactivé : le moteur démarre au premier message (15 s à une minute la première fois).'}
+              </span>
+            </span>
+            <span className={`switch${autoStart ? ' is-on' : ''}`}>
+              <i />
+            </span>
+          </button>
+          <button type="button" className="toggle-row" onClick={() => void basculerNotif()} aria-pressed={notifyDone && permNotif === 'accordee'}>
+            <span className="toggle-text">
+              <span className="label-sm">Me prévenir quand une réponse est prête</span>
+              <span className="caption muted">
+                {!notifyDone
+                  ? 'Désactivé : aucune notification.'
+                  : permNotif === 'accordee'
+                    ? 'Une notification du système quand une réponse est prête ou qu’une action attend votre accord, si Lumen n’est pas au premier plan. Le texte de la réponse n’y apparaît pas.'
+                    : permNotif === 'a-demander'
+                      ? 'Cliquez pour autoriser les notifications de Lumen dans ce navigateur.'
+                      : permNotif === 'refusee'
+                        ? 'Notifications bloquées pour cette page : autorisez-les dans les réglages du navigateur (icône à gauche de l’adresse), puis rouvrez Lumen.'
+                        : 'Ce navigateur ne sait pas afficher de notifications.'}
+              </span>
+            </span>
+            <span className={`switch${notifyDone && permNotif === 'accordee' ? ' is-on' : ''}`}>
               <i />
             </span>
           </button>

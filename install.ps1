@@ -8,7 +8,7 @@
 #
 #  Étapes : machine → Lumen → Node.js (portable, sans droits admin) → moteur de Lumen (Python portable et ggml, sur le
 #           processeur) → modèle conseillé pour ce PC (la seule question : tapez « oui ») → dépendances et construction
-#           → téléchargement du modèle → vérification → raccourcis → lancement.
+#           → téléchargement du modèle → vérification → application de bureau et raccourcis → lancement.
 #  Le modèle conseillé dépend de la mémoire et de la place sur le disque : le plus capable qui reste fluide sur le
 #  processeur, dans une famille que le moteur lit sous Windows (catalogue de Lumen : src\lib\catalogue-moteur.json,
 #  conseil : scripts\conseil-modele.mjs, comme install.sh). « liste » ou un numéro en choisit un autre. Il est téléchargé
@@ -585,14 +585,101 @@ if ((Test-Path $doctor) -and (Has node)) {
   Would 'node scripts/doctor.mjs --quiet (tout vérifier)'
 }
 
-# ── 9. Commande « lumen » et raccourcis ───────────────────────────────────────
+# ── 9. Commande « lumen », application de bureau et raccourcis ─────────────────
 $launcher = Join-Path $LumenHome 'lumen.ps1'
+# Application de bureau (bureau\windows\Lumen.cs) : Lumen dans sa propre fenêtre (Edge en mode application), une icône
+# près de l'horloge, le serveur sans console. Compilée ici par le compilateur C# du .NET Framework 4 livré avec Windows
+# 10 et 11 (rien n'est téléchargé) en $LumenHome\Lumen.exe, avec son icône Lumen.ico et Lumen.ini (où sont Lumen et
+# Node.js). Sans ce compilateur, les raccourcis gardent l'ancien lanceur (lumen.ps1). La commande « lumen » ne change pas.
+$Bureau = Join-Path $LumenHome 'Lumen.exe'
+$IconeBureau = Join-Path $LumenHome 'Lumen.ico'
+$SourceBureau = Join-Path $AppDir 'bureau\windows\Lumen.cs'
+$Csc = @('Framework64', 'Framework') | ForEach-Object { Join-Path $env:SystemRoot "Microsoft.NET\$_\v4.0.30319\csc.exe" } |
+  Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+$AppliBureau = $false
+
+# Compile Lumen.cs vers $sortie, avec l'icône $ico si elle est donnée ; vrai si la compilation a réussi
+function Build-Bureau([string]$sortie, [string]$ico, [string]$journal) {
+  $arguments = @('/nologo', '/target:winexe', '/optimize+', '/codepage:65001', '/utf8output', "/out:$sortie",
+    '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll')
+  if ($ico) { $arguments += "/win32icon:$ico" }
+  $arguments += $SourceBureau
+  Remove-Item -LiteralPath $sortie -Force -ErrorAction SilentlyContinue
+  return (((Invoke-Journal $Csc $arguments $journal) -eq 0) -and (Test-Path -LiteralPath $sortie))
+}
+
+# Lance un programme et attend sa fin (un programme à fenêtres n'est pas attendu par PowerShell) ; son code de sortie
+function Invoke-Attente([string]$exe, [string]$arguments) {
+  try {
+    $psi = New-Object Diagnostics.ProcessStartInfo($exe, $arguments)
+    $psi.UseShellExecute = $false
+    $p = [Diagnostics.Process]::Start($psi)
+    if (-not $p.WaitForExit(60000)) { return -1 }
+    return $p.ExitCode
+  } catch { return -1 }
+}
+
+# Vrai si Lumen.exe est prêt (compilé maintenant, ou celui d'une installation précédente si la compilation échoue)
+function Install-Bureau {
+  if (-not (Test-Path -LiteralPath $SourceBureau)) {
+    Warn "Application de bureau introuvable ($SourceBureau) : Lumen garde l'ancien lanceur."
+    return $false
+  }
+  if (-not $Csc) {
+    Warn "Compilateur C# du .NET Framework 4 introuvable : Lumen garde l'ancien lanceur (une fenêtre PowerShell et le navigateur)."
+    return $false
+  }
+  $journal = Join-Path $LumenHome 'bureau-compilation.log'
+  Set-Content -LiteralPath $journal -Value '' -Encoding UTF8
+  $nouveau = "$Bureau.nouveau"
+  $avecIcone = "$Bureau.icone"
+  if (-not (Build-Bureau $nouveau '' $journal)) {
+    Remove-Item -LiteralPath $nouveau -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $Bureau) { Warn "La compilation de l'application de bureau a échoué (voir $journal) : la précédente est gardée."; return $true }
+    Warn "La compilation de l'application de bureau a échoué (voir $journal) : Lumen garde l'ancien lanceur."
+    return $false
+  }
+  # L'icône est dessinée par Lumen.exe lui-même (--ecrire-icone), puis intégrée au programme (deuxième compilation)
+  $code = Invoke-Attente $nouveau "--ecrire-icone `"$IconeBureau`""
+  if ($code -eq 0 -and (Test-Path -LiteralPath $IconeBureau)) {
+    if (Build-Bureau $avecIcone $IconeBureau $journal) {
+      try { Move-Item -LiteralPath $avecIcone -Destination $nouveau -Force -ErrorAction Stop } catch { } # sinon : sans icône intégrée
+    }
+    Remove-Item -LiteralPath $avecIcone -Force -ErrorAction SilentlyContinue
+  } else {
+    Warn "L'icône de Lumen n'a pas pu être écrite ($IconeBureau) : les raccourcis prennent celle du programme."
+  }
+  # Lumen.exe déjà en marche : Windows refuse de l'effacer mais permet de le renommer ; il finit sa course, le nouveau
+  # sert dès le prochain lancement. Les anciens renommés partent à l'installation suivante.
+  Get-ChildItem -LiteralPath $LumenHome -Filter 'Lumen.exe.ancien-*' -ErrorAction SilentlyContinue |
+    Remove-Item -Force -ErrorAction SilentlyContinue
+  try {
+    if (Test-Path -LiteralPath $Bureau) {
+      try { Remove-Item -LiteralPath $Bureau -Force -ErrorAction Stop }
+      catch { Rename-Item -LiteralPath $Bureau -NewName ('Lumen.exe.ancien-' + [guid]::NewGuid().ToString('N').Substring(0, 8)) -ErrorAction Stop }
+    }
+    Move-Item -LiteralPath $nouveau -Destination $Bureau -ErrorAction Stop
+  } catch {
+    Remove-Item -LiteralPath $nouveau -Force -ErrorAction SilentlyContinue
+    Warn "Lumen.exe ne peut pas être remplacé : fermez Lumen (icône près de l'horloge, « Quitter Lumen »), puis relancez l'installation."
+    return (Test-Path -LiteralPath $Bureau)
+  }
+  Ok "Application de bureau : $Bureau (sa fenêtre, une icône près de l'horloge, le serveur sans console)"
+  return $true
+}
+
 if ($env:LUMEN_NO_SHORTCUTS -ne '1') {
-  Step 'Raccourcis'
+  Step 'Application de bureau et raccourcis'
   if ($DryRun) {
     Would "écrirait la commande $LumenHome\lumen.cmd (lancer, « lumen modele », « lumen doctor », « lumen update »)"
     Would "ajouterait $LumenHome au PATH de votre compte (une seule fois)"
-    Would 'créerait les raccourcis « Lumen » du Menu Démarrer et du Bureau'
+    if ($Csc) {
+      Would "compilerait l'application de bureau (bureau\windows\Lumen.cs) en $Bureau avec $Csc, puis écrirait son icône $IconeBureau et $LumenHome\Lumen.ini"
+      Would 'créerait les raccourcis « Lumen » du Menu Démarrer et du Bureau, vers Lumen.exe'
+    } else {
+      Would "garderait l'ancien lanceur : compilateur C# du .NET Framework 4 introuvable"
+      Would 'créerait les raccourcis « Lumen » du Menu Démarrer et du Bureau'
+    }
   } else {
     $nodeBin = Split-Path (Get-Command node).Source
     # Modèle sans expansion (@' '@) : les variables du lanceur restent intactes, seuls les __CHAMPS__ sont remplacés
@@ -626,18 +713,31 @@ node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port 4173 --strict
       [Environment]::SetEnvironmentVariable('Path', ($userPath.TrimEnd(';') + ";$LumenHome"), 'User')
     }
 
-    # Raccourcis Menu Démarrer et Bureau
+    # Application de bureau : où sont Lumen et Node.js (les mêmes que lumen.ps1), puis le programme et son icône
+    @('# Lumen.exe (application de bureau) : où sont Lumen et Node.js. Écrit par install.ps1.', "app=$AppDir", "node=$nodeBin") |
+      Set-Content -LiteralPath (Join-Path $LumenHome 'Lumen.ini') -Encoding UTF8
+    $AppliBureau = Install-Bureau
+
+    # Raccourcis Menu Démarrer et Bureau : l'application de bureau, sinon l'ancien lanceur
     $shell = New-Object -ComObject WScript.Shell
     foreach ($dir in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop'))) {
       $lnk = $shell.CreateShortcut((Join-Path $dir 'Lumen.lnk'))
-      $lnk.TargetPath = 'powershell.exe'
-      $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$launcher`""
-      $lnk.WorkingDirectory = $AppDir
-      $lnk.WindowStyle = 7 # réduite
+      if ($AppliBureau) {
+        $lnk.TargetPath = $Bureau
+        $lnk.Arguments = ''
+        $lnk.WorkingDirectory = $LumenHome
+        $lnk.WindowStyle = 1 # normale (Lumen.exe n'a pas de fenêtre à lui : celle de Lumen est dans Edge)
+        if (Test-Path -LiteralPath $IconeBureau) { $lnk.IconLocation = "$IconeBureau,0" } else { $lnk.IconLocation = "$Bureau,0" }
+      } else {
+        $lnk.TargetPath = 'powershell.exe'
+        $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$launcher`""
+        $lnk.WorkingDirectory = $AppDir
+        $lnk.WindowStyle = 7 # réduite
+      }
       $lnk.Description = "Lumen - interface pour vos modèles d'IA locaux"
       $lnk.Save()
     }
-    Ok 'Raccourcis : Menu Démarrer et Bureau'
+    if ($AppliBureau) { Ok 'Raccourcis : Menu Démarrer et Bureau (application de bureau)' } else { Ok 'Raccourcis : Menu Démarrer et Bureau' }
   }
 }
 
@@ -651,6 +751,8 @@ if ($DryRun) {
     Info 'Ajouter un modèle : « lumen modele » (le modèle conseillé pour ce PC), ou dans Lumen, page Modèles.'
   }
   if ($env:LUMEN_NO_LAUNCH -ne '1' -and $env:LUMEN_NO_SHORTCUTS -ne '1') {
-    & powershell -NoProfile -ExecutionPolicy Bypass -File $launcher
+    # Application de bureau : sa fenêtre s'ouvre dès que le serveur répond, et ce terminal peut être fermé
+    if ($AppliBureau) { Start-Process -FilePath $Bureau }
+    else { & powershell -NoProfile -ExecutionPolicy Bypass -File $launcher }
   }
 }

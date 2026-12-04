@@ -35,6 +35,10 @@ export type ModelInfo = {
   system?: string
   /** Autre nom du même fichier (« mon-ia » sur celui de WhiteRabbitNeo) : le modèle qu'il double. */
   alias_de?: string
+  /** Nom à afficher donné par le moteur (modèles en ligne : « Anthropic · Claude Opus 5.5 »). */
+  titre?: string
+  /** Modèle en ligne (agent/api-en-ligne.ts) : son fournisseur, chez qui partent les messages. */
+  en_ligne?: { fournisseur: string; nom: string }
 }
 
 export type RunningModel = {
@@ -124,23 +128,32 @@ export type PullProgress = {
  *  - Strata, « strata/… » sous /strata, seulement s'il est installé à part (modèles géants) ; sa liste peut manquer ;
  *  - un PC distant jumelé (agent/pc-distant.ts), « pc/lumen/… » sous /pc : les modèles du moteur de Lumen d'un autre
  *    ordinateur, par le réseau (à la maison ou par Internet). Sa liste peut manquer (aucun PC jumelé) ; PC injoignable :
- *    sa dernière liste reste, ses requêtes échouent avec un message clair.
+ *    sa dernière liste reste, ses requêtes échouent avec un message clair ;
+ *  - les modèles en ligne (agent/api-en-ligne.ts), « api/<fournisseur>/… » sous /api-en-ligne : Claude, GPT, Gemini…
+ *    avec la clé de l'utilisateur. Ils ne tournent PAS ici : chaque message part chez le fournisseur, qui le facture.
+ *    Jamais chargés ni préchauffés (un préchauffage serait facturé). Liste vide sans clé.
  * Lumen démarre leurs processus au premier message et les arrête après inactivité.
  */
 export const STRATA_PREFIX = 'strata/'
 export const LUMEN_ENGINE_PREFIX = 'lumen/'
 export const PC_PREFIX = 'pc/'
+export const API_PREFIX = 'api/'
 const LUMEN_BASE = '/lumen'
 export const LOCAL_ENGINES = [
   { prefix: LUMEN_ENGINE_PREFIX, base: LUMEN_BASE, name: 'le moteur de Lumen' },
   { prefix: STRATA_PREFIX, base: '/strata', name: 'Strata' },
   { prefix: PC_PREFIX, base: '/pc', name: 'le PC distant' },
+  { prefix: API_PREFIX, base: '/api-en-ligne', name: 'les modèles en ligne' },
 ] as const
 const engineOf = (model?: string) => LOCAL_ENGINES.find((e) => model?.startsWith(e.prefix))
 export const isStrataModel = (model?: string) => !!model?.startsWith(STRATA_PREFIX)
 export const isLumenEngineModel = (model?: string) => !!model?.startsWith(LUMEN_ENGINE_PREFIX)
 /** Modèle du PC distant (« pc/lumen/… ») : il tourne sur le PC, pas sur cet ordinateur. */
 export const isPcModel = (model?: string) => !!model?.startsWith(PC_PREFIX)
+/** Modèle en ligne (« api/<fournisseur>/… ») : il tourne chez le fournisseur, les messages partent chez lui. */
+export const isApiModel = (model?: string) => !!model?.startsWith(API_PREFIX)
+/** Modèle qui ne tourne pas sur cet ordinateur (PC distant, en ligne) : ni sa mémoire, ni son disque ne comptent ici. */
+export const isRemoteModel = (model?: string) => isPcModel(model) || isApiModel(model)
 /** Chemin du moteur qui sert `model` : le sien d'après son préfixe, sinon celui du moteur de Lumen. */
 const baseFor = (model?: string) => engineOf(model)?.base ?? LUMEN_BASE
 
@@ -234,6 +247,7 @@ export const ollama = {
 
   /** Charge le modèle en mémoire (son processus démarre) sans rien générer, avec le contexte qu'utiliseront les réponses. */
   load: async (model: string, keep_alive: string | number = KEEP_ALIVE) => {
+    if (isApiModel(model)) return { done: true } // rien à charger ici
     const t = await traitsOf(model)
     const options = { ...loadOptionsOf(t), num_ctx: await stableCtx(model, STABLE_CTX, t) }
     return json('/api/generate', { method: 'POST', body: JSON.stringify({ model, keep_alive, options }) }, model)
@@ -287,6 +301,7 @@ export const ollama = {
    * `chat` l'interrompt. Renvoie false s'il a été interrompu ou a échoué.
    */
   async prewarm(req: ChatRequest): Promise<boolean> {
+    if (isApiModel(req.model)) return false // chez un fournisseur en ligne, un préchauffage serait facturé
     warming?.abort()
     const ctl = new AbortController()
     warming = ctl

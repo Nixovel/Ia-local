@@ -777,7 +777,7 @@ raccourcis() {
   if [ "$DRY" = 1 ]; then
     would "écrirait la commande $LUMEN_HOME/bin/lumen (lancer, « lumen modele », « lumen doctor », « lumen update »)"
     would "ajouterait $LUMEN_HOME/bin au PATH (ligne « # lumen-path » dans ~/.zshrc ou ~/.bashrc, une seule fois)"
-    if [ "$OS" = darwin ]; then would "créerait l'application ~/Applications/Lumen.app"; else would "ajouterait Lumen au menu des applications"; fi
+    if [ "$OS" = darwin ]; then would "construirait l'application de bureau ~/Applications/Lumen.app (bureau/mac : sa fenêtre, une icône dans la barre des menus ; sinon un lanceur qui ouvre le navigateur)"; else would "ajouterait Lumen au menu des applications"; fi
     return 0
   fi
   mkdir -p "$LUMEN_HOME/bin"
@@ -800,6 +800,8 @@ case "\${1:-}" in
   doctor) exec node scripts/doctor.mjs ;;
   *) echo "Commandes : lumen, lumen modele, lumen doctor, lumen update"; exit 1 ;;
 esac
+# Application de bureau installée (bureau/mac) : c'est elle qui lance Lumen, dans sa fenêtre
+if [ "$OS" = darwin ] && grep -q LumenAdresse "\$HOME/Applications/Lumen.app/Contents/Info.plist" 2>/dev/null; then exec open "\$HOME/Applications/Lumen.app"; fi
 up() { curl -fsS --max-time 2 "\$1" >/dev/null 2>&1; }
 openurl() { if [ "$OS" = darwin ]; then open "\$1"; else (xdg-open "\$1" >/dev/null 2>&1 &); fi; }
 if up "\$URL"; then openurl "\$URL"; exit 0; fi # déjà lancé
@@ -824,8 +826,16 @@ LAUNCHER
   done
 
   if [ "$OS" = darwin ]; then
-    # Petite application « Lumen » dans ~/Applications (Launchpad, Spotlight, Dock)
     local APP="$HOME/Applications/Lumen.app"
+    # Application de bureau (bureau/mac/Lumen.swift, compilée ici, sans rien télécharger) : sa fenêtre, une icône dans la
+    # barre des menus, aucun terminal ; elle lance et arrête le serveur elle-même
+    if bash "$APP_DIR/bureau/mac/construire.sh" --app "$APP" --dossier "$APP_DIR" --node "$NODE_BIN" --journal "$LUMEN_HOME/lumen.log" \
+      >/dev/null 2>"$LUMEN_HOME/bureau.log"; then
+      ok "Application de bureau : ~/Applications/Lumen.app (Spotlight : « Lumen » ; icône dans la barre des menus)"
+      return 0
+    fi
+    warn "Application de bureau non construite ($(tail -1 "$LUMEN_HOME/bureau.log" 2>/dev/null)) : Lumen s'ouvrira dans le navigateur"
+    # Repli : petite application « Lumen » qui lance la commande lumen (Launchpad, Spotlight, Dock)
     mkdir -p "$APP/Contents/MacOS"
     cat >"$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

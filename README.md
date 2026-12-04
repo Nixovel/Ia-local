@@ -128,7 +128,7 @@ L'installateur explique chaque étape en français :
 3. Il prépare **le moteur de Lumen** (Python et ses bibliothèques de calcul) dans le dossier de Lumen.
 4. Il **propose un modèle d'IA adapté** à votre mémoire, avec sa taille. Rien n'est téléchargé avant que vous tapiez
    **« oui »**. C'est la seule question.
-5. Il vérifie que tout marche, crée la commande `lumen` et une icône Lumen, puis **ouvre Lumen** dans votre navigateur.
+5. Il vérifie que tout marche, crée la commande `lumen` et **l'application Lumen**, puis l'ouvre.
 
 Vous pouvez le relancer autant de fois que vous voulez : ce qui est en place est gardé, et un téléchargement
 interrompu reprend là où il s'était arrêté.
@@ -157,16 +157,19 @@ tourner y sont marqués « bientôt ». Les cartes graphiques arrivent par les m
   <img src="docs/images/bienvenue.png" alt="Bienvenue dans Lumen : la machine est reconnue et un pack de modèles adaptés est proposé" width="85%">
 </p>
 
-1. À la fin de l'installation, Lumen s'ouvre dans votre navigateur, à l'adresse **http://127.0.0.1:4173**. Cette
-   adresse n'existe que sur votre ordinateur : personne d'autre n'y a accès.
+1. À la fin de l'installation, Lumen s'ouvre **dans sa propre fenêtre** (sur Mac : l'application Lumen, avec son icône
+   dans la barre des menus). Il est aussi dans votre navigateur, à l'adresse **http://127.0.0.1:4173**. Cette adresse
+   n'existe que sur votre ordinateur : personne d'autre n'y a accès.
 2. Lumen reconnaît votre machine et **propose un pack de modèles** qui y tournent bien, en version standard ou non
    censurée. Vous pouvez aussi passer et choisir plus tard.
-3. Écrivez votre premier message. **La première fois**, le moteur démarre et charge le modèle : comptez de 15 secondes
-   à une minute. Ensuite, les réponses arrivent tout de suite.
-4. Pour **rouvrir Lumen** : tapez `lumen` dans un nouveau terminal, ou ouvrez l'application **Lumen** (Spotlight ou
-   Launchpad sur Mac ; l'icône du Bureau ou du menu Démarrer sous Windows).
-5. Pour **fermer Lumen** : fermez sa fenêtre de terminal (ou Ctrl + C). Le moteur s'arrête avec lui et rend sa
-   mémoire. Il s'arrête aussi tout seul après 30 minutes sans servir.
+3. **Dès que Lumen s'ouvre, le moteur démarre et prépare le modèle choisi** : le temps d'écrire votre premier message,
+   il est prêt. (Réglages → « Préparer le modèle dès l'ouverture de Lumen » ; jamais deux modèles à la fois, ni un
+   modèle trop lourd pour votre machine.)
+4. **Fermer la fenêtre** ne coupe rien : Lumen reste dans la barre des menus, la réponse en cours continue, et une
+   notification vous prévient quand elle est prête. **« Quitter Lumen »** (menu de l'icône, ou ⌘Q) arrête tout et le
+   moteur rend sa mémoire. Sans servir, le modèle se décharge de lui-même après 30 minutes.
+5. Pour **rouvrir Lumen** : l'application **Lumen** (Spotlight, Launchpad, Dock, ou l'icône de la barre des menus), ou
+   `lumen` dans un terminal. Elle peut aussi s'ouvrir avec le Mac : menu de l'icône → « Ouvrir au démarrage du Mac ».
 
 | Commande | À quoi elle sert |
 |---|---|
@@ -381,8 +384,10 @@ et pourquoi un fichier est refusé.
 <details>
 <summary><b>La première réponse met du temps.</b></summary>
 
-C'est normal : le moteur démarre et charge le modèle (de 15 secondes à une minute). Les réponses suivantes arrivent tout
-de suite, et une longue conversation reprend en moins de deux secondes.
+Lumen prépare le modèle dès son ouverture : s'il vient de s'ouvrir, attendez quelques secondes que le moteur ait
+fini de le charger (de 15 secondes à une minute selon le modèle). Si vous avez coupé « Préparer le modèle dès
+l'ouverture de Lumen » (Réglages), c'est le premier message qui le charge. Ensuite, les réponses arrivent tout de suite,
+et une longue conversation reprend en moins de deux secondes.
 
 </details>
 
@@ -447,6 +452,7 @@ place, ils sont gros. Sous Windows, supprimez le dossier `%LOCALAPPDATA%\Lumen` 
 - 🛠️ [**Développement**](docs/developpement.md) : développer Lumen, options de l'installateur, réglages avancés,
   organisation du code.
 - 🖥️ [**PC distant**](docs/pc-distant.md) : se servir d'un PC comme serveur, à la maison ou dehors (Internet, Tor).
+- 🌐 [**Modèles en ligne**](docs/api-en-ligne.md) : Claude, GPT, Gemini… avec votre clé d'API, à côté des modèles locaux (vos messages partent alors chez le fournisseur).
 - 🧠 [**Le moteur**](moteur/README.md) : mesures, formats, organisation.
 - 🪟 [**Le moteur sur PC**](moteur/docs/multiplateforme.md) : Windows et Linux, cartes graphiques.
 

@@ -158,6 +158,8 @@ type Persisted = {
   labMode: boolean // labos isolés Linux / Windows / Android où l'IA teste des programmes (option « Labo »)
   userCity: string // ville par défaut pour la météo ('' = demander)
   autoTools: boolean // active tout seul Agent / Web selon la demande (« ouvre… », « cherche… »)
+  notifyDone: boolean // notification du système quand une réponse est prête (ou une action attend), Lumen pas au premier plan
+  autoStart: boolean // à l'ouverture de Lumen, le moteur démarre et charge le modèle choisi (chat.ts, preparerALOuverture)
   approveAll: boolean // « Tout autoriser » : les actions de l'agent passent sans validation (désactivé par défaut)
   voice: VoicePrefs // conversation vocale : voix, reconnaissance, débit, langue
   draft: { text: string; attachments: Attachment[] } // le texte en cours survit à un rechargement (pas les pièces jointes)
@@ -222,6 +224,8 @@ export type State = Persisted & {
   setLabMode: (on: boolean) => void
   setUserCity: (city: string) => void
   setAutoTools: (on: boolean) => void
+  setNotifyDone: (on: boolean) => void
+  setAutoStart: (on: boolean) => void
   setApproveAll: (on: boolean) => void
   setVoicePrefs: (patch: Partial<VoicePrefs>) => void
   setModelStrengths: (model: string, list: Strength[] | null) => void
@@ -240,7 +244,7 @@ const STORE_KEY = 'lumen'
 /** Réglages copiés sur le disque et repris par une page qui n'a encore rien (autre port, navigateur nettoyé). */
 const REGLAGES = [
   'selectedModel', 'modelSettings', 'sidebarOpen', 'agentMode', 'agentCwd', 'suggestModels', 'handoffMode', 'modelVariant',
-  'webSearch', 'labMode', 'userCity', 'autoTools', 'approveAll', 'voice', 'modelStrengths', 'onboarded',
+  'webSearch', 'labMode', 'userCity', 'autoTools', 'approveAll', 'voice', 'modelStrengths', 'onboarded', 'notifyDone', 'autoStart',
 ] as const satisfies readonly (keyof Persisted)[]
 const donneesDe = (s: Persisted): Donnees => ({
   conversations: s.conversations,
@@ -309,6 +313,8 @@ export const useStore = create<State>()(
       labMode: false,
       userCity: '',
       autoTools: true,
+      notifyDone: true,
+      autoStart: true,
       approveAll: false,
       voice: DEFAULT_VOICE_PREFS,
       modelStrengths: {},
@@ -528,6 +534,8 @@ export const useStore = create<State>()(
       setLabMode: (labMode) => set({ labMode }),
       setUserCity: (userCity) => set({ userCity: userCity.trim() }),
       setAutoTools: (autoTools) => set({ autoTools }),
+      setNotifyDone: (notifyDone) => set({ notifyDone }),
+      setAutoStart: (autoStart) => set({ autoStart }),
       setApproveAll: (approveAll) => set({ approveAll }),
       setVoicePrefs: (patch) => set((s) => ({ voice: { ...s.voice, ...patch } })),
       setModelStrengths: (model, list) =>
@@ -569,6 +577,8 @@ export const useStore = create<State>()(
         labMode: s.labMode,
         userCity: s.userCity,
         autoTools: s.autoTools,
+        notifyDone: s.notifyDone,
+        autoStart: s.autoStart,
         approveAll: s.approveAll,
         voice: s.voice,
         draft: { text: s.draft.text, attachments: [] },
