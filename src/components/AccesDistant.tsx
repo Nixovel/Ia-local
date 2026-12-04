@@ -9,7 +9,7 @@ import { Ban, Copy, Laptop, QrCode, Smartphone } from 'lucide-react'
 import { toast } from '../store'
 import { Button, StatusDot, Tag, useCopy } from './ui'
 
-type Adresse = { ip: string; type: 'reseau' | 'prive' | 'nom' | 'internet' }
+type Adresse = { ip: string; type: 'reseau' | 'prive' | 'nom' | 'internet' | 'tor' }
 type Internet = {
   demande: boolean
   box: string | null
@@ -21,6 +21,8 @@ type Internet = {
   publique: string
   ipLocale: string | null
 }
+/** Accès par Tor (service .onion, agent/tor.ts) : joignable dehors sans rien ouvrir dans la box. */
+type AccesTor = { demande: boolean; etat: 'arrete' | 'demarrage' | 'pret' | 'erreur'; progression: number; onion: string | null; erreur: string | null; installe: boolean }
 type Appareil = { id: string; nom: string; plateforme: string; ordinateur?: boolean; gestion?: boolean; cree: string; vu: string | null; ip: string | null; enLigne: boolean }
 type Ligne = { t: string; ip: string; appareil: string | null; nom?: string; methode: string; route: string; statut: number; ms: number; modele?: string; internet?: boolean }
 type Etat = {
@@ -33,6 +35,7 @@ type Etat = {
   erreur: string | null
   appareils: Appareil[]
   internet: Internet
+  tor?: AccesTor
   web: boolean
   journal: Ligne[]
 }
@@ -62,7 +65,7 @@ const quand = (iso: string | null) => {
   return new Date(iso).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })
 }
 
-const TYPES: Record<Adresse['type'], string> = { reseau: 'Wi-Fi / réseau local', prive: 'réseau privé', nom: 'nom Bonjour', internet: 'Internet' }
+const TYPES: Record<Adresse['type'], string> = { reseau: 'Wi-Fi / réseau local', prive: 'réseau privé', nom: 'nom Bonjour', internet: 'Internet', tor: 'Tor (.onion)' }
 
 /**
  * Accès depuis Internet, sans aucun service tiers : la box ouvre le port (UPnP) et donne l'adresse publique, ou
@@ -150,6 +153,56 @@ function InternetSection({ etat, surEtat }: { etat: Etat; surEtat: (e: Etat) => 
             passent. L’ordinateur doit rester allumé, sans veille. Après un changement d’adresse, ouvrez l’appli une fois à la maison.
           </p>
         </>
+      ) : null}
+    </>
+  )
+}
+
+/**
+ * Accès par Tor : un service .onion mène à cet ordinateur. Rien à ouvrir dans la box (box sans code, adresse IPv4
+ * partagée de l'opérateur) ; pour les ordinateurs jumelés (le Lumen d'un Mac), pas pour l'appli du téléphone.
+ */
+function TorSection({ etat, surEtat }: { etat: Etat; surEtat: (e: Etat) => void }) {
+  const t = etat.tor
+  const [occupe, setOccupe] = useState(false)
+  if (!t) return null
+  const basculer = async () => {
+    setOccupe(true)
+    try {
+      surEtat(await appel<Etat>('/tor', { actif: !t.demande }))
+    } catch (err) {
+      toast((err as Error).message, 'danger')
+    } finally {
+      setOccupe(false)
+    }
+  }
+  const detail = !t.demande
+    ? 'Désactivé. Pour joindre cet ordinateur de dehors sans rien régler dans la box (box sans code, adresse partagée par l’opérateur) : un ordinateur jumelé passe par le réseau Tor.'
+    : t.etat === 'pret'
+      ? `Joignable par Tor : ${t.onion ?? '…'}. Les ordinateurs jumelés l’apprennent à leur prochaine connexion à la maison.`
+      : t.etat === 'demarrage'
+        ? `Connexion au réseau Tor… ${t.progression ? `${t.progression} %` : ''}`
+        : t.etat === 'erreur'
+          ? 'Tor ne fonctionne pas (voir ci-dessous).'
+          : 'En attente : activez d’abord l’accès depuis le téléphone.'
+  return (
+    <>
+      <button type="button" className="toggle-row" onClick={() => void basculer()} aria-pressed={t.demande} disabled={occupe}>
+        <span className="toggle-text">
+          <span className="label-sm">Accès par Tor, sans toucher à la box</span>
+          <span className="caption muted">{detail}</span>
+        </span>
+        <span className={`switch${t.demande ? ' is-on' : ''}`}>
+          <i />
+        </span>
+      </button>
+      {t.demande && t.erreur ? <p className="caption danger">{t.erreur}</p> : null}
+      {t.demande ? (
+        <p className="caption muted">
+          Aucun port n’est ouvert : c’est cet ordinateur qui se connecte au réseau Tor, comme pour une page web. Seuls les ordinateurs déjà
+          jumelés passent (même jeton, même certificat épinglé) ; le jumelage reste à la maison. Plus lent qu’en direct : une à deux secondes
+          de plus avant le premier mot. Pour les ordinateurs seulement : l’appli du téléphone ne passe pas par Tor.
+        </p>
       ) : null}
     </>
   )
@@ -315,6 +368,7 @@ export function AccesDistantSection() {
                 </span>
               </button>
               <InternetSection etat={etat} surEtat={setEtat} />
+              <TorSection etat={etat} surEtat={setEtat} />
               <div className="field-row">
                 <Button icon={QrCode} onClick={() => void jumeler()}>
                   {qr ? 'Nouveau QR code' : 'Jumeler un téléphone'}
@@ -329,7 +383,7 @@ export function AccesDistantSection() {
                     <span className="label-sm">Sur l’autre ordinateur : Lumen → Réglages → « PC distant »</span>
                     <span className="caption muted">Collez-y le lien (le plus simple), ou recopiez, à la maison (même réseau que cet ordinateur) :</span>
                     <span className="mono-sm">
-                      Adresse : {ordi.adresses.filter((a) => a.type !== 'internet').map((a) => a.ip).join(' ou ') || 'aucune adresse réseau'} · port {ordi.port}
+                      Adresse : {ordi.adresses.filter((a) => a.type !== 'internet' && a.type !== 'tor').map((a) => a.ip).join(' ou ') || 'aucune adresse réseau'} · port {ordi.port}
                     </span>
                     <span className="mono-sm">
                       Code : <b>{ordi.code}</b>

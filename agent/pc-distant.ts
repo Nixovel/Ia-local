@@ -40,6 +40,12 @@
  * (une nouvelle toutes les 300 ms, ou dès qu'une échoue ; la première qui répond avec le bon certificat gagne) : à la
  * maison le Wi-Fi répond tout de suite, dehors l'adresse publique.
  *
+ * Par Tor, sans toucher à la box du PC : quand le PC a activé l'accès par Tor, il donne aussi son adresse .onion. Elle
+ * est essayée en dernier ; Lumen lance alors son propre client tor (agent/tor.ts, port SOCKS sur 127.0.0.1, dossier
+ * pc-distant/tor), arrêté après 30 min sans usage. Le certificat reste épinglé et vérifié de la même façon. Comptez
+ * 10 à 60 s pour la toute première connexion (tor rejoint son réseau, puis le service du PC), une à deux secondes
+ * ensuite pour chaque requête.
+ *
  * Fichier : <LUMEN_ETAT_DIR ou ~/.lumen>/pc-distant/pc.json (droits 600 : il contient le jeton).
  */
 import type { Connect, Plugin } from 'vite'
@@ -52,6 +58,7 @@ import path from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { ETAT_DIR } from './bibliotheque'
 import { estAdresseLocale, estLocal, nomDuPc } from './distant'
+import { connecterSocks, estOnion, lancerTor, type Tor } from './tor'
 
 const DOSSIER = path.join(ETAT_DIR, 'pc-distant')
 const FICHIER = path.join(DOSSIER, 'pc.json')
@@ -60,6 +67,10 @@ const PORT_DEFAUT = 5180
 /** Une adresse de plus essayée toutes les 300 ms tant qu'aucune n'a répondu. */
 const ETALEMENT_MS = 300
 const DELAI_CONNEXION_MS = 5000
+/** Par Tor : rejoindre le réseau (première fois), trouver le service du PC, puis TLS à travers trois relais. */
+const DELAI_ONION_MS = 60_000
+/** Client tor arrêté après ce temps sans connexion par Tor. */
+const TOR_INACTIF_MS = 30 * 60_000
 const MAX_REPONSE = 32 * 1024 * 1024
 const MAX_CORPS = 64 * 1024 * 1024
 /** Corps compressés au-delà (le PC les accepte : historique long, photos) */
@@ -99,6 +110,8 @@ type Connexion = {
   adresse: string | null
   /** Joint par Internet (pas par le réseau local). */
   internet: boolean
+  /** Joint par Tor (adresse .onion du PC). */
+  tor: boolean
   /** Temps de connexion (TCP + TLS), ms. */
   ms: number | null
   erreur: string | null
@@ -119,7 +132,7 @@ class ErreurPc extends Error {
 
 let pc: Pc | null = null
 let lecture: Promise<void> | null = null
-const connexion: Connexion = { etat: 'inconnu', adresse: null, internet: false, ms: null, erreur: null, quand: 0 }
+const connexion: Connexion = { etat: 'inconnu', adresse: null, internet: false, tor: false, ms: null, erreur: null, quand: 0 }
 
 /** Nom d'hôte : IPv4, IPv6 (sans crochets), nom de domaine. */
 const HOTE = /^(?=.{1,253}$)(?:[A-Za-z0-9-]+\.)*[A-Za-z0-9-]+$|^[0-9a-fA-F:.]{2,45}$/
@@ -191,7 +204,7 @@ function ecrireEtat(): Promise<void> {
 
 type Cible = { hote: string; port: number; cle: string }
 
-const ORDRE: Record<string, number> = { reseau: 0, lien: 1, prive: 2, nom: 3, internet: 5 }
+const ORDRE: Record<string, number> = { reseau: 0, lien: 1, prive: 2, nom: 3, internet: 5, tor: 6 }
 
 /** Adresses à essayer : la dernière qui a marché, celles du réseau local, celles ajoutées à la main, puis Internet. Une
  *  adresse peut porter son port (« hôte:port », « [IPv6]:port ») ; sinon celui du PC. */
@@ -203,7 +216,9 @@ function ciblesDe(p: Pick<Pc, 'adresses' | 'port' | 'manuelles' | 'derniere'>): 
     const cle = cleDe(c.hote, c.port)
     if (!liste.some((x) => x.cle === cle)) liste.push({ ...c, cle })
   }
-  const toutes = [...p.adresses.map((a) => ({ texte: a.ip, rang: ORDRE[a.type] ?? 4 })), ...p.manuelles.map((m) => ({ texte: m, rang: 3.5 }))]
+  // une adresse .onion passe toujours en dernier, quel que soit son type (lien, ajoutée à la main) : la plus lente
+  const rang = (texte: string, r: number) => (estOnion(lireHotePort(texte, p.port)?.hote ?? '') ? 6 : r)
+  const toutes = [...p.adresses.map((a) => ({ texte: a.ip, rang: rang(a.ip, ORDRE[a.type] ?? 4) })), ...p.manuelles.map((m) => ({ texte: m, rang: rang(m, 3.5) }))]
   if (p.derniere) ajouter(p.derniere)
   for (const a of toutes.sort((x, y) => x.rang - y.rang)) ajouter(a.texte)
   return liste.slice(0, 24)
@@ -213,30 +228,73 @@ const empreinteDe = (der: Buffer) => createHash('sha256').update(der).digest('ba
 /** Les 24 premiers chiffres hexadécimaux de l'empreinte, par groupes de 4 : comme le PC les affiche. */
 const empreinteCourte = (e: string) => (Buffer.from(e, 'base64url').toString('hex').slice(0, 24).toUpperCase().match(/.{4}/g) ?? []).join(' ')
 
+// ---------- client tor (adresses .onion) : un seul, partagé, gardé d'un rechargement de Vite à l'autre
+
+type ClientTor = { tor: Tor | null; lancement: Promise<Tor> | null; dernier: number; veille: ReturnType<typeof setInterval> | null }
+const CT = ((globalThis as Obj).__lumenPcTor ??= { tor: null, lancement: null, dernier: 0, veille: null }) as ClientTor
+
+/** Port SOCKS du client tor, lancé au besoin (prêt : connecté au réseau Tor). */
+async function socksTor(): Promise<number> {
+  CT.dernier = Date.now()
+  if (!CT.tor || CT.tor.fini) {
+    CT.lancement ??= lancerTor({ dossier: path.join(DOSSIER, 'tor'), lignes: ['SocksPort 127.0.0.1:auto ExtendedErrors', 'ClientOnly 1'], delai: DELAI_ONION_MS })
+      .then((t) => (CT.tor = t))
+      .finally(() => (CT.lancement = null))
+    await CT.lancement
+  }
+  const t = CT.tor!
+  await t.pret
+  if (!t.socks) throw new Error('Tor n’a pas ouvert son port local')
+  CT.veille ??= setInterval(() => {
+    if (Date.now() - CT.dernier < TOR_INACTIF_MS) return
+    if (CT.veille) clearInterval(CT.veille)
+    CT.veille = null
+    const ancien = CT.tor
+    CT.tor = null
+    void ancien?.arreter()
+  }, 60_000)
+  CT.veille.unref?.()
+  return t.socks
+}
+
 /** Connexion TLS à `c` ; le certificat est vérifié par `accepte` avant que le socket ne serve à quoi que ce soit. Il
- *  n'est lisible que pendant « secureConnect » (Node le libère ensuite, avec TLS 1.3) : on le rend avec le socket. */
+ *  n'est lisible que pendant « secureConnect » (Node le libère ensuite, avec TLS 1.3) : on le rend avec le socket.
+ *  Adresse .onion : par le client tor (SOCKS), délai plus long. */
 function ouvrir(c: Cible, accepte: (der: Buffer) => boolean): Promise<{ socket: TLSSocket; der: Buffer }> {
+  const onion = estOnion(c.hote)
   return new Promise((ok, ko) => {
-    // Certificat auto-signé du PC : pas d'autorité à consulter, c'est l'empreinte épinglée qui fait foi (ci-dessous)
-    const s = tls.connect({ host: c.hote, port: c.port, rejectUnauthorized: false, ...(net.isIP(c.hote) ? {} : { servername: c.hote }) })
-    const minuterie = setTimeout(() => {
-      s.destroy()
-      ko(new ErreurPc(`${c.cle} : pas de réponse`, 504, 'delai'))
-    }, DELAI_CONNEXION_MS)
-    s.once('secureConnect', () => {
+    let s: TLSSocket | null = null
+    let fini = false
+    const terminer = (e: ErreurPc | null, r?: { socket: TLSSocket; der: Buffer }) => {
+      if (fini) return
+      fini = true
       clearTimeout(minuterie)
-      const der = s.getPeerX509Certificate()?.raw
-      if (!der || !accepte(der)) {
-        s.destroy()
-        return ko(new ErreurPc(`${c.cle} : certificat différent de celui du PC`, 502, 'empreinte'))
+      if (e) {
+        s?.destroy()
+        return ko(e)
       }
-      s.setNoDelay(true)
-      ok({ socket: s, der })
-    })
-    s.on('error', (e: Error & { code?: string }) => {
-      clearTimeout(minuterie)
-      ko(new ErreurPc(`${c.cle} : ${e.code ?? e.message}`, 502, 'reseau'))
-    })
+      ok(r!)
+    }
+    const minuterie = setTimeout(() => terminer(new ErreurPc(`${c.cle} : pas de réponse${onion ? ' par Tor' : ''}`, 504, 'delai')), onion ? DELAI_ONION_MS : DELAI_CONNEXION_MS)
+    const brancher = (sock: TLSSocket) => {
+      s = sock
+      if (fini) return void sock.destroy()
+      sock.once('secureConnect', () => {
+        const der = sock.getPeerX509Certificate()?.raw
+        if (!der || !accepte(der)) return terminer(new ErreurPc(`${c.cle} : certificat différent de celui du PC`, 502, 'empreinte'))
+        sock.setNoDelay(true)
+        terminer(null, { socket: sock, der })
+      })
+      sock.on('error', (e: Error & { code?: string }) => terminer(new ErreurPc(`${c.cle} : ${e.code ?? e.message}`, 502, 'reseau')))
+    }
+    // Certificat auto-signé du PC : pas d'autorité à consulter, c'est l'empreinte épinglée qui fait foi (ci-dessus)
+    if (!onion) return brancher(tls.connect({ host: c.hote, port: c.port, rejectUnauthorized: false, ...(net.isIP(c.hote) ? {} : { servername: c.hote }) }))
+    socksTor()
+      .then((port) => connecterSocks(port, c.hote, c.port, DELAI_ONION_MS))
+      .then(
+        (brut) => (fini ? brut.destroy() : brancher(tls.connect({ socket: brut, rejectUnauthorized: false }))),
+        (e: Error) => terminer(new ErreurPc(`${c.cle} : ${e.message}`, 502, 'reseau')),
+      )
   })
 }
 
@@ -323,6 +381,12 @@ function envoyerSur(socket: TLSSocket, c: Cible, methode: string, chemin: string
   })
 }
 
+/** Par où le PC a été joint : Tor (adresse .onion, le socket local est celui de tor), sinon Internet ou la maison. */
+function joint(c: Cible, socket: TLSSocket): Pick<Connexion, 'internet' | 'tor'> {
+  if (estOnion(c.hote)) return { internet: true, tor: true }
+  return { internet: !estAdresseLocale(socket.remoteAddress ?? ''), tor: false }
+}
+
 function noter(etat: Connexion['etat'], o: Partial<Connexion> = {}) {
   Object.assign(connexion, { etat, quand: Date.now(), ...o })
 }
@@ -346,7 +410,7 @@ async function requeteSur(p: Pc, methode: string, chemin: string, corps?: unknow
     throw err
   }
   if (pc === p) {
-    noter('ok', { adresse: c.cible.cle, internet: !estAdresseLocale(c.socket.remoteAddress ?? ''), ms: c.ms, erreur: null })
+    noter('ok', { adresse: c.cible.cle, ...joint(c.cible, c.socket), ms: c.ms, erreur: null })
     if (p.derniere !== c.cible.cle) {
       p.derniere = c.cible.cle
       void ecrireEtat()
@@ -695,8 +759,14 @@ async function vue(forcer: boolean) {
           distant = r.json
           etatDistant = { quand: Date.now(), json: r.json }
           // Adresses du PC à jour (Internet comprise, quand il l'a activé) ; son nom
+          // L'adresse .onion garde le port annoncé par le PC (port virtuel de son service), même si ce Mac a été jumelé
+          // par une adresse redirigée sur un autre port
+          const portPc = Number.isInteger(r.json.port) && (r.json.port as number) > 0 && (r.json.port as number) < 65536 ? (r.json.port as number) : p.port
           const adresses = Array.isArray(r.json.adresses)
-            ? (r.json.adresses as Obj[]).filter((a) => a && typeof a.ip === 'string' && HOTE.test(a.ip)).map((a) => ({ ip: String(a.ip), type: String(a.type ?? '') })).slice(0, 12)
+            ? (r.json.adresses as Obj[])
+                .filter((a) => a && typeof a.ip === 'string' && HOTE.test(a.ip))
+                .map((a) => ({ ip: estOnion(String(a.ip)) && portPc !== p.port ? `${a.ip}:${portPc}` : String(a.ip), type: String(a.type ?? '') }))
+                .slice(0, 12)
             : []
           const nom = typeof r.json.pc === 'string' && r.json.pc ? r.json.pc.slice(0, 60) : p.nom
           // les adresses du jumelage (« lien ») que le PC ne donne pas (nom saisi, adresse par laquelle il a été joint) restent
@@ -837,7 +907,7 @@ async function jumeler(b: Obj) {
     modeles: [],
   }
   oublierListes()
-  noter('ok', { adresse: c.cible.cle, internet: !estAdresseLocale(c.socket.remoteAddress ?? ''), ms: c.ms, erreur: null })
+  noter('ok', { adresse: c.cible.cle, ...joint(c.cible, c.socket), ms: c.ms, erreur: null })
   await ecrireEtat()
   // Un PC était déjà jumelé (le même, ou un autre) : il retire l'ancien accès de cet ordinateur, s'il répond
   if (ancien && !ancien.revoque) void avant(requeteSur(ancien, 'POST', '/v1/oublier', {}).then((x) => x.resume()), 4000).catch(() => undefined)

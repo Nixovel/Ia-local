@@ -53,6 +53,34 @@ l'adresse publique dehors. Pour qu'il y ait une adresse publique, il faut, **sur
 
 Le PC doit rester allumé, sans veille, Lumen ouvert.
 
+## Dehors sans toucher à la box : Tor
+
+Si la box ne peut pas être réglée (pas ses codes, routeur géré par quelqu'un d'autre) ou si l'opérateur partage son
+adresse IPv4 (le PC reçoit une adresse 100.64.x.x), ouvrir un port ne sert à rien. L'accès par Tor passe quand même :
+c'est le PC qui se connecte au réseau Tor, comme pour une page web, et il y publie une adresse `….onion` qui mène à lui.
+Rien n'est ouvert dans la box, aucun compte, aucun service d'entreprise au milieu.
+
+1. Installer Tor (une fois) :
+   - PC Windows : le « Tor Expert Bundle » de torproject.org, décompressé dans `%LOCALAPPDATA%\Lumen\tor` (le programme
+     se retrouve dans `%LOCALAPPDATA%\Lumen\tor\tor\tor.exe`). Autre emplacement : variable `LUMEN_TOR` ;
+   - Mac : `brew install tor` (le Mac en a besoin pour joindre le PC par Tor) ;
+2. sur le PC : Réglages → Accès depuis le téléphone → **Accès par Tor, sans toucher à la box**. Lumen lance tor, crée
+   l'adresse .onion (gardée d'une fois à l'autre) et l'affiche ;
+3. ouvrir le Mac une fois à la maison après ce réglage : il apprend l'adresse .onion du PC. Dehors, il l'essaie en
+   dernier, après les adresses directes, et lance alors son propre tor (arrêté après 30 min sans usage).
+
+Vitesse : la toute première connexion prend 10 à 60 s (tor rejoint son réseau, puis trouve le PC), ensuite une à deux
+secondes de plus avant le premier mot ; le texte arrive ensuite au même rythme. Sur le Mac, l'état du PC distant
+affiche « En ligne par Tor ».
+
+Sécurité : en plus du chiffrement de Tor, c'est le même HTTPS au certificat épinglé et le même jeton par appareil.
+Tout ce qui arrive par Tor compte comme Internet : jamais de jumelage, jamais de copie de modèle. L'adresse .onion ne
+se devine pas, mais ses clés (`~/.lumen/distant/tor/service`, droits 700) sont à garder comme le jeton. Tous les
+clients Tor partagent une même adresse vue par le PC (« tor ») : 10 essais refusés en une minute bloquent Tor 15 min
+pour tout le monde. L'appli du téléphone ne passe pas par Tor.
+
+Banc d'essai, sur le vrai réseau Tor : `node --import ./scripts/ts-ext.mjs scripts/banc-tor.ts`.
+
 Risques d'un port ouvert sur Internet : le PC devient visible et sera sondé par des robots. Seuls les appareils déjà
 jumelés passent (jeton de 256 bits par appareil, HTTPS au certificat épinglé), le jumelage reste réservé au réseau
 local, chaque adresse est bloquée après des échecs répétés, et toutes les adresses Internet ensemble au-delà de 300

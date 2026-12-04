@@ -41,7 +41,7 @@ export type VuePc = {
     revoque: boolean
     empreinte_courte: string
   } | null
-  connexion: { etat: 'inconnu' | 'ok' | 'injoignable' | 'empreinte' | 'revoque'; adresse: string | null; internet: boolean; ms: number | null; erreur: string | null; quand: number }
+  connexion: { etat: 'inconnu' | 'ok' | 'injoignable' | 'empreinte' | 'revoque'; adresse: string | null; internet: boolean; tor?: boolean; ms: number | null; erreur: string | null; quand: number }
   distant: { charges: Charge[]; materiel: Materiel | null; memoire: string | null; permissions: { gestion: boolean } } | null
 }
 
@@ -76,13 +76,13 @@ function usePcDistant(intervalle: number) {
   return { vue, setVue, indispo, relire }
 }
 
-const TYPES: Record<string, string> = { reseau: 'réseau local', prive: 'réseau privé', nom: 'nom', internet: 'Internet', lien: 'lien de jumelage' }
+const TYPES: Record<string, string> = { reseau: 'réseau local', prive: 'réseau privé', nom: 'nom', internet: 'Internet', tor: 'Tor', lien: 'lien de jumelage' }
 
 function etatConnexion(v: VuePc): { tone: Tone; texte: string } {
   const c = v.connexion
   if (v.pc?.revoque || c.etat === 'revoque') return { tone: 'danger', texte: 'Le PC a retiré l’accès de cet ordinateur : jumelez-le à nouveau.' }
   if (c.etat === 'ok' && v.distant)
-    return { tone: 'success', texte: `En ligne ${c.internet ? 'par Internet' : 'à la maison'} · ${c.adresse ?? ''}${c.ms != null ? ` · connexion en ${c.ms} ms` : ''}` }
+    return { tone: 'success', texte: `En ligne ${c.tor ? 'par Tor' : c.internet ? 'par Internet' : 'à la maison'} · ${c.tor ? 'adresse .onion' : (c.adresse ?? '')}${c.ms != null ? ` · connexion en ${c.ms} ms` : ''}` }
   if (c.etat === 'empreinte' || c.etat === 'injoignable') return { tone: 'danger', texte: c.erreur ?? 'PC injoignable.' }
   return { tone: 'neutral', texte: 'Connexion au PC…' }
 }
@@ -167,8 +167,9 @@ export function PcDistantSection() {
                 </span>
               ))}
               <span className="caption muted">
-                Dehors : activez « Accès depuis Internet » sur le PC ; ses adresses publiques arrivent ici d’elles-mêmes à la prochaine connexion
-                à la maison. Sinon, ajoutez son adresse publique ou son nom de domaine (suivi de « :port » si la box redirige un autre port).
+                Dehors : activez « Accès depuis Internet » sur le PC, ou « Accès par Tor » si vous ne pouvez rien régler dans sa box ; ses adresses
+                arrivent ici d’elles-mêmes à la prochaine connexion à la maison. Sinon, ajoutez son adresse publique ou son nom de domaine (suivi de
+                « :port » si la box redirige un autre port).
               </span>
             </span>
           </div>

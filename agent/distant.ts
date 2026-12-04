@@ -33,6 +33,12 @@
  *  - le JUMELAGE reste réservé au réseau local (adresse source privée) : depuis Internet, seuls les appareils déjà
  *    jumelés passent ; au-delà de 300 échecs en 10 min, toutes les adresses Internet sont refusées 10 min.
  *
+ * Accès par Tor (troisième interrupteur, ARRÊTÉ par défaut), SANS TOUCHER À LA BOX (box sans code, IPv4 partagée de
+ * l'opérateur) : un service .onion (agent/tor.ts) mène à un second écouteur HTTPS, sur 127.0.0.1 seulement, que seul
+ * tor dessert. Tout ce qui arrive par lui vaut « Internet » (adresse « tor ») : jamais de jumelage ni de copie de
+ * modèle, mêmes jetons, mêmes limites (les échecs de tous les clients Tor comptent ensemble). Les clés du service
+ * (donc son adresse, stable) restent dans ~/.lumen/distant/tor/service (droits 700).
+ *
  * Routes du téléphone (HTTPS, en-tête Authorization: Bearer <jeton>, sauf le jumelage) :
  *   POST /v1/jumeler {"code", "nom", "plateforme"}  → 200 {"jeton", "appareil": {id, nom}, "pc"}
  *   GET  /v1/etat                                   → 200 {"pc", "appareil", "adresses", "memoire", "charges"}
@@ -72,6 +78,7 @@
  * Routes de la page Réglages, sur le serveur de Lumen : connexion venue de 127.0.0.1 (adresse de la socket), Host local,
  * en-tête x-lumen-distant obligatoire (une page web tierce ne peut ni les lire ni les appeler) :
  *   GET  /distant/etat · POST /distant/activer {"actif"} · POST /distant/internet {"actif", "publique"}
+ *   POST /distant/tor {"actif"}                   → service .onion (accès par Tor)
  *   POST /distant/jumelage {"ordinateur"?} · POST /distant/revoquer {"id"} · POST /distant/web {"actif"}
  *   POST /distant/permission {"id", "gestion"}     → télécharger et supprimer des modèles depuis cet appareil
  *
@@ -81,7 +88,7 @@
 import type { Connect, Plugin } from 'vite'
 import http, { type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import https from 'node:https'
-import type { Socket } from 'node:net'
+import type { AddressInfo, Socket } from 'node:net'
 import { execFile, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream, promises as fs } from 'node:fs'
@@ -92,6 +99,7 @@ import { BIBLIOTHEQUE, ETAT_DIR } from './bibliotheque'
 import { creerCertificat, empreinteDe } from './distant-certificat'
 import { qrSvg } from './distant-qr'
 import { adresseNonPublique, adressePublique, fermerPort, ouvrirPort, trouverBox, type Box } from './distant-upnp'
+import { lancerTor, lireOnion, trouverTor, type Tor } from './tor'
 import { lirePage, NOMS, rechercher } from './web'
 
 const DOSSIER = path.join(ETAT_DIR, 'distant')
@@ -143,15 +151,17 @@ type Etat = {
   regle: boolean
   /** Les téléphones peuvent chercher sur Internet et lire des pages publiques par cet ordinateur (outils de l'assistant). */
   web: boolean
+  /** Accès par Tor (service .onion) : joignable dehors sans rien ouvrir dans la box. */
+  tor: boolean
 }
 
 type Ligne = { t: string; ip: string; appareil: string | null; nom?: string; methode: string; route: string; statut: number; ms: number; modele?: string; internet?: boolean }
 
-export type Adresse = { ip: string; type: 'reseau' | 'prive' | 'nom' | 'internet' }
+export type Adresse = { ip: string; type: 'reseau' | 'prive' | 'nom' | 'internet' | 'tor' }
 
 // ---------- état sur disque
 
-let etat: Etat = { actif: false, port: PORT_DEFAUT, appareils: [], internet: false, publique: '', regle: false, web: true }
+let etat: Etat = { actif: false, port: PORT_DEFAUT, appareils: [], internet: false, publique: '', regle: false, web: true, tor: false }
 let etatLu: Promise<void> | null = null
 
 function lireEtat(): Promise<void> {
@@ -169,6 +179,7 @@ function lireEtat(): Promise<void> {
         regle: e.regle === true,
         publique: typeof e.publique === 'string' && NOM_PUBLIC.test(e.publique) ? e.publique : '',
         web: e.web !== false,
+        tor: e.tor === true,
       }
     })
     .catch(() => undefined)
@@ -271,6 +282,7 @@ const NOM_PUBLIC = /^(?=.{1,253}$)([A-Za-z0-9-]+\.)*[A-Za-z0-9-]+$|^[0-9a-fA-F:]
 /** Source d'une requête sur un réseau local (jumelage permis) : boucle, IPv4 privée, 100.64/10, lien local, ULA. */
 export function estAdresseLocale(ip: string): boolean {
   const v = ip.replace(/^::ffff:/, '').toLowerCase()
+  if (v === 'tor') return false // arrivé par le service .onion : Internet, même si tor le relaie depuis 127.0.0.1
   if (v === '::1') return true
   if (v.includes(':')) return /^(fe[89ab]|f[cd])/.test(v)
   return adresseNonPublique(v)
@@ -313,6 +325,9 @@ export function adresses(): Adresse[] {
     const publiques = [G.instance.internet.ip, etat.publique, ...ipv6Publiques()].filter((x): x is string => !!x)
     for (const ip of new Set(publiques)) sorties.push({ ip, type: 'internet' })
   }
+  // Adresse .onion (accès par Tor) : la dernière essayée, la plus lente, mais celle qui passe partout
+  const onion = G.instance?.tor?.onion
+  if (etat.tor && onion && G.instance?.serveur) sorties.push({ ip: onion, type: 'tor' })
   return sorties
 }
 
@@ -437,6 +452,18 @@ type Instance = {
   erreur: string | null
   /** Accès depuis Internet : box UPnP trouvée, adresse publique, port ouvert, renouvellement. */
   internet: { box: Box | null; ip: string | null; ouvert: boolean; bail: number; erreur: string | null; minuterie: ReturnType<typeof setInterval> | null }
+  /** Accès par Tor : processus tor, écouteur sur 127.0.0.1 qu'il dessert, adresse .onion publiée. */
+  tor: AccesTor
+}
+
+type AccesTor = {
+  proc: Tor | null
+  serveur: https.Server | null
+  etat: 'arrete' | 'demarrage' | 'pret' | 'erreur'
+  onion: string | null
+  erreur: string | null
+  /** Change à chaque arrêt : un démarrage en cours qui ne le voit plus s'efface. */
+  generation: number
 }
 
 type Global = { instance?: Instance }
@@ -796,9 +823,10 @@ async function modelesPourTelephone(): Promise<ModeleTelephone[]> {
   return liste
 }
 
-async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerResponse) {
+async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerResponse, parTor = false) {
   const debut = Date.now()
-  const ip = ipDe(req)
+  // Par le service .onion, tor relaie depuis 127.0.0.1 : l'adresse « tor » le classe dans Internet
+  const ip = parTor ? 'tor' : ipDe(req)
   const route = (req.url ?? '/').split('?')[0]
   const methode = req.method ?? 'GET'
   const ligne: Ligne = { t: new Date().toISOString(), ip, appareil: null, methode, route: route.slice(0, 80), statut: 0, ms: 0, ...(estAdresseLocale(ip) ? {} : { internet: true }) }
@@ -1175,10 +1203,9 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
   }
 }
 
-async function demarrer(inst: Instance): Promise<void> {
-  if (inst.serveur) return
-  const { cle, cert } = await certificat()
-  const serveur = https.createServer({ key: cle, cert, minVersion: 'TLSv1.2' }, (req, res) => void routeTelephone(inst, req, res))
+/** Serveur HTTPS de l'accès distant ; `parTor` : l'écouteur que dessert le service .onion. */
+function creerServeur(inst: Instance, cle: string, cert: string, parTor: boolean): https.Server {
+  const serveur = https.createServer({ key: cle, cert, minVersion: 'TLSv1.2' }, (req, res) => void routeTelephone(inst, req, res, parTor))
   serveur.headersTimeout = 20_000
   serveur.maxConnections = 64
   serveur.requestTimeout = 120_000 // réception de la requête (images comprises) ; la réponse en flux n'a pas de limite
@@ -1191,6 +1218,13 @@ async function demarrer(inst: Instance): Promise<void> {
     inst.sockets.add(s)
     s.on('close', () => inst.sockets.delete(s))
   })
+  return serveur
+}
+
+async function demarrer(inst: Instance): Promise<void> {
+  if (inst.serveur) return
+  const { cle, cert } = await certificat()
+  const serveur = creerServeur(inst, cle, cert, false)
   // IPv4 et IPv6 (« :: », double pile) ; IPv4 seulement si l'IPv6 est coupé sur cet ordinateur
   const ecouter = (hote: string) =>
     new Promise<void>((resolve, reject) => {
@@ -1213,6 +1247,66 @@ async function demarrer(inst: Instance): Promise<void> {
   inst.serveur = serveur
   inst.erreur = null
   if (etat.internet) void ouvrirInternet(inst)
+  if (etat.tor) void demarrerTor(inst)
+}
+
+/**
+ * Accès par Tor : un écouteur HTTPS sur 127.0.0.1 (port libre), puis tor avec un service .onion qui y mène (port
+ * virtuel : celui de l'accès distant, pour que les ordinateurs jumelés n'aient pas à le connaître). L'adresse est lue
+ * tout de suite ; joignable une fois tor connecté et le service publié (une minute environ la première fois).
+ */
+async function demarrerTor(inst: Instance): Promise<void> {
+  const t = inst.tor
+  if (!inst.serveur || t.proc || t.etat === 'demarrage') return
+  const gen = t.generation
+  const perime = () => gen !== t.generation || G.instance !== inst
+  t.etat = 'demarrage'
+  t.erreur = null
+  try {
+    const { cle, cert } = await certificat()
+    const serveur = creerServeur(inst, cle, cert, true)
+    await new Promise<void>((ok, ko) => {
+      serveur.once('error', ko)
+      serveur.listen({ port: 0, host: '127.0.0.1' }, () => (serveur.off('error', ko), ok()))
+    })
+    if (perime()) return void serveur.close()
+    t.serveur = serveur
+    const port = (serveur.address() as AddressInfo).port
+    const dossier = path.join(DOSSIER, 'tor')
+    const service = path.join(dossier, 'service')
+    await fs.mkdir(service, { recursive: true, mode: 0o700 })
+    if (process.platform !== 'win32') await fs.chmod(service, 0o700) // tor refuse un dossier de service lisible par d'autres
+    const proc = await lancerTor({
+      dossier,
+      lignes: ['SocksPort 0', `HiddenServiceDir ${JSON.stringify(service)}`, `HiddenServicePort ${etat.port} 127.0.0.1:${port}`],
+      surFin: (p) => {
+        if (t.proc !== p) return
+        t.proc = null
+        if (t.etat !== 'arrete') Object.assign(t, { etat: 'erreur', erreur: p.erreur ? `Tor s’est arrêté : ${p.erreur}` : 'Tor s’est arrêté.' })
+      },
+    })
+    if (perime()) return void (await proc.arreter())
+    t.proc = proc
+    t.onion = await lireOnion(service)
+    await proc.pret
+    if (perime()) return
+    t.etat = 'pret'
+  } catch (e) {
+    if (perime()) return
+    const message = (e as Error).message
+    await arreterTor(inst)
+    Object.assign(t, { etat: 'erreur', erreur: message })
+  }
+}
+
+async function arreterTor(inst: Instance): Promise<void> {
+  const t = inst.tor as AccesTor | undefined
+  if (!t) return // instance laissée par une version précédente (rechargement de Vite pendant une mise à jour)
+  t.generation++
+  const { proc, serveur } = t
+  Object.assign(t, { proc: null, serveur: null, etat: 'arrete', erreur: null })
+  if (proc) await proc.arreter() // attendu : un nouveau tor sur le même dossier ne démarre pas tant que l'ancien vit
+  if (serveur) await new Promise<void>((r) => serveur.close(() => r()))
 }
 
 /**
@@ -1270,6 +1364,7 @@ async function arreter(inst: Instance): Promise<void> {
   const s = inst.serveur
   inst.serveur = null
   await fermerInternet(inst)
+  await arreterTor(inst)
   if (!s) return
   for (const sock of inst.sockets) sock.destroy()
   inst.sockets.clear()
@@ -1337,6 +1432,14 @@ async function vueEtat(inst: Instance) {
       publique: etat.publique,
       ipLocale: inst.internet.box?.ipLocale ?? adresses().find((a) => a.type === 'reseau')?.ip ?? null,
     },
+    tor: {
+      demande: etat.tor,
+      etat: inst.tor.etat,
+      progression: inst.tor.proc?.progression ?? 0,
+      onion: etat.tor ? inst.tor.onion : null,
+      erreur: inst.tor.erreur,
+      installe: !!trouverTor(),
+    },
     journal: (await journalRecent(60)).reverse(),
   }
 }
@@ -1375,6 +1478,15 @@ async function routeReglages(inst: Instance, req: Connect.IncomingMessage, res: 
       return envoyer(res, 200, await vueEtat(inst))
     }
 
+    if (route === '/tor') {
+      if (typeof b.actif !== 'boolean') return envoyer(res, 400, { error: 'Attendu : {"actif": true|false}.' })
+      etat.tor = b.actif
+      await ecrireEtat()
+      if (!etat.tor) await arreterTor(inst)
+      else if (inst.serveur) void demarrerTor(inst)
+      return envoyer(res, 200, await vueEtat(inst))
+    }
+
     if (route === '/jumelage') {
       if (!inst.serveur) return envoyer(res, 409, { error: 'Activez d’abord l’accès depuis le téléphone.' })
       const { empreinte } = await certificat()
@@ -1394,6 +1506,8 @@ async function routeReglages(inst: Instance, req: Connect.IncomingMessage, res: 
         ...toutes.filter((a) => a.type === 'nom').slice(0, 1),
         ...toutes.filter((a) => a.type === 'internet' && !a.ip.includes(':')).slice(0, 2),
         ...toutes.filter((a) => a.type === 'internet' && a.ip.includes(':')).slice(0, 1),
+        // l'adresse .onion : pour un ordinateur seulement (l'appli du téléphone ne passe pas par Tor)
+        ...(ordinateur ? toutes.filter((a) => a.type === 'tor').slice(0, 1) : []),
       ]
       lien.searchParams.set('a', choisies.map((a) => a.ip).join(','))
       lien.searchParams.set('p', String(etat.port))
@@ -1477,6 +1591,7 @@ export function accesDistant(): Plugin {
       discussions: new Map(),
       erreur: null,
       internet: { box: null, ip: null, ouvert: false, bail: 0, erreur: null, minuterie: null },
+      tor: { proc: null, serveur: null, etat: 'arrete', onion: null, erreur: null, generation: 0 },
       portLocal: () => {
         const a = local?.address()
         return a && typeof a === 'object' ? a.port : ((apercu ? server.config.preview.port : server.config.server.port) ?? (apercu ? 4173 : 5173))
