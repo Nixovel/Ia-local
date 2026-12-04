@@ -9,7 +9,8 @@
  * Le jumelage passe par un relais local (127.0.0.1) qui est ensuite coupé : il ne reste au Mac que l'adresse .onion.
  * Vérifie : service publié (adresse .onion stable), jumelage à la maison, puis par Tor seulement : liste des modèles,
  * discussion en flux, état « par Tor », journal du PC (« tor », Internet) ; par Tor : jeton faux et jumelage d'un
- * téléphone refusés, jumelage d'un ordinateur accepté une seule fois avec son code ; arrêt de Tor.
+ * téléphone refusés, jumelage d'un ordinateur accepté une seule fois avec son code, jetons faux en rafale bloqués sans
+ * bloquer le Mac jumelé ; arrêt de Tor.
  *
  *   node --import ./scripts/ts-ext.mjs scripts/banc-tor.ts [--port 5193]
  */
@@ -241,6 +242,12 @@ verifier('code faux d’un ordinateur par Tor refusé (401)', (await directTor('
 verifier('jumelage d’un ordinateur par Tor accepté avec son code (200)', (await directTor('POST', '/v1/jumeler', { code: codeOrdi, nom: 'Mac dehors', plateforme: 'mac' })) === 200)
 verifier('le PC liste ce nouvel ordinateur', ((await reglagesPc('/etat')).json.appareils as Obj[]).length === 2)
 verifier('le même code ne resert pas (usage unique : plus aucun code en attente, 403)', (await directTor('POST', '/v1/jumeler', { code: codeOrdi, nom: 'intrus', plateforme: 'linux' })) === 403)
+// Tous les clients Tor partagent l'adresse « tor » : un inconnu qui échoue exprès bloque les essais, pas le Mac jumelé
+const jetonMac = (JSON.parse(fs.readFileSync(path.join(ETAT, 'pc-distant', 'pc.json'), 'utf8')) as { jeton: string }).jeton
+const rafale: number[] = []
+for (let k = 0; k < 10; k++) rafale.push(await directTor('GET', '/v1/etat', {}, 'z'.repeat(43)))
+verifier('dix jetons faux par Tor : les essais sont bloqués (429)', rafale.at(-1) === 429 && (await directTor('GET', '/v1/etat', {}, 'y'.repeat(43))) === 429, rafale)
+verifier('… mais le Mac jumelé, au jeton valable, passe toujours par Tor (200)', (await directTor('GET', '/v1/etat', {}, jetonMac)) === 200)
 
 // ---------- 5. arrêt
 console.log('\n5. Arrêt de Tor')

@@ -79,7 +79,8 @@
  * outils (commandes, fichiers) restent les siens, exécutés sur lui : ce PC ne fait que générer le texte.
  *
  * Routes de la page Réglages, sur le serveur de Lumen : connexion venue de 127.0.0.1 (adresse de la socket), Host local,
- * en-tête x-lumen-distant obligatoire (une page web tierce ne peut ni les lire ni les appeler) :
+ * Origin exactement celui de Lumen s'il y en a un, en-tête x-lumen-distant obligatoire (ni une page web tierce, ni une
+ * autre page servie en local ne peut les lire ni les appeler) :
  *   GET  /distant/etat · POST /distant/activer {"actif"} · POST /distant/internet {"actif", "publique"}
  *   POST /distant/tor {"actif"}                   → service .onion (accès par Tor)
  *   POST /distant/jumelage {"ordinateur"?} · POST /distant/revoquer {"id"} · POST /distant/web {"actif"}
@@ -841,12 +842,16 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
     journaliser(ligne)
   })
 
+  // Blocage après trop d'échecs : pour un jumelage ou un jeton faux seulement. Un jeton valable (256 bits, rien à deviner)
+  // passe toujours : sinon n'importe qui, par Tor (une seule adresse « tor » pour tous) ou depuis Internet (blocage de
+  // toutes les adresses), couperait l'accès des appareils jumelés en échouant exprès
   const attente = bloquee(ip)
-  if (attente) return envoyer(res, 429, { error: `Trop d’essais refusés : réessayez dans ${Math.ceil(attente / 60)} min.` }, { 'Retry-After': String(attente) })
+  const trop = () => envoyer(res, 429, { error: `Trop d’essais refusés : réessayez dans ${Math.ceil(attente / 60)} min.` }, { 'Retry-After': String(attente) })
 
   try {
     // ---- jumelage (sans jeton)
     if (route === '/v1/jumeler' && methode === 'POST') {
+      if (attente) return trop()
       // À la maison (réseau de l'ordinateur) ; par Tor aussi, mais seulement pour le code d'un ORDINATEUR (son lien
       // porte l'adresse .onion ; code de 60 bits, à usage unique, 3 h au plus, échecs Internet plafonnés). Jamais
       // depuis Internet en direct, ni pour le QR code d'un téléphone hors de la maison.
@@ -876,6 +881,7 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
     const m = /^Bearer ([A-Za-z0-9_-]{20,100})$/.exec(req.headers.authorization ?? '')
     const appareil = m ? etat.appareils.find((x) => x.jeton === hacher(m[1])) : undefined
     if (!appareil) {
+      if (attente) return trop()
       echec(ip)
       return envoyer(res, 401, { error: 'Cet appareil n’est plus autorisé par l’ordinateur : jumelez-le à nouveau depuis Lumen (Réglages).', revoque: true })
     }
@@ -898,7 +904,9 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
       return envoyer(res, 200, {
         pc: nomDuPc(),
         appareil: { id: appareil.id, nom: appareil.nom },
-        adresses: adresses(),
+        // l'adresse .onion aux ordinateurs seulement (l'appli du téléphone ne passe pas par Tor) : moins elle circule, moins
+        // on peut s'en servir pour harceler le service
+        adresses: estOrdinateur(appareil) ? adresses() : adresses().filter((a) => a.type !== 'tor'),
         port: etat.port,
         memoire: reglages.json.memoire ?? null,
         charges,
@@ -1393,10 +1401,21 @@ export function estLocal(req: IncomingMessage): boolean {
   // La connexion elle-même vient de cet ordinateur (adresse de la socket : un en-tête Host se falsifie, elle non),
   // même si le serveur de Lumen écoutait un jour sur le réseau (vite --host)
   if (!BOUCLE.has(req.socket.remoteAddress ?? '')) return false
-  if (!LOCAL.test(req.headers.host ?? '')) return false // pas de « DNS rebinding »
+  const hote = req.headers.host ?? ''
+  if (!LOCAL.test(hote)) return false // pas de « DNS rebinding »
+  // Origin, s'il y en a un, exactement celui de Lumen (même hôte, même port), et pas d'appel d'un autre site : jamais
+  // une autre page servie en local (localhost:3000, ComfyUI sur 127.0.0.1:8188…). Vite accorde la pré-vérification CORS
+  // à toute origine localhost (server.cors par défaut) : l'en-tête x-lumen-distant seul ne la retient pas
   const origine = req.headers.origin
-  if (origine && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(origine)) return false
-  // En-tête personnalisé : un autre site ne peut pas l'envoyer sans pré-vérification CORS, que l'on ne donne jamais
+  if (origine) {
+    try {
+      if (new URL(origine).host !== hote) return false
+    } catch {
+      return false
+    }
+  }
+  const site = req.headers['sec-fetch-site']
+  if (site && site !== 'same-origin' && site !== 'none') return false
   return req.headers['x-lumen-distant'] === '1'
 }
 

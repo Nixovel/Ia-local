@@ -360,6 +360,15 @@ r = await appel(portMac, 'POST', '/pc/api/show', { model: `pc/${MODELE}` }, { Or
 verifier('relais du Mac : la page de Lumen elle-même passe', r.statut === 200, r.json)
 r = await appel(portMac, 'GET', '/pc-distant/etat')
 verifier('réglages du Mac sans l’en-tête x-lumen-distant : 403', r.statut === 403, r.json)
+// Vite accorde la pré-vérification CORS à toute origine localhost : l'en-tête seul ne suffit pas
+r = await appel(portMoteur, 'POST', '/distant/jumelage', { ordinateur: true }, { 'x-lumen-distant': '1', Origin: 'http://localhost:3000' })
+verifier('réglages du PC : autre page servie en local (localhost:3000) refusée (403), aucun code donné', r.statut === 403 && !r.json.code, r.json)
+r = await appel(portMoteur, 'GET', '/distant/etat', undefined, { 'x-lumen-distant': '1', Origin: 'http://127.0.0.1:8188', 'Sec-Fetch-Site': 'same-site' })
+verifier('réglages du PC : page d’un autre port de 127.0.0.1 refusée (403)', r.statut === 403, r.json)
+r = await appel(portMac, 'GET', '/pc-distant/etat', undefined, { 'x-lumen-distant': '1', Origin: 'http://localhost:3000' })
+verifier('réglages du Mac : autre page servie en local (localhost:3000) refusée (403)', r.statut === 403, r.json)
+r = await appel(portMoteur, 'GET', '/distant/etat', undefined, { 'x-lumen-distant': '1', Origin: `http://127.0.0.1:${portMoteur}`, 'Sec-Fetch-Site': 'same-origin' })
+verifier('réglages du PC : la page de Lumen elle-même passe', r.statut === 200, r.json)
 
 // ---------- 7. adresses en cascade, autre certificat
 console.log('\n7. Adresses en cascade, autre certificat')

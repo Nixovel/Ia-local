@@ -243,7 +243,16 @@ async function socksTor(): Promise<number> {
     await CT.lancement
   }
   const t = CT.tor!
-  await t.pret
+  try {
+    await t.pret
+  } catch (e) {
+    // Pas connecté à temps (premier démarrage lent, réseau coupé) : ce tor est arrêté et oublié, la requête suivante en
+    // relance un (son dossier garde ce qu'il a déjà appris du réseau). Sinon l'échec resterait acquis jusqu'au
+    // redémarrage de Lumen : tor continue de tourner, mais `pret` est rejeté pour de bon
+    if (CT.tor === t) CT.tor = null
+    await t.arreter()
+    throw e
+  }
   if (!t.socks) throw new Error('Tor n’a pas ouvert son port local')
   CT.veille ??= setInterval(() => {
     if (Date.now() - CT.dernier < TOR_INACTIF_MS) return
