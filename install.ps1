@@ -82,7 +82,14 @@ Ok 'Le moteur de Lumen fonctionne sous Windows, sur le processeur (cartes graphi
 # ── 2. Lumen ──────────────────────────────────────────────────────────────────
 Step 'Lumen'
 $here = $PSScriptRoot
-if ($here -and (Test-Path (Join-Path $here 'package.json')) -and (Select-String -Path (Join-Path $here 'package.json') -Pattern '"name": "lumen"' -Quiet)) {
+# « lumen update » lance l'install.ps1 de l'appli installée elle-même ($LumenHome\app) : c'est une mise à jour (git pull
+# plus bas), pas un dossier de développement, sinon la mise à jour serait sautée. Sans git, rien ne change sur place.
+$estAppInstallee = $false
+$AppInstallee = Join-Path $LumenHome 'app'
+if ($here -and -not $ModeModele -and (Has git) -and (Test-Path (Join-Path $AppInstallee '.git'))) {
+  try { $estAppInstallee = [IO.Path]::GetFullPath($here).TrimEnd('\', '/') -ieq [IO.Path]::GetFullPath($AppInstallee).TrimEnd('\', '/') } catch { }
+}
+if (-not $estAppInstallee -and $here -and (Test-Path (Join-Path $here 'package.json')) -and (Select-String -Path (Join-Path $here 'package.json') -Pattern '"name": "lumen"' -Quiet)) {
   $AppDir = $here
   Ok "Dossier du dépôt : $AppDir"
 } elseif ($ModeModele) {

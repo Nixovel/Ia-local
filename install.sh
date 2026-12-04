@@ -203,7 +203,14 @@ done
 # ── 2. Lumen ──────────────────────────────────────────────────────────────────
 step "Lumen"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo "")"
-if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/package.json" ] && grep -q '"name": "lumen"' "$SCRIPT_DIR/package.json"; then
+# « lumen update » lance l'install.sh de l'appli installée elle-même ($LUMEN_HOME/app) : c'est une mise à jour (git pull
+# plus bas), pas un dossier de développement, sinon la mise à jour serait sautée. Sans git, rien ne change sur place.
+APP_INSTALLEE=0
+if [ -n "$SCRIPT_DIR" ] && [ "$MODE" != modele ] && has git && [ -d "$LUMEN_HOME/app/.git" ] \
+  && [ "$(cd "$LUMEN_HOME/app" 2>/dev/null && pwd -P)" = "$(cd "$SCRIPT_DIR" 2>/dev/null && pwd -P)" ]; then
+  APP_INSTALLEE=1
+fi
+if [ "$APP_INSTALLEE" = 0 ] && [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/package.json" ] && grep -q '"name": "lumen"' "$SCRIPT_DIR/package.json"; then
   APP_DIR="$SCRIPT_DIR"
   ok "Dossier du dépôt : $APP_DIR"
 elif [ "$MODE" = modele ]; then
