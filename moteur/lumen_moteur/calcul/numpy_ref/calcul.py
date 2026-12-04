@@ -610,7 +610,7 @@ class CalculNumpy(InterfaceCalcul):
             Y += W[:, j] * Xc[j : j + T]
         return _sortie(Y), _sortie(Xc[T:])
 
-    def delta_a_porte(self, q, k, v, g, beta, etat, *, echelle=1.0, appariement="tuile"):
+    def delta_a_porte(self, q, k, v, g, beta, etat, *, echelle=1.0, appariement="tuile", etat_natif=False):
         if appariement not in APPARIEMENTS_GDN:
             raise ValueError(f"delta_a_porte : appariement {appariement!r} inconnu ({', '.join(APPARIEMENTS_GDN)})")
         Q, K, V, G, B, S = (_v(a) for a in (q, k, v, g, beta, etat))

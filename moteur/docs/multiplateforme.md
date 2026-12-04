@@ -937,6 +937,21 @@ l'utilisateur**
   carte l'a. Mêmes jetons avec et sans MTP jusqu'à un quasi-ex-aequo (0,06 de logit, 107ᵉ jeton), comme avant.
   Le budget DXGI baisse à mesure que le processus alloue (14,85 → 11,56 Gio une fois 11 Gio pris) : la borne reste celui
   du chargement, plus la marge mesurée de `carte.py`.
+- *Partie processeur (04/12/2026, même machine)* : l'état GDN reste rangé comme ggml le veut
+  (`F.delta_a_porte(…, etat_natif=True)`, depuis `qwen35.gdn_generique`) : plus de transposition de l'état (3 Mo) à
+  l'entrée et à la sortie de chaque couche GDN, 0,58 → 0,10 ms par couche au processeur (11 des 14 couches du
+  processeur), 74 copies de moins par jeton sur la carte. 27B, `mesure_carte.py`, 3 tours alternés : 104,5 → 98,7 ms
+  par jeton (9,6 → 10,1 jetons/s), mêmes 48 jetons au bit près ; prompt de 737 jetons inchangé (1,85 s). Ce jour-là la
+  carte était pleine (autres programmes) : les états des couches de la carte partaient en RAM (« tenseurs suivants en
+  RAM », 203 morceaux de graphe par jeton), d'où 104 ms au lieu des 86 du 03/12.
+  Mesuré sans gain : variante processeur zen4 (ajoutée au jeu MSVC par `compiler_ggml_cuda.ps1`, choisie ici : aucun
+  poids BF16) ; 6, 7 ou 12 fils au lieu de 8 (16 : −75 %) ; `LUMEN_GGML_AFFINITE=coeurs`, `LUMEN_GGML_PRIORITE=haute`
+  (réglages de diagnostic, éteints) ; réarrangement CPU_REPACK : sur x86 aucun format n'arrondit comme l'ancien chemin
+  (≈ 2e-7, gemv comme gemm, MSVC comme clang) et un jeton n'en va pas plus vite (Q4_K : 59 Go/s). Les 109 produits
+  des 14 couches lisent 3,1 Go par jeton à 55-56 Go/s (MSVC, clang de zig, icelake ou zen4 : pareil), le plafond du
+  lien d'un seul CCD : ≈ 57 ms incompressibles. La RAM en donne pourtant 77 Go/s au processeur et au PCIe ensemble
+  (39,8 + 37,1 ; PCIe seul : 57,3 depuis la RAM épinglée) : faire lire une part des poids du processeur par la carte
+  pendant qu'il calcule (piste de recouvrement) gagnerait jusqu'à ≈ 15 ms par jeton.
 
 **P4 · Modèles géants sur PC (A6 + § 5)** · XL · Puce : non (processeur), créneau pour la non-régression Mac ·
 Dépend de : C2, C3, S2

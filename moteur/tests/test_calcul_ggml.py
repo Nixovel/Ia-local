@@ -568,6 +568,33 @@ print("ok", len(cas))
 
 
 @unittest.skipUnless(DISPONIBLE, RAISON)
+class TestEtatNatif(unittest.TestCase):
+    """delta_a_porte(…, etat_natif=True) : l'état reste rangé comme ggml le veut (Sᵀ), sans les deux transpositions
+    par appel ; mêmes sorties au bit près que le chemin transposé, sur plusieurs appels (prompt puis jetons, rejoués
+    ou non), et l'état est la transposée de l'état ordinaire. Dk ≠ Dv : sans effet (état ordinaire)."""
+
+    def test_natif_identique_au_bit_pres(self):
+        r = np.random.default_rng(11)
+        for Hk, Dk, Hv, Dv, app in ((2, 32, 6, 32, "tuile"), (2, 32, 4, 32, "entrelace"), (2, 32, 4, 16, "tuile")):
+            ordinaire, natif = F.zeros((Hv, Dk, Dv)), F.zeros((Hv, Dk, Dv))
+            pas = F.rejouable(lambda q, k, v, g, b, S: F.delta_a_porte(q, k, v, g, b, S, echelle=Dk ** -0.5,
+                                                                        appariement=app, etat_natif=True))
+            for i, T in enumerate((5, 1, 1, 3)):
+                q, k = (x / np.linalg.norm(x, axis=-1, keepdims=True) for x in
+                        (r.standard_normal((T, Hk, Dk)).astype(np.float32) for _ in range(2)))
+                E = [F.entree(x) for x in (q, k, r.standard_normal((T, Hv, Dv)).astype(np.float32),
+                                           -np.abs(r.standard_normal((T, Hv))).astype(np.float32),
+                                           r.random((T, Hv)).astype(np.float32))]
+                o_a, ordinaire = F.delta_a_porte(*E, ordinaire, echelle=Dk ** -0.5, appariement=app)
+                o_b, natif = (pas(*E, natif) if T == 1 else
+                              F.delta_a_porte(*E, natif, echelle=Dk ** -0.5, appariement=app, etat_natif=True))
+                self.assertTrue(np.array_equal(F.vers_numpy(o_a), F.vers_numpy(o_b)), (Dk, Dv, app, i))
+                s_a, s_b = F.vers_numpy(ordinaire), F.vers_numpy(natif)
+                self.assertEqual(s_b.shape, (Hv, Dk, Dv))
+                self.assertTrue(np.array_equal(s_a, s_b.transpose(0, 2, 1) if Dk == Dv else s_b), (Dk, Dv, app, i))
+
+
+@unittest.skipUnless(DISPONIBLE, RAISON)
 class TestFil(unittest.TestCase):
     def test_calcul_dans_un_fil_a_part(self):
         x = np.random.default_rng(2).standard_normal((512, 512)).astype(np.float32)
@@ -727,6 +754,37 @@ class TestCoeurs(unittest.TestCase):
             with mock.patch.object(self.g, "_tampon_windows", side_effect=OSError("kernel32")), \
                     mock.patch.object(os, "cpu_count", return_value=8):
                 self.assertEqual(self.g.coeurs_performants(), 4)
+
+    def test_affinite_windows(self):
+        """LUMEN_GGML_AFFINITE=coeurs : un processeur logique par cœur physique de la plus haute classe (cœurs P) ;
+        rien sans la variable, hors de Windows, ou pour plus de fils que de tels cœurs."""
+        def coeur(classe, masque, groupe=0):
+            return struct.pack("<IIBB20xH", 0, 48, 1, classe, 1) + struct.pack("<QH6x", masque, groupe)
+
+        smt = b"".join(coeur(0, 0b11 << (2 * i)) for i in range(4))                 # 4 cœurs : (0,1) (2,3) …
+        self.assertEqual(self.g.processeurs_par_coeur_windows(smt),
+                         [(0, [0, 1]), (0, [2, 3]), (0, [4, 5]), (0, [6, 7])])
+        self.assertEqual(self.g.processeurs_par_coeur_windows(coeur(0, 0b1, groupe=1)), [])   # groupe 1 : ignoré
+        hybride = coeur(0, 1 << 4) + coeur(1, 0b11) + coeur(0, 1 << 5) + coeur(1, 0b1100)    # E, P, E, P
+        with mock.patch("platform.system", return_value="Windows"):
+            with mock.patch.object(self.g, "_tampon_windows", return_value=smt):
+                with mock.patch.dict(os.environ, {"LUMEN_GGML_AFFINITE": ""}):
+                    self.assertIsNone(self.g.masque_affinite(4))                   # sans la variable
+                with mock.patch.dict(os.environ, {"LUMEN_GGML_AFFINITE": "coeurs"}):
+                    self.assertEqual(self.g.masque_affinite(4), [0, 2, 4, 6])
+                    self.assertEqual(self.g.masque_affinite(3), [0, 2, 4])
+                    self.assertIsNone(self.g.masque_affinite(6))                   # pas sur les frères
+            with mock.patch.object(self.g, "_tampon_windows", return_value=hybride), \
+                    mock.patch.dict(os.environ, {"LUMEN_GGML_AFFINITE": "coeurs"}):
+                self.assertEqual(self.g.masque_affinite(2), [0, 2])                # cœurs P (classe 1) seulement
+                self.assertIsNone(self.g.masque_affinite(3))                       # pas sur un cœur économe
+        with mock.patch("platform.system", return_value="Linux"), \
+                mock.patch.dict(os.environ, {"LUMEN_GGML_AFFINITE": "coeurs"}):
+            self.assertIsNone(self.g.masque_affinite(4))
+        for valeur, attendu in (("", L.GGML_SCHED_PRIO_NORMAL), ("haute", L.GGML_SCHED_PRIO_HIGH),
+                                ("basse", L.GGML_SCHED_PRIO_LOW)):
+            with mock.patch.dict(os.environ, {"LUMEN_GGML_PRIORITE": valeur}):
+                self.assertEqual(self.g.priorite_fils(), attendu)
 
     @unittest.skipUnless(sys.platform == "darwin", "Mac seulement")
     def test_generation_sur_puce_apple(self):

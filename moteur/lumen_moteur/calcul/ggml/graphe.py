@@ -55,7 +55,11 @@ fils_generation_apple) ; pour un graphe qui lit un lot de jetons (prompt ; Moteu
 d'au moins LOT_LECTURE lignes), LUMEN_GGML_FILS_LECTURE, sinon tous les cœurs physiques (fils_lecture_par_defaut : la
 lecture est bornée par le calcul). Moteur.regler_fils(n, lecture) règle UN réservoir de fils persistant de ggml, du
 plus grand des deux (aucune création de fil par graphe), et le fil de calcul donne à chaque graphe le nombre de son
-genre ; banc.py sait choisir le meilleur nombre pour la génération.
+genre ; banc.py sait choisir le meilleur nombre pour la génération. Réglages de diagnostic, éteints par défaut :
+LUMEN_GGML_AFFINITE=coeurs (Windows : un fil épinglé par cœur physique, masque_affinite) et LUMEN_GGML_PRIORITE=haute
+(priorite_fils). Mesuré sur Ryzen 7 9800X3D (27B, 14 couches au processeur) : ni l'un ni l'autre, ni 6, 7 ou 12 fils
+au lieu de 8, ne changent la génération à 1 % près (les produits y lisent déjà ≈ 55 Go/s, le plafond d'un seul CCD) ;
+16 fils (hyperthreading) la ralentissent de 75 %.
 
 Carte graphique (lot P3, CUDA : Moteur(carte="cuda"), répartition des couches dans carte.py)
   - Moteur : le backend de la carte AVANT celui du processeur dans _backends (ggml_backend_sched donne la priorité
@@ -341,6 +345,53 @@ def _enregistrements_coeurs(tampon: bytes):
         if relation == 0:
             yield i
         i += taille
+
+
+def processeurs_par_coeur_windows(tampon: bytes) -> list[tuple[int, list[int]]]:
+    """[(classe d'efficacité, processeurs logiques du cœur)] de chaque cœur physique du groupe 0, d'après le tampon de
+    GetLogicalProcessorInformationEx(RelationProcessorCore) : PROCESSOR_RELATIONSHIP (Flags, EfficiencyClass, 20
+    octets réservés, GroupCount) puis GROUP_AFFINITY (KAFFINITY Mask sur 8 octets, Group) à +32 de l'enregistrement.
+    ggml ne sait épingler ses fils que sur les 64 premiers processeurs (groupe 0)."""
+    coeurs = []
+    for i in _enregistrements_coeurs(tampon):
+        taille = _struct.unpack_from("<I", tampon, i + 4)[0]
+        if taille < 42:
+            continue
+        masque, groupe = _struct.unpack_from("<QH", tampon, i + 32)
+        if groupe == 0 and masque:
+            coeurs.append((tampon[i + 9], [b for b in range(64) if masque >> b & 1]))
+    return coeurs
+
+
+def masque_affinite(n: int) -> list[int] | None:
+    """Processeurs logiques où épingler les n fils du réservoir de ggml (un par fil, strict_cpu), si
+    LUMEN_GGML_AFFINITE=coeurs : le premier processeur logique de n cœurs physiques de la plus haute classe
+    d'efficacité (cœurs P d'un processeur hybride, tous sinon). None sinon (défaut : le système place les fils), et
+    aussi quand il faudrait plus de fils que de tels cœurs : ggml distribue le masque par numéros croissants et donne
+    le DERNIER au fil 0 (celui qui lance le calcul), qui tomberait sur un cœur économe ou un frère d'hyperthreading.
+    Windows seulement (ailleurs : None)."""
+    if os.environ.get("LUMEN_GGML_AFFINITE", "").strip().lower() not in ("coeurs", "cœurs", "1", "oui"):
+        return None
+    if platform.system() != "Windows":
+        return None
+    try:
+        tampon = _tampon_windows()
+        coeurs = processeurs_par_coeur_windows(tampon) if tampon else []
+    except (OSError, ValueError, AttributeError, _struct.error):
+        return None
+    if not coeurs:
+        return None
+    haute = max(c[0] for c in coeurs)
+    premiers = sorted(c[1][0] for c in coeurs if c[0] == haute)
+    return premiers[:n] if n <= len(premiers) else None
+
+
+def priorite_fils() -> int:
+    """Priorité des fils de ggml (ggml_threadpool_params.prio) : LUMEN_GGML_PRIORITE = haute (THREAD_PRIORITY_HIGHEST
+    sous Windows), moyenne, normale (défaut) ou basse."""
+    v = os.environ.get("LUMEN_GGML_PRIORITE", "").strip().lower()
+    return {"haute": L.GGML_SCHED_PRIO_HIGH, "moyenne": L.GGML_SCHED_PRIO_MEDIUM,
+            "basse": L.GGML_SCHED_PRIO_LOW}.get(v, L.GGML_SCHED_PRIO_NORMAL)
 
 
 def fils_lecture_par_defaut(fils_generation: int | None = None) -> int:
@@ -1218,6 +1269,15 @@ class Moteur:
         taille = max(n, lecture)
         if taille != self._taille_reservoir:
             params = G.ggml_threadpool_params_default(taille)
+            params.prio = priorite_fils()
+            places = masque_affinite(taille)
+            if places:
+                # un processeur logique par fil ; réservoir créé « en pause » : ggml épingle le fil 0 (celui qui
+                # lance le calcul : le Travailleur, pas ce fil-ci) au premier calcul, en le relançant
+                for p in places:
+                    params.cpumask[p] = True
+                params.strict_cpu = True
+                params.paused = True
             tp = G.ggml_threadpool_new(ctypes.byref(params))
             if not tp:
                 raise ErreurCalcul(f"ggml : réservoir de {taille} fils refusé")

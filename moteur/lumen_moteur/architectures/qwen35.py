@@ -307,7 +307,9 @@ def gdn_generique(F, qkv, z, a, b, conv, S, p: dict, *, dim: Dimensions, apparie
     Cœur d'une couche GDN, entre les projections d'entrée et ssm_out (étapes 2 à 6 de l'en-tête), écrit avec F.
     C'est le contrat de l'opération « gdn_qwen35 » qu'un backend peut fusionner (F.noyau) :
       qkv (T, C), z (T, Hv·Dv), a (T, Hv), b (T, Hv) : sorties de attn_qkv, attn_gate, ssm_alpha, ssm_beta (f32)
-      conv (K − 1, C), S (Hv, Dk, Dv) : l'état de la couche (f32)
+      conv (K − 1, C), S (Hv, Dk, Dv) : l'état de la couche (f32) ; S est rangé à la façon du backend
+          (F.delta_a_porte(…, etat_natif=True) : F-ggml le garde transposé, sans deux copies par jeton), donc opaque :
+          seuls ce cœur, copier et set_rows le lisent, et il part de zéros
       p : les tenseurs denses de la couche, clés "ssm_conv1d" (C, K), "ssm_a" (Hv,), "ssm_dt.bias" (Hv,),
           "ssm_norm" (Dv,) ou (Hv, Dv)
       → (y (T, Hv·Dv) avant ssm_out, nouvel état conv, nouvel état S)
@@ -327,7 +329,7 @@ def gdn_generique(F, qkv, z, a, b, conv, S, p: dict, *, dim: Dimensions, apparie
     v = tetes(2 * nk, d.canaux, Hv, Dv)
     g = F.mul(F.softplus(F.add(a, p["ssm_dt.bias"])), p["ssm_a"])      # log γ ≤ 0
     beta = F.sigmoid(b)
-    o, S = F.delta_a_porte(q, k, v, g, beta, S, echelle=Dk ** -0.5, appariement=appariement)
+    o, S = F.delta_a_porte(q, k, v, g, beta, S, echelle=Dk ** -0.5, appariement=appariement, etat_natif=True)
     z = F.reshape(z, (T, Hv, Dv))
     o = F.mul(F.rms_norm(o, p["ssm_norm"], eps=d.eps), F.silu(z) if porte == "silu" else F.sigmoid(z))
     return F.reshape(o, (T, Hv * Dv)), conv, S

@@ -29,7 +29,8 @@ CalculGgml(rearranger=False), garde tout en mmap.
   - argmax : ggml_argmax rend le DERNIER indice d'un maximum ; F-ggml le cherche dans la ligne retournée.
   - delta_a_porte : ggml demande Dk = Dv ; sinon, q, k, v et l'état sont complétés de zéros jusqu'à max(Dk, Dv)
     (même résultat exactement). « entrelacé » : têtes q, k répétées d'abord (ggml ne fait que « tuilé »). L'état
-    rendu est contigu (Hv, Dk, Dv), comme le veut F : une transposition par appel (ggml le range (Hv, Dv, Dk)).
+    rendu est contigu (Hv, Dk, Dv), comme le veut F : une transposition à l'entrée et une à la sortie (ggml le range
+    (Hv, Dv, Dk)) ; avec etat_natif (et Dk = Dv), l'état reste rangé comme ggml le veut, sans aucune transposition.
   - reshape d'un cache q8_0 en têtes plus petites qu'un bloc de 32 (jouets à D = 16) : ggml ne sait pas en faire une
     vue ; F-ggml rend les valeurs déquantifiées (f32, exactes). Les vrais modèles (D = 64, 128, 256) ont la vue.
   - convertir : q8_0 → f32 directement (vue de lignes d'un cache, pour l'agrandir), q8_0 → f16 et i32 ↔ f16 / bf16
@@ -601,7 +602,10 @@ class CalculGgml(InterfaceCalcul):
         comparé bit à bit. Sinon le format reste en mmap : la justesse passe avant la vitesse.
         Mesuré sur Apple M5 : Q4_K et Q6_K identiques ; Q4_0 et Q8_0 non (l'ancien chemin y calcule les lignes par
         paires avec i8mm, la dernière d'un lot impair seule, et la copie réarrangée ne reproduit que les paires),
-        IQ4_NL et Q5_K non plus. None pendant le traçage d'une fonction rejouable (aucun calcul permis) : à refaire.
+        IQ4_NL et Q5_K non plus. Sur x86 (Ryzen 7 9800X3D, AVX2 et AVX-512, MSVC comme clang) : AUCUN (Q4_0, Q4_K,
+        IQ4_NL, Q2_K, MXFP4 : ≈ 2e-7 d'écart relatif, gemv comme gemm), donc rien n'est réarrangé ; en génération la
+        copie n'irait d'ailleurs pas plus vite (Q4_K, un jeton : 59 Go/s des deux côtés, le plafond de la mémoire).
+        None pendant le traçage d'une fonction rejouable (aucun calcul permis) : à refaire.
         """
         if code in self._arrondis:
             return self._arrondis[code]
@@ -1544,7 +1548,7 @@ class CalculGgml(InterfaceCalcul):
         y = self._nouveau(F32, (T, C), op, [self._n(Xc), W], cout=6)
         return y, self.vue(Xc, 0, T, T + K - 1)
 
-    def delta_a_porte(self, q, k, v, g, beta, etat, *, echelle=1.0, appariement="tuile"):
+    def delta_a_porte(self, q, k, v, g, beta, etat, *, echelle=1.0, appariement="tuile", etat_natif=False):
         if appariement not in APPARIEMENTS_GDN:
             raise ValueError(f"delta_a_porte : appariement {appariement!r} inconnu ({', '.join(APPARIEMENTS_GDN)})")
         Q, K, V, Gt, B, S = (self._flottant(a) for a in (q, k, v, g, beta, etat))
@@ -1570,13 +1574,20 @@ class CalculGgml(InterfaceCalcul):
             f[axe] = P - taille
             return self.concat([t, self.zeros(tuple(f))], axe)
 
+        # état natif (Dk = Dv) : rangé comme ggml le veut, Sᵀ, d'un appel à l'autre ; ni transposition à l'entrée, ni
+        # à la sortie (deux copies de 3 Mo par couche GDN et par jeton pour le 27B, ≈ 0,3 ms chacune au processeur)
+        natif = bool(etat_natif) and Dk == Dv
         q = completer(self._en_f32(q), 2, Dk, (T, Hk, Dk))
         k = completer(self._en_f32(k), 2, Dk, (T, Hk, Dk))
         v = completer(self._en_f32(v), 2, Dv, (T, Hv, Dv))
-        e = completer(self._en_f32(etat), 1, Dk, (Hv, Dk, Dv))
-        e = completer(e, 2, Dv, (Hv, P, Dv))
+        if natif:
+            e = self._contigu_si(self._en_f32(etat))                           # déjà Sᵀ : (Hv, Dv, Dk)
+        else:
+            e = completer(self._en_f32(etat), 1, Dk, (Hv, Dk, Dv))
+            e = completer(e, 2, Dv, (Hv, P, Dv))
         q = self.scale(q, float(echelle) * math.sqrt(P))                       # ggml multiplie la sortie par 1/√P
-        e = self.contigu(self.permute(e, (0, 2, 1)))                           # ggml range Sᵀ : (Hv, Dv, Dk)
+        if not natif:
+            e = self.contigu(self.permute(e, (0, 2, 1)))                       # ggml range Sᵀ : (Hv, Dv, Dk)
         if par_canal:
             g3 = completer(self._en_f32(g), 2, Dk, (T, Hv, Dk))
         else:
@@ -1592,6 +1603,8 @@ class CalculGgml(InterfaceCalcul):
         o = self.reshape(self.vue(res, 0, 0, T), (T, Hv, P))
         if Dv < P:
             o = self.contigu(self.vue(o, 2, 0, Dv))
+        if natif:                                                              # Sᵀ tel que ggml le rend (vue)
+            return o, self.reshape(self.vue(res, 0, T, T + P), (Hv, P, P))
         s = self.permute(self.reshape(self.vue(res, 0, T, T + P), (Hv, P, P)), (0, 2, 1))   # (Hv, Dk, Dv)
         if Dk < P:
             s = self.vue(s, 1, 0, Dk)

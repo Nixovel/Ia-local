@@ -467,7 +467,8 @@ class InterfaceCalcul(abc.ABC):
 
     @abc.abstractmethod
     def delta_a_porte(self, q: Tenseur, k: Tenseur, v: Tenseur, g: Tenseur, beta: Tenseur, etat: Tenseur, *,
-                      echelle: float = 1.0, appariement: str = "tuile") -> tuple[Tenseur, Tenseur]:
+                      echelle: float = 1.0, appariement: str = "tuile",
+                      etat_natif: bool = False) -> tuple[Tenseur, Tenseur]:
         """
         Règle delta à porte (Gated DeltaNet : Qwen3-Next, Qwen3.5, Flash-Next), une séquence : ggml_gated_delta_net,
         noyau gdn de blocs/gdn.py côté MLX.
@@ -486,6 +487,9 @@ class InterfaceCalcul(abc.ABC):
           o_tj = S_jᵀ (echelle · q_tκ)             (lecture APRÈS la mise à jour)
         Tout en f32 au moins (la récurrence ne supporte pas le f16). Découper en morceaux en passant l'état donne le
         même résultat.
+        etat_natif : l'état (même forme (Hv, Dk, Dv)) est rangé à la façon du backend, et donc opaque : il ne se lit
+        que par delta_a_porte(…, etat_natif=True), copier, contigu ou set_rows, et part de zéros. F-ggml s'épargne
+        alors deux transpositions de l'état par appel quand Dk = Dv (ggml le range Sᵀ) ; sans effet ailleurs.
         """
 
     # ================================================================================================ MoE
