@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 400" width="1280" height="400" role="img" aria-label="Lumen — votre IA, sur votre ordinateur">
+  <!-- Lumen — © 2026 Nixovel. Bannière du README. -->
+  <defs>
+    <linearGradient id="fond" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#141418"/>
+      <stop offset="1" stop-color="#0B0B0D"/>
+    </linearGradient>
+    <radialGradient id="lueur" cx="0.5" cy="0.36" r="0.55">
+      <stop offset="0" stop-color="#FF8A50" stop-opacity="0.30"/>
+      <stop offset="0.4" stop-color="#FF7340" stop-opacity="0.09"/>
+      <stop offset="1" stop-color="#FF7340" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="logo" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFCC80"/>
+      <stop offset="1" stop-color="#FF7340"/>
+    </linearGradient>
+    <linearGradient id="titre" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FFDDB0"/>
+      <stop offset="1" stop-color="#FF8A50"/>
+    </linearGradient>
+    <pattern id="grille" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#FFFFFF" stroke-opacity="0.035"/>
+    </pattern>
+    <radialGradient id="voile" cx="0.5" cy="0.5" r="0.7">
+      <stop offset="0.55" stop-color="#0B0B0D" stop-opacity="0"/>
+      <stop offset="1" stop-color="#0B0B0D" stop-opacity="0.9"/>
+    </radialGradient>
+    <filter id="halo" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+    <clipPath id="cadre">
+      <rect width="1280" height="400" rx="24"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#cadre)">
+    <rect width="1280" height="400" fill="url(#fond)"/>
+    <rect width="1280" height="400" fill="url(#grille)"/>
+    <rect width="1280" height="400" fill="url(#voile)"/>
+    <ellipse cx="640" cy="150" rx="640" ry="280" fill="url(#lueur)"/>
+  </g>
+
+  <!-- logo : halo, puis le carré et l'étoile de public/logo.svg -->
+  <rect x="604" y="58" width="72" height="72" rx="20" fill="#FF7340" opacity="0.55" filter="url(#halo)"/>
+  <g transform="translate(596 50) scale(2.75)">
+    <rect width="32" height="32" rx="9" fill="url(#logo)"/>
+    <path fill="#0B0B0D" d="M14.6 20.3a1.6 1.6 0 0 0-1.1-1.1l-4.9-1.3a.4.4 0 0 1 0-.8l4.9-1.3a1.6 1.6 0 0 0 1.1-1.1l1.3-4.9a.4.4 0 0 1 .8 0l1.3 4.9a1.6 1.6 0 0 0 1.1 1.1l4.9 1.3a.4.4 0 0 1 0 .8l-4.9 1.3a1.6 1.6 0 0 0-1.1 1.1l-1.3 4.9a.4.4 0 0 1-.8 0z" transform="translate(-0.3 -1)"/>
+  </g>
+
+  <text x="640" y="240" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-style="italic" font-size="104" fill="url(#titre)">Lumen</text>
+  <text x="640" y="296" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="27" fill="#D4D4DC">Votre IA, sur votre ordinateur. Aucun compte, rien ne sort.</text>
+  <text x="640" y="346" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" letter-spacing="3.5" fill="#8C8C96">MAC  ·  WINDOWS  ·  LINUX  ·  100 % LOCAL  ·  SON PROPRE MOTEUR</text>
+
+  <rect x="0.5" y="0.5" width="1279" height="399" rx="24" fill="none" stroke="#FFFFFF" stroke-opacity="0.09"/>
+</svg>
