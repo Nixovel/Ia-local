@@ -111,6 +111,8 @@ const F_JOURNAL = path.join(DOSSIER, 'journal.jsonl')
 const PORT_DEFAUT = 5180
 const MAX_CORPS = 32 * 1024 * 1024
 const DUREE_CODE = 5 * 60_000
+/** Code d'un ordinateur : durée demandée ({"minutes": n}, le Mac n'est pas toujours sous la main), plafonnée. */
+const DUREE_CODE_ORDINATEUR_MAX = 3 * 60 * 60_000
 const REQUETES_PAR_MINUTE = 60
 /** Un ordinateur jumelé : son interface relit les modèles chargés toutes les 4 s, la liste toutes les 30 s. */
 const REQUETES_PAR_MINUTE_ORDINATEUR = 180
@@ -1493,7 +1495,10 @@ async function routeReglages(inst: Instance, req: Connect.IncomingMessage, res: 
       // Un ordinateur (le Lumen d'un Mac) : code court à saisir ; un téléphone : code du QR code
       const ordinateur = b.ordinateur === true
       const code = ordinateur ? codeOrdinateur() : randomBytes(16).toString('base64url')
-      codeEnCours = { empreinte: hacher(code), expire: Date.now() + DUREE_CODE, ordinateur }
+      // Toujours à usage unique et réservé au réseau local ; seul un ordinateur peut demander plus de 5 minutes
+      const minutes = Number(b.minutes)
+      const duree = ordinateur && Number.isFinite(minutes) && minutes > 0 ? Math.min(minutes * 60_000, DUREE_CODE_ORDINATEUR_MAX) : DUREE_CODE
+      codeEnCours = { empreinte: hacher(code), expire: Date.now() + duree, ordinateur }
       const lien = new URL('lumen://jumeler')
       lien.searchParams.set('v', '1')
       lien.searchParams.set('n', nomDuPc().slice(0, 40))
