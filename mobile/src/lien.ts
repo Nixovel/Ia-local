@@ -120,6 +120,9 @@ function decoupeur(surLigne?: (l: string) => void) {
 
 /** Une requête vers l'ordinateur. Rejette avec ErreurLien (empreinte, reseau, delai, annule). */
 export async function demander(d: Demande): Promise<Reponse> {
+  // Adresse .onion : la requête passe par le Tor intégré (Android), qui démarre à la première (20 à 40 s) et met 10 à
+  // 15 s à joindre le service la première fois ; ensuite, une à deux secondes par aller-retour
+  if (/^https:\/\/[^/]+\.onion(:\d+)?\//i.test(d.url)) d = { ...d, delai: Math.max(d.delai ?? 20, 90), ...(d.delaiEntetes ? { delaiEntetes: Math.max(d.delaiEntetes, 75) } : {}) }
   const entetes: Record<string, string> = { Accept: 'application/json' }
   if (d.jeton) entetes.Authorization = `Bearer ${d.jeton}`
   const corps = d.corps === undefined ? undefined : JSON.stringify(d.corps)

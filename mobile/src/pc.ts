@@ -45,10 +45,12 @@ export type Telechargement = { model: string; status: string; total?: number; co
 /** Un modèle de l'ordinateur que le moteur du téléphone peut faire tourner (à copier sur le téléphone) */
 export type ModeleACopier = { id: string; nom: string; fichier: string; octets: number; architecture: string }
 
-/** Comment le téléphone joint l'ordinateur : réseau local (Wi-Fi, nom Bonjour), réseau privé (100.64/10), Internet en direct. */
-export type Voie = 'wifi' | 'bonjour' | 'prive' | 'internet'
+/** Comment le téléphone joint l'ordinateur : réseau local (Wi-Fi, nom Bonjour), réseau privé (100.64/10), Internet en
+ *  direct, ou Tor (adresse .onion de l'ordinateur, par le Tor intégré à l'appli Android : sans rien ouvrir dans la box). */
+export type Voie = 'wifi' | 'bonjour' | 'prive' | 'internet' | 'tor'
 export const voieDe = (adresse: string): Voie => {
   if (/\.local$/i.test(adresse)) return 'bonjour'
+  if (/\.onion$/i.test(adresse)) return 'tor'
   // IPv6 : locale (fe80::, fc00::/7) ou publique
   if (adresse.includes(':')) return /^(fe[89ab]|f[cd])/i.test(adresse) ? 'wifi' : 'internet'
   if (!/^\d+\.\d+\.\d+\.\d+$/.test(adresse)) return 'internet' // nom de domaine choisi par l'utilisateur
@@ -57,9 +59,10 @@ export const voieDe = (adresse: string): Voie => {
   if (a === 100 && b >= 64 && b <= 127) return 'prive'
   return 'internet'
 }
-export const NOMS_VOIES: Record<Voie, string> = { wifi: 'le Wi-Fi', bonjour: 'le réseau local', prive: 'un réseau privé', internet: 'Internet (direct)' }
-/** Ordre de préférence quand plusieurs adresses répondent : le réseau local est plus rapide que le détour par la box. */
-const RANG: Record<Voie, number> = { wifi: 0, bonjour: 1, prive: 2, internet: 3 }
+export const NOMS_VOIES: Record<Voie, string> = { wifi: 'le Wi-Fi', bonjour: 'le réseau local', prive: 'un réseau privé', internet: 'Internet (direct)', tor: 'Tor' }
+/** Ordre de préférence quand plusieurs adresses répondent : le réseau local est plus rapide que le détour par la box, et
+ *  Tor, le plus lent, ne sert que si rien d'autre ne répond. */
+const RANG: Record<Voie, number> = { wifi: 0, bonjour: 1, prive: 2, internet: 3, tor: 4 }
 
 /** Routes auxquelles l'ordinateur répond tout de suite (la discussion ouvre sa réponse avant le moteur) : sans en-têtes
  *  au bout de quelques secondes, l'adresse est morte (réseau changé : Wi-Fi de la maison quitté pour la 4G…). */
@@ -113,7 +116,9 @@ const MESSAGE_EMPREINTE =
 export async function jumeler(texte: string, nomAppareil: string): Promise<Pc> {
   const l = lireLien(texte)
   if (typeof l === 'string') throw new Error(l)
-  let derniere = 'Ordinateur injoignable : le jumelage se fait sur le même Wi-Fi que l’ordinateur, avec l’accès activé dans Lumen.'
+  let derniere = l.adresses.some((a) => voieDe(a) === 'tor')
+    ? 'Ordinateur injoignable, même par Tor : vérifiez que Lumen est ouvert sur l’ordinateur avec l’accès par Tor activé, puis réessayez (le premier contact par Tor peut prendre une minute).'
+    : 'Ordinateur injoignable : le jumelage se fait sur le même Wi-Fi que l’ordinateur, avec l’accès activé dans Lumen.'
   for (const adresse of l.adresses) {
     try {
       const r = await demander({

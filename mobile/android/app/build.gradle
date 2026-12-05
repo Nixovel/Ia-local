@@ -60,6 +60,10 @@ dependencies {
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation project(':capacitor-cordova-android-plugins')
+    // Tor intégré (Tor.java) : joindre l'ordinateur par son adresse .onion loin de la maison, sans autre appli.
+    // Bibliothèque officielle du Guardian Project (Maven Central), tor 0.4.9 ; jtorctl pour le port de contrôle
+    implementation "info.guardianproject:tor-android:0.4.9.17"
+    implementation "info.guardianproject:jtorctl:0.4.5.7"
 }
 
 apply from: 'capacitor.build.gradle'

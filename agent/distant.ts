@@ -30,16 +30,17 @@
  *    d'elle ; sans UPnP, on redirige le port soi-même dans la box et on indique son adresse publique ou son nom ;
  *  - IPv6 : les adresses publiques de cet ordinateur (le serveur écoute en IPv4 et en IPv6), joignables si le pare-feu
  *    de la box laisse entrer le port ;
- *  - le JUMELAGE reste réservé au réseau local (adresse source privée), sauf celui d'un ordinateur par Tor (plus bas) :
+ *  - le JUMELAGE reste réservé au réseau local (adresse source privée), sauf par Tor avec un code prévu pour (plus bas) :
  *    depuis Internet en direct, seuls les appareils déjà jumelés passent ; au-delà de 300 échecs en 10 min, toutes les
  *    adresses Internet sont refusées 10 min.
  *
  * Accès par Tor (troisième interrupteur, ARRÊTÉ par défaut), SANS TOUCHER À LA BOX (box sans code, IPv4 partagée de
  * l'opérateur) : un service .onion (agent/tor.ts) mène à un second écouteur HTTPS, sur 127.0.0.1 seulement, que seul
  * tor dessert. Tout ce qui arrive par lui vaut « Internet » (adresse « tor ») : jamais de copie de modèle ni de
- * jumelage de téléphone, mêmes jetons, mêmes limites (les échecs de tous les clients Tor comptent ensemble). Seule
- * exception : le jumelage d'un ORDINATEUR, dont le lien porte l'adresse .onion (code de 60 bits, usage unique, 3 h au
- * plus ; 10 échecs en une minute bloquent Tor 15 min) : on jumelle ainsi le Mac loin de la maison. Les clés du service
+ * jumelage par le QR code ordinaire, mêmes jetons, mêmes limites (les échecs de tous les clients Tor comptent ensemble).
+ * Exceptions : le jumelage d'un ORDINATEUR, et celui d'un TÉLÉPHONE dont le code a été créé pour Tor ({"tor": true} :
+ * l'appli Android a Tor intégré), leur lien portant l'adresse .onion (code à usage unique, 3 h au plus ; 10 échecs en
+ * une minute bloquent Tor 15 min) : on jumelle ainsi le Mac ou le téléphone loin de la maison. Les clés du service
  * (donc son adresse, stable) restent dans ~/.lumen/distant/tor/service (droits 700).
  *
  * Routes du téléphone (HTTPS, en-tête Authorization: Bearer <jeton>, sauf le jumelage) :
@@ -83,7 +84,7 @@
  * autre page servie en local ne peut les lire ni les appeler) :
  *   GET  /distant/etat · POST /distant/activer {"actif"} · POST /distant/internet {"actif", "publique"}
  *   POST /distant/tor {"actif"}                   → service .onion (accès par Tor)
- *   POST /distant/jumelage {"ordinateur"?} · POST /distant/revoquer {"id"} · POST /distant/web {"actif"}
+ *   POST /distant/jumelage {"ordinateur"?, "tor"?, "minutes"?} · POST /distant/revoquer {"id"} · POST /distant/web {"actif"}
  *   POST /distant/permission {"id", "gestion"}     → télécharger et supprimer des modèles depuis cet appareil
  *   POST /distant/eveil {"actif"}                  → empêcher la mise en veille tant que l'accès écoute (agent/veille.ts)
  *   POST /distant/demarrage {"actif"}              → démarrer Lumen avec Windows (agent/demarrage.ts)
@@ -126,7 +127,8 @@ const F_JOURNAL = path.join(DOSSIER, 'journal.jsonl')
 const PORT_DEFAUT = 5180
 const MAX_CORPS = 32 * 1024 * 1024
 const DUREE_CODE = 5 * 60_000
-/** Code d'un ordinateur : durée demandée ({"minutes": n}, le Mac n'est pas toujours sous la main), plafonnée. */
+/** Code d'un ordinateur, ou d'un téléphone par Tor : durée demandée ({"minutes": n}, l'appareil n'est pas toujours sous
+ *  la main), plafonnée. */
 const DUREE_CODE_ORDINATEUR_MAX = 3 * 60 * 60_000
 const REQUETES_PAR_MINUTE = 60
 /** Un ordinateur jumelé : son interface relit les modèles chargés toutes les 4 s, la liste toutes les 30 s. */
@@ -490,7 +492,8 @@ type Global = { instance?: Instance }
 const G = ((globalThis as Obj).__lumenDistant ??= {}) as Global
 
 /** Code de jumelage en cours (un seul à la fois) : son empreinte, son échéance, et s'il est à saisir (ordinateur). */
-let codeEnCours: { empreinte: string; expire: number; ordinateur: boolean } | null = null
+/** tor : code d'un téléphone permis par Tor (lien qui porte l'adresse .onion, créé avec {"tor": true}). */
+let codeEnCours: { empreinte: string; expire: number; ordinateur: boolean; tor: boolean } | null = null
 
 const hacher = (s: string) => createHash('sha256').update(s).digest('hex')
 
@@ -866,11 +869,11 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
     // ---- jumelage (sans jeton)
     if (route === '/v1/jumeler' && methode === 'POST') {
       if (attente) return trop()
-      // À la maison (réseau de l'ordinateur) ; par Tor aussi, mais seulement pour le code d'un ORDINATEUR (son lien
-      // porte l'adresse .onion ; code de 60 bits, à usage unique, 3 h au plus, échecs Internet plafonnés). Jamais
-      // depuis Internet en direct, ni pour le QR code d'un téléphone hors de la maison.
-      const ordinateurParTor = ip === 'tor' && codeEnCours?.ordinateur === true
-      if (!estAdresseLocale(ip) && !ordinateurParTor) return envoyer(res, 403, { error: 'Le jumelage se fait à la maison, sur le même réseau que l’ordinateur.' })
+      // À la maison (réseau de l'ordinateur) ; par Tor aussi, mais seulement pour le code d'un ORDINATEUR, ou celui
+      // d'un téléphone créé pour Tor (leur lien porte l'adresse .onion ; code à usage unique, 3 h au plus, échecs Internet
+      // plafonnés). Jamais depuis Internet en direct, ni pour le QR code ordinaire d'un téléphone.
+      const permisParTor = ip === 'tor' && (codeEnCours?.ordinateur === true || codeEnCours?.tor === true)
+      if (!estAdresseLocale(ip) && !permisParTor) return envoyer(res, 403, { error: 'Le jumelage se fait à la maison, sur le même réseau que l’ordinateur.' })
       const b = await lireCorps(req, 4096)
       const brut = typeof b.code === 'string' ? b.code.slice(0, 200) : ''
       // Code d'un ordinateur : saisi à la main, casse, espaces et tirets ignorés ; celui du QR code : tel quel
@@ -918,9 +921,8 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
       return envoyer(res, 200, {
         pc: nomDuPc(),
         appareil: { id: appareil.id, nom: appareil.nom },
-        // l'adresse .onion aux ordinateurs seulement (l'appli du téléphone ne passe pas par Tor) : moins elle circule, moins
-        // on peut s'en servir pour harceler le service
-        adresses: estOrdinateur(appareil) ? adresses() : adresses().filter((a) => a.type !== 'tor'),
+        // l'adresse .onion à tous les appareils jumelés : l'appli Android passe par Tor (Tor intégré) loin de la maison
+        adresses: adresses(),
         port: etat.port,
         memoire: reglages.json.memoire ?? null,
         charges,
@@ -1545,12 +1547,15 @@ async function routeReglages(inst: Instance, req: Connect.IncomingMessage, res: 
       const { empreinte } = await certificat()
       // Un ordinateur (le Lumen d'un Mac) : code court à saisir ; un téléphone : code du QR code
       const ordinateur = b.ordinateur === true
+      // Un téléphone loin de la maison ({"tor": true}) : son lien porte l'adresse .onion, et le code passe par Tor
+      const tor = !ordinateur && b.tor === true
+      if (tor && !(etat.tor && inst.tor.onion)) return envoyer(res, 409, { error: 'Activez d’abord l’accès par Tor.' })
       const code = ordinateur ? codeOrdinateur() : randomBytes(16).toString('base64url')
-      // Toujours à usage unique ; réseau local seulement, sauf le code d'un ordinateur (aussi par Tor), seul à pouvoir
-      // demander plus de 5 minutes
+      // Toujours à usage unique ; réseau local seulement, sauf le code d'un ordinateur et celui d'un téléphone pour Tor
+      // (aussi par Tor), seuls à pouvoir demander plus de 5 minutes
       const minutes = Number(b.minutes)
-      const duree = ordinateur && Number.isFinite(minutes) && minutes > 0 ? Math.min(minutes * 60_000, DUREE_CODE_ORDINATEUR_MAX) : DUREE_CODE
-      codeEnCours = { empreinte: hacher(code), expire: Date.now() + duree, ordinateur }
+      const duree = (ordinateur || tor) && Number.isFinite(minutes) && minutes > 0 ? Math.min(minutes * 60_000, DUREE_CODE_ORDINATEUR_MAX) : DUREE_CODE
+      codeEnCours = { empreinte: hacher(code), expire: Date.now() + duree, ordinateur, tor }
       const lien = new URL('lumen://jumeler')
       lien.searchParams.set('v', '1')
       lien.searchParams.set('n', nomDuPc().slice(0, 40))
@@ -1563,8 +1568,8 @@ async function routeReglages(inst: Instance, req: Connect.IncomingMessage, res: 
         ...toutes.filter((a) => a.type === 'nom').slice(0, 1),
         ...toutes.filter((a) => a.type === 'internet' && !a.ip.includes(':')).slice(0, 2),
         ...toutes.filter((a) => a.type === 'internet' && a.ip.includes(':')).slice(0, 1),
-        // l'adresse .onion : pour un ordinateur seulement (l'appli du téléphone ne passe pas par Tor)
-        ...(ordinateur ? toutes.filter((a) => a.type === 'tor').slice(0, 1) : []),
+        // l'adresse .onion : pour un ordinateur, ou un téléphone jumelé par Tor
+        ...(ordinateur || tor ? toutes.filter((a) => a.type === 'tor').slice(0, 1) : []),
       ]
       lien.searchParams.set('a', choisies.map((a) => a.ip).join(','))
       lien.searchParams.set('p', String(etat.port))

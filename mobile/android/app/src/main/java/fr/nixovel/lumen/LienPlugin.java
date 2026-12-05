@@ -68,7 +68,8 @@ import javax.net.ssl.X509TrustManager;
  *    rédigés), chercherAppli / lancerAppli (applis installées, par leur nom), programmerRappel / annulerRappel
  *    (Rappels.java), agenda (évènement prérempli dans l'appli d'agenda : l'utilisateur enregistre) ;
  *  - événement « reseau » : le réseau du téléphone a changé (Wi-Fi quitté pour la 4G, ou l'inverse) ; l'appli cherche
- *    aussitôt l'ordinateur sur toutes ses adresses.
+ *    aussitôt l'ordinateur sur toutes ses adresses ;
+ *  - adresse .onion de l'ordinateur : la requête passe par le Tor intégré (Tor.java), épinglage compris.
  */
 @CapacitorPlugin(name = "Lien", permissions = { @Permission(strings = { Manifest.permission.POST_NOTIFICATIONS }, alias = "notifications") })
 public class LienPlugin extends Plugin {
@@ -98,6 +99,7 @@ public class LienPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         if (voix != null) voix.shutdown();
+        Tor.arreter();
         if (suiviReseau != null) {
             try {
                 ((ConnectivityManager) getContext().getSystemService(Context.CONNECTIVITY_SERVICE)).unregisterNetworkCallback(suiviReseau);
@@ -539,7 +541,10 @@ public class LienPlugin extends Plugin {
         @Override
         public void run() {
             try {
-                HttpsURLConnection c = (HttpsURLConnection) new URL(url).openConnection();
+                // Adresse .onion de l'ordinateur : par le Tor intégré (Tor.java), démarré au besoin ; le reste en direct
+                HttpsURLConnection c = (HttpsURLConnection) (Tor.estOnion(url)
+                    ? new URL(url).openConnection(Tor.proxy(getContext(), delai * 1000L, () -> annulee))
+                    : new URL(url).openConnection());
                 connexion = c;
                 c.setSSLSocketFactory(fabrique(empreinte));
                 c.setHostnameVerifier(verificateur(empreinte));

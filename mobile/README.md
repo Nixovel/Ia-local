@@ -31,6 +31,11 @@ Moteur de Lumen : /lumen/api/chat · tags · ps · reglages (127.0.0.1)
   demande à la box d'ouvrir le port (UPnP, `agent/distant-upnp.ts`) et lit l'adresse publique auprès d'elle ; sinon,
   IPv6 publique de l'ordinateur, ou adresse/nom indiqué à la main après avoir redirigé le port 5180 dans la box.
   Le jumelage reste réservé au réseau local. L'appli essaie le réseau local d'abord, puis Internet en direct.
+- **Dehors, box fermée (Android)** : avec « Accès par Tor » activé dans Lumen, l'appli Android joint l'ordinateur par
+  son adresse .onion, grâce à Tor intégré (`Tor.java`, bibliothèque tor-android du Guardian Project) : aucune autre
+  appli, rien à ouvrir dans la box. Tor démarre à la première requête .onion (20 à 40 s), puis une à deux secondes par
+  aller-retour ; le certificat de l'ordinateur reste épinglé. Jumelage loin de la maison : `POST /distant/jumelage
+  {"tor": true, "minutes": n}` sur l'ordinateur donne un lien qui porte l'adresse .onion (usage unique, 3 h au plus).
 
 ## Fonctions de l'appli
 
