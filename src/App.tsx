@@ -10,6 +10,7 @@ import { ModelsView } from './views/ModelsView'
 import { LibraryView } from './views/LibraryView'
 import { VpnView } from './views/VpnView'
 import { ProjectsView } from './views/ProjectsView'
+import { MemoireView } from './views/MemoireView'
 import { Logo } from './components/ui'
 import { fetchHardware, isLowMemory } from './lib/hardware'
 import { preparerALOuverture } from './chat'
@@ -98,7 +99,7 @@ export default function App() {
   return (
     <div className="app">
       {sidebarOpen && <Sidebar />}
-      <main className="main">{view === 'models' ? <ModelsView /> : view === 'library' ? <LibraryView /> : view === 'vpn' ? <VpnView /> : view === 'projects' || view === 'project' ? <ProjectsView /> : <ChatView />}</main>
+      <main className="main">{view === 'models' ? <ModelsView /> : view === 'library' ? <LibraryView /> : view === 'vpn' ? <VpnView /> : view === 'projects' || view === 'project' ? <ProjectsView /> : view === 'memoire' ? <MemoireView /> : <ChatView />}</main>
       <Toasts />
       {settingsOpen && <SettingsDialog />}
       {showOnboarding && !settingsOpen && <Onboarding />}

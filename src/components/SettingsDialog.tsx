@@ -1,6 +1,6 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { useEffect, useRef, useState } from 'react'
-import { Check, Download, ExternalLink, FolderOpen, Globe, LoaderCircle, MapPin, Play, Sparkles, Stethoscope, Trash, X } from 'lucide-react'
+import { BookUser, Check, Download, ExternalLink, FolderOpen, Globe, LoaderCircle, MapPin, Play, Sparkles, Stethoscope, Trash, X } from 'lucide-react'
 import { toast, useStore } from '../store'
 import { downloadText } from '../lib/files'
 import { agentInfo } from '../lib/agent'
@@ -259,6 +259,8 @@ export function SettingsDialog() {
         </section>
 
         <LabSettings />
+
+        <MemoireSection />
 
         <ToolboxSection />
 
@@ -524,6 +526,54 @@ function MemoireMoteurSection() {
           )
         })
       )}
+    </section>
+  )
+}
+
+/** Mémoire de l'utilisateur (lib/memoire.ts) : les deux réglages, et la page qui la montre en entier. */
+function MemoireSection() {
+  const active = useStore((s) => s.memoireActive)
+  const enLigne = useStore((s) => s.memoireEnLigne)
+  const n = useStore((s) => Object.keys(s.souvenirs).length)
+  const ouvrir = () => {
+    useStore.getState().setSettingsOpen(false)
+    useStore.getState().setView('memoire')
+  }
+  return (
+    <section className="dialog-section">
+      <span className="label">Mémoire</span>
+      <button type="button" className="toggle-row" onClick={() => useStore.getState().setMemoireActive(!active)} aria-pressed={active}>
+        <span className="toggle-text">
+          <span className="label-sm">Mémoire activée</span>
+          <span className="caption muted">
+            L'IA retient ce que vous lui apprenez d'utile sur vous et s'en sert dans toutes les conversations. Gardée sur cet ordinateur
+            (et sa copie dans le dossier de données), jamais envoyée sur Internet sans votre accord.
+          </span>
+        </span>
+        <span className={`switch${active ? ' is-on' : ''}`}>
+          <i />
+        </span>
+      </button>
+      <button type="button" className="toggle-row" onClick={() => useStore.getState().setMemoireEnLigne(!enLigne)} aria-pressed={enLigne} disabled={!active}>
+        <span className="toggle-text">
+          <span className="label-sm">Partager la mémoire avec les modèles en ligne</span>
+          <span className="caption muted">
+            {enLigne
+              ? 'Activé : Claude, GPT… (votre clé d’API) reçoivent vos souvenirs chez leur fournisseur, avec chaque message.'
+              : 'Désactivé (par défaut) : les modèles en ligne ne voient pas votre mémoire et ne peuvent pas y écrire.'}
+          </span>
+        </span>
+        <span className={`switch${enLigne && active ? ' is-on' : ''}`}>
+          <i />
+        </span>
+      </button>
+      <div className="field-row">
+        <span className="caption muted">{n ? `${n} souvenir${n > 1 ? 's' : ''} : voir, modifier, exporter ou effacer.` : 'Aucun souvenir pour l’instant.'}</span>
+        <span className="spacer" />
+        <Button small icon={BookUser} onClick={ouvrir}>
+          Ouvrir la mémoire
+        </Button>
+      </div>
     </section>
   )
 }

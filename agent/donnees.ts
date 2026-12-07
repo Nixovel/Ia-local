@@ -1,6 +1,6 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 /**
- * Données de l'utilisateur gardées par le serveur de Lumen : conversations, projets et réglages.
+ * Données de l'utilisateur gardées par le serveur de Lumen : conversations, projets, souvenirs (sa mémoire) et réglages.
  *
  * Le navigateur garde aussi tout (IndexedDB), mais ce stockage dépend de l'adresse de la page : Lumen en développement
  * (127.0.0.1:5173) et Lumen installé (127.0.0.1:4173) ne voient pas les mêmes données, et un navigateur nettoyé les
@@ -9,12 +9,13 @@
  *
  *   conversations/<id>.json   une conversation (messages, pièces jointes, résumé…)
  *   projets/<id>.json         un projet (nom, description, consignes, fichiers de connaissances)
- *   index.json                ordre de la barre latérale, réglages, conversations et projets supprimés (date)
+ *   souvenirs/<id>.json       un souvenir de la mémoire de l'utilisateur (texte, catégorie, date, source)
+ *   index.json                ordre de la barre latérale, réglages, conversations, projets et souvenirs supprimés (date)
  *   corbeille/                ce qui a été supprimé, gardé 30 jours (récupérable à la main)
  *
  * Écritures atomiques (fichier temporaire puis renommage) et en file : un arrêt brutal ne laisse pas de fichier coupé.
  * Dossier en 700 et fichiers en 600 : les conversations ne regardent que leur propriétaire.
- * Rien n'est jamais effacé sans être demandé par son identifiant (removeConversations / removeProjects).
+ * Rien n'est jamais effacé sans être demandé par son identifiant (removeConversations / removeProjects / removeSouvenirs).
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { promises as fs } from 'node:fs'
@@ -26,6 +27,7 @@ const developper = (p: string) => (p === '~' || p.startsWith('~/') ? path.join(o
 export const DONNEES = path.resolve(developper(process.env.LUMEN_DONNEES_DIR || path.join(os.homedir(), '.lumen', 'donnees')))
 const CONVERSATIONS = path.join(DONNEES, 'conversations')
 const PROJETS = path.join(DONNEES, 'projets')
+const SOUVENIRS = path.join(DONNEES, 'souvenirs')
 const CORBEILLE = path.join(DONNEES, 'corbeille')
 const INDEX = path.join(DONNEES, 'index.json')
 const GARDE_CORBEILLE_MS = 30 * 24 * 3600 * 1000
@@ -41,6 +43,7 @@ type Index = {
   /** Identifiant → date de suppression : une autre page (autre port) qui l'aurait encore ne le fait pas revenir. */
   deleted: Record<string, number>
   deletedProjects: Record<string, number>
+  deletedSouvenirs: Record<string, number>
   reglages: Obj | null
 }
 type Send = (res: ServerResponse, status: number, data: unknown) => void
@@ -48,7 +51,7 @@ type Send = (res: ServerResponse, status: number, data: unknown) => void
 const ID = /^[A-Za-z0-9_-]{1,80}$/
 const estId = (v: unknown): v is string => typeof v === 'string' && ID.test(v)
 const fichier = (dossier: string, id: string) => path.join(dossier, `${id}.json`)
-const vide = (): Index => ({ version: 1, savedAt: 0, order: [], deleted: {}, deletedProjects: {}, reglages: null })
+const vide = (): Index => ({ version: 1, savedAt: 0, order: [], deleted: {}, deletedProjects: {}, deletedSouvenirs: {}, reglages: null })
 
 // Une seule opération à la fois sur le dossier
 let file: Promise<unknown> = Promise.resolve()
@@ -80,6 +83,7 @@ async function lireIndex(): Promise<Index> {
       order: Array.isArray(j.order) ? j.order.filter(estId) : [],
       deleted: j.deleted && typeof j.deleted === 'object' ? j.deleted : {},
       deletedProjects: j.deletedProjects && typeof j.deletedProjects === 'object' ? j.deletedProjects : {},
+      deletedSouvenirs: j.deletedSouvenirs && typeof j.deletedSouvenirs === 'object' ? j.deletedSouvenirs : {},
       reglages: j.reglages && typeof j.reglages === 'object' ? j.reglages : null,
     }
   } catch (e) {
@@ -140,14 +144,16 @@ export type Envoi = {
   removeConversations?: string[]
   projects?: Obj[]
   removeProjects?: string[]
+  souvenirs?: Obj[]
+  removeSouvenirs?: string[]
   order?: string[]
   reglages?: Obj
 }
 
 export function lireDonnees() {
   return enFile(async () => {
-    const [index, conversations, projects] = await Promise.all([lireIndex(), lireDossier(CONVERSATIONS), lireDossier(PROJETS)])
-    return { ...index, conversations, projects }
+    const [index, conversations, projects, souvenirs] = await Promise.all([lireIndex(), lireDossier(CONVERSATIONS), lireDossier(PROJETS), lireDossier(SOUVENIRS)])
+    return { ...index, conversations, projects, souvenirs }
   })
 }
 
@@ -175,10 +181,21 @@ export function ecrireDonnees(e: Envoi) {
       await jeter(PROJETS, id)
       index.deletedProjects[id] = now
     }
+    for (const x of e.souvenirs ?? []) {
+      if (!estId(x?.id)) continue
+      await ecrireAtomique(fichier(SOUVENIRS, x.id), JSON.stringify(x))
+      delete index.deletedSouvenirs[x.id]
+    }
+    for (const id of e.removeSouvenirs ?? []) {
+      if (!estId(id)) continue
+      await jeter(SOUVENIRS, id)
+      index.deletedSouvenirs[id] = now
+    }
     if (Array.isArray(e.order)) index.order = e.order.filter(estId)
     if (e.reglages && typeof e.reglages === 'object') index.reglages = e.reglages
     index.deleted = borner(index.deleted)
     index.deletedProjects = borner(index.deletedProjects)
+    index.deletedSouvenirs = borner(index.deletedSouvenirs)
     index.savedAt = now
     await ecrireAtomique(INDEX, JSON.stringify(index))
     void viderCorbeille()

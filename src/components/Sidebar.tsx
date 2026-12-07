@@ -1,6 +1,6 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Box, Command, Cpu, Folder, FolderKanban, LoaderCircle, PanelLeft, Pencil, Plus, Search, Settings, Shield, ShieldCheck, Trash, X } from 'lucide-react'
+import { BookUser, Box, Command, Cpu, Folder, FolderKanban, LoaderCircle, PanelLeft, Pencil, Plus, Search, Settings, Shield, ShieldCheck, Trash, X } from 'lucide-react'
 import { useStore, type Conversation } from '../store'
 import { dayGroup, formatBytes, fr } from '../lib/format'
 import { isGiantModel, prettyName } from '../lib/models'
@@ -43,6 +43,8 @@ export function Sidebar() {
   const searchTick = useStore((s) => s.searchTick)
   const models = useStore((s) => s.runtime.models)
   const projects = useStore((s) => s.projects)
+  const souvenirs = useStore((s) => Object.keys(s.souvenirs).length)
+  const memoireActive = useStore((s) => s.memoireActive)
   const { newChat, setView, toggleSidebar, setSettingsOpen } = useStore.getState()
 
   const [query, setQuery] = useState('')
@@ -139,6 +141,17 @@ export function Sidebar() {
           <span>Projets</span>
           <span className="spacer" />
           <span className="mono-sm muted">{Object.keys(projects).length || ''}</span>
+        </button>
+        <button
+          type="button"
+          className={`sb-item${view === 'memoire' ? ' is-active' : ''}`}
+          onClick={() => setView('memoire')}
+          title={memoireActive ? 'Ce que Lumen sait de vous' : 'Mémoire désactivée'}
+        >
+          <BookUser size={16} strokeWidth={1.6} />
+          <span>Mémoire</span>
+          <span className="spacer" />
+          <span className="mono-sm muted">{memoireActive ? souvenirs || '' : 'off'}</span>
         </button>
         <button type="button" className={`sb-item${view === 'library' ? ' is-active' : ''}`} onClick={() => setView('library')}>
           <Folder size={16} strokeWidth={1.6} />

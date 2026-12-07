@@ -10,6 +10,7 @@ import type { NiveauReflexion } from './lib/reflexion'
 import { DEFAULT_VOICE_PREFS, type VoicePrefs } from './voice/catalog'
 import { uid } from './lib/format'
 import { demarrerSauvegarde, sauvegarderServeur, type Donnees } from './lib/sauvegarde'
+import type { Depot, EffetMemoire, Souvenir } from './lib/memoire'
 
 export type Attachment = {
   id: string
@@ -35,6 +36,7 @@ export type ToolCall = {
   output?: string
   image?: string // capture d'écran (data URL)
   page?: { url: string; titre: string } // web_view : adresse finale et titre de la page vue (affichés sous sa capture)
+  memoire?: EffetMemoire // remember / forget / update_memory : souvenir touché (carte « Retenu », bouton Annuler)
 }
 
 export type Message = {
@@ -66,6 +68,11 @@ export type Message = {
    * avec lequel elle a été demandée (affiché en tête de sa réflexion).
    */
   reflexion?: NiveauReflexion
+  /**
+   * Message de l'utilisateur : l'avait précédé une annulation (ou un rétablissement) d'un changement de la mémoire depuis
+   * la carte « Retenu ». La note (lib/memoire.ts, noteAnnulations) est gardée ici : l'historique se réécrit à l'identique.
+   */
+  noteMemoire?: string
   createdAt: number
 }
 
@@ -138,7 +145,7 @@ export const thinkModeOf = (v: unknown): ThinkMode =>
 
 export type Panel = { type: 'code'; key: string } | { type: 'image'; id: string } | null
 /** projects : liste des projets ; project : la page du projet `activeProjectId`. */
-export type View = 'chat' | 'models' | 'library' | 'vpn' | 'projects' | 'project'
+export type View = 'chat' | 'models' | 'library' | 'vpn' | 'projects' | 'project' | 'memoire'
 export type ToastItem = { id: string; text: string; tone: 'neutral' | 'success' | 'danger' }
 export type PullState = { status: string; completed?: number; total?: number; error?: string }
 
@@ -178,6 +185,10 @@ type Persisted = {
   draft: { text: string; attachments: Attachment[] } // le texte en cours survit à un rechargement (pas les pièces jointes)
   modelStrengths: Record<string, Strength[]>
   onboarded: boolean // accueil du premier lancement déjà vu
+  /** Mémoire de l'utilisateur (lib/memoire.ts) : ce qu'il a appris à l'IA, envoyé dans toutes les conversations. */
+  souvenirs: Record<string, Souvenir>
+  memoireActive: boolean // la mémoire est envoyée au modèle et il peut y écrire (activée par défaut)
+  memoireEnLigne: boolean // aussi aux modèles en ligne (« api/… », chez un fournisseur) : coupé par défaut
 }
 
 export type State = Persisted & {
@@ -249,6 +260,13 @@ export type State = Persisted & {
   setLowMemory: (low: boolean) => void
   defaultSettings: () => ModelSettings
   patchToolCall: (convId: string, msgId: string, callId: string, patch: Partial<ToolCall>) => void
+  /** Mémoire : ajout, remplacement (même identifiant), suppression (copie du disque : corbeille 30 jours). */
+  ajouterSouvenir: (s: Souvenir) => void
+  remplacerSouvenir: (s: Souvenir) => void
+  supprimerSouvenir: (id: string) => void
+  effacerMemoire: () => void
+  setMemoireActive: (on: boolean) => void
+  setMemoireEnLigne: (on: boolean) => void
 }
 
 // --- Persistance IndexedDB, écrite au plus toutes les 600 ms (évite de sérialiser à chaque token),
@@ -258,11 +276,13 @@ const STORE_KEY = 'lumen'
 const REGLAGES = [
   'selectedModel', 'modelSettings', 'sidebarOpen', 'agentMode', 'agentCwd', 'suggestModels', 'handoffMode', 'modelVariant',
   'webSearch', 'labMode', 'userCity', 'autoTools', 'approveAll', 'voice', 'modelStrengths', 'onboarded', 'notifyDone', 'autoStart',
+  'memoireActive', 'memoireEnLigne',
 ] as const satisfies readonly (keyof Persisted)[]
 const donneesDe = (s: Persisted): Donnees => ({
   conversations: s.conversations,
   order: s.order,
   projects: s.projects ?? {},
+  souvenirs: s.souvenirs ?? {},
   reglages: Object.fromEntries(REGLAGES.map((k) => [k, s[k]])),
 })
 let pending: StorageValue<Persisted> | null = null
@@ -332,6 +352,9 @@ export const useStore = create<State>()(
       voice: DEFAULT_VOICE_PREFS,
       modelStrengths: {},
       onboarded: false,
+      souvenirs: {},
+      memoireActive: true,
+      memoireEnLigne: false,
       onboardingOpen: false,
       lowMemory: false,
 
@@ -567,6 +590,18 @@ export const useStore = create<State>()(
             ),
           })),
         ),
+      ajouterSouvenir: (souvenir) => set((s) => ({ souvenirs: { ...s.souvenirs, [souvenir.id]: souvenir } })),
+      remplacerSouvenir: (souvenir) => set((s) => (s.souvenirs[souvenir.id] ? { souvenirs: { ...s.souvenirs, [souvenir.id]: souvenir } } : {})),
+      supprimerSouvenir: (id) =>
+        set((s) => {
+          if (!s.souvenirs[id]) return {}
+          const souvenirs = { ...s.souvenirs }
+          delete souvenirs[id]
+          return { souvenirs }
+        }),
+      effacerMemoire: () => set({ souvenirs: {} }),
+      setMemoireActive: (memoireActive) => set({ memoireActive }),
+      setMemoireEnLigne: (memoireEnLigne) => set({ memoireEnLigne }),
     }),
     {
       name: STORE_KEY,
@@ -597,6 +632,9 @@ export const useStore = create<State>()(
         draft: { text: s.draft.text, attachments: [] },
         modelStrengths: s.modelStrengths,
         onboarded: s.onboarded,
+        souvenirs: s.souvenirs,
+        memoireActive: s.memoireActive,
+        memoireEnLigne: s.memoireEnLigne,
       }),
     },
   ),
@@ -611,6 +649,7 @@ function appliquerDisque(d: Partial<Donnees>) {
     patch.order = d.order ?? s.order
   }
   if (d.projects) patch.projects = d.projects
+  if (d.souvenirs) patch.souvenirs = d.souvenirs
   if (d.reglages) for (const k of REGLAGES) if (k in d.reglages) Object.assign(patch, { [k]: d.reglages[k] })
   useStore.setState({
     ...patch,
@@ -661,3 +700,11 @@ export function toast(text: string, tone: ToastItem['tone'] = 'neutral') {
   useStore.setState((s) => ({ toasts: [...s.toasts, { id, text, tone }].slice(-4) }))
   setTimeout(() => useStore.setState((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), 2800)
 }
+
+/** Mémoire de l'utilisateur vue par les outils de l'IA (lib/memoire.ts) : les souvenirs du store. */
+export const depotMemoire = (): Depot => ({
+  liste: () => Object.values(useStore.getState().souvenirs),
+  ajouter: (s) => useStore.getState().ajouterSouvenir(s),
+  modifier: (s) => useStore.getState().remplacerSouvenir(s),
+  supprimer: (id) => useStore.getState().supprimerSouvenir(id),
+})

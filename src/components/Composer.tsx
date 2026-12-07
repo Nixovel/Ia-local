@@ -1,10 +1,10 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUp, AudioLines, Bot, Brain, ChevronDown, Clock, FileCode, FlaskConical, Folder, Globe, Lightbulb, Paperclip, ScanLine, ShieldCheck, ShieldOff, Square, TriangleExclamationPoint, X } from 'lucide-react'
+import { ArrowUp, AudioLines, BookmarkPlus, Bot, Brain, ChevronDown, Clock, FileCode, FlaskConical, Folder, Globe, Lightbulb, Paperclip, ScanLine, ShieldCheck, ShieldOff, Square, TriangleExclamationPoint, X } from 'lucide-react'
 import { agentInfo } from '../lib/agent'
 import { detectTask, strengthInfo, suggestModel } from '../lib/strengths'
 import { thinkModeOf, toast, useStore, type ThinkMode } from '../store'
-import { addFiles, addScreenCapture, backToDraft, jugerMessage, prewarm, send, stop } from '../chat'
+import { addFiles, addScreenCapture, backToDraft, estCommandeRetiens, jugerMessage, prewarm, send, stop } from '../chat'
 import { queuedFor, unqueue, useQueue } from '../lib/queue'
 import { wantsHostAction, wantsLab, wantsWeb } from '../lib/intent'
 import { useLabScreen } from '../lib/labScreen'
@@ -167,6 +167,15 @@ export function Composer({ placeholder, autoFocus }: { placeholder: string; auto
         <div className="composer-warn">
           <TriangleExclamationPoint size={14} />
           {prettyName(selected)} ne lit pas les images. Choisissez un modèle « Vision ».
+        </div>
+      )}
+
+      {estCommandeRetiens(draft.text) && (
+        <div className="model-suggest" role="status">
+          <BookmarkPlus size={14} strokeWidth={1.7} />
+          <span>
+            <b>Entrée</b> : Lumen range ce texte dans sa mémoire, sans passer par le modèle.
+          </span>
         </div>
       )}
 

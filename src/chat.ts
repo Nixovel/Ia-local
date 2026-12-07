@@ -1,5 +1,5 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
-import { thinkModeOf, toast, useStore, type Attachment, type Conversation, type Message, type Project, type Stats, type ToolCall } from './store'
+import { depotMemoire, thinkModeOf, toast, useStore, type Attachment, type Conversation, type Message, type Project, type Stats, type ToolCall } from './store'
 import { draftOptions, isApiModel, isPcModel, isRemoteModel, ollama, type ApiMessage, type ApiToolCall, type ModelInfo } from './lib/ollama'
 import { notifier } from './lib/notifications'
 import { formatCtx, isChatModel, prettyName, sameModel, supportsThinking, supportsTools, supportsVision } from './lib/models'
@@ -23,6 +23,11 @@ import { asksForUpdate, wantsCalc, wantsHostAction, wantsLab, wantsWeb } from '.
 import { niveauReflexion, niveauSelonMode, NOTE_POUSSEE, plusHaut, thinkPour, type Jugement, type NiveauReflexion } from './lib/reflexion'
 import { useLabScreen } from './lib/labScreen'
 import { enqueue, takeQueue, type Queued } from './lib/queue'
+import { tokensOf } from './lib/jetons'
+import {
+  blocMemoire, creerSouvenir, devinerCategorie, donneeSensible, doublon, executerOutilMemoire, MEMOIRE_TOOL_NAMES, MEMOIRE_TOOLS, nettoyerTexte,
+  noteAnnulations, souvenirsPour, type EffetMemoire, type Souvenir,
+} from './lib/memoire'
 
 const controllers = new Map<string, AbortController>()
 const runs = new Map<string, Promise<void>>()
@@ -98,23 +103,7 @@ function makeTitle(text: string, atts: Attachment[]): string {
   return 'Nouvelle conversation'
 }
 
-/**
- * Jetons estimés d'un texte. Un chiffre ou un retour à la ligne coûte ~1 jeton (Qwen découpe les nombres chiffre par
- * chiffre), un symbole ~2/3, le reste ~1/3,5. Mesuré le 2026-11-24 sur le tokeniseur de Qwen : sortie de `seq` 100 %, texte et code
- * 111–121 %, sortie de `ls -la` 85 % — alors que « 3 caractères par jeton » ne comptait que 33 % d'une sortie chiffrée.
- */
-function tokensOf(s: string): number {
-  let digits = 0
-  let newlines = 0
-  let symbols = 0
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i)
-    if (c >= 48 && c <= 57) digits++
-    else if (c === 10) newlines++
-    else if (c < 128 && c !== 32 && !((c | 32) >= 97 && (c | 32) <= 122)) symbols++
-  }
-  return digits + newlines + symbols / 1.5 + (s.length - digits - newlines - symbols) / 3.5
-}
+// Jetons estimés d'un texte : tokensOf (lib/jetons.ts, partagé avec la mémoire de l'utilisateur).
 
 /** Taille estimée de messages enregistrés (~800 jetons par image). */
 function estimateTokens(msgs: Message[], summaryText?: string): number {
@@ -377,6 +366,8 @@ function buildMessages(msgs: Message[], system: string, vision: boolean, summary
       const parts = files.map((f) => `Fichier joint « ${f.name} » :\n\`\`\`${langFromFilename(f.name)}\n${f.text ?? ''}\n\`\`\``)
       if (context) parts.unshift(context(new Date(m.createdAt)))
       if (m.content) parts.push(m.content)
+      // Changements de la mémoire annulés depuis la conversation (lib/memoire.ts) : gardés sur le message, historique identique
+      if (m.noteMemoire) parts.push(m.noteMemoire)
       // Demande jugée difficile à l'envoi : consigne de vérification (dépend du message seul : historique identique)
       if (m.reflexion === 'poussee') parts.push(NOTE_POUSSEE)
       if (m.midTurn) parts.push(MIDTURN_NOTE)
@@ -445,6 +436,12 @@ export async function send(text_?: string, opts?: { think?: boolean }) {
   const text = (text_ ?? s.draft.text).trim()
   const attachments = text_ === undefined ? s.draft.attachments : []
   if (!text && !attachments.length) return
+  // « /retiens … » : rangé tout de suite dans la mémoire de l'utilisateur, sans passer par le modèle
+  const commande = COMMANDE_RETIENS.exec(text)
+  if (commande && !attachments.length) {
+    if (retenirDirect(commande[1], { conversationId: s.activeId ?? undefined }) && text_ === undefined) s.setDraft({ text: '', attachments: [] })
+    return
+  }
   const model = s.selectedModel
   if (!model) {
     toast('Aucun modèle disponible — installez-en un dans « Modèles locaux ».', 'danger')
@@ -467,11 +464,18 @@ export async function send(text_?: string, opts?: { think?: boolean }) {
   // Calcul, maths, dates ou données : l'outil « Calculer » est proposé, pour cette demande et la suite de la conversation
   if (wantsCalc(text, nomsFichiers(attachments)) && !useStore.getState().conversations[convId]?.calcul) s.updateConversation(convId, { calcul: true })
   const reflexion = niveauAEnvoyer(model, { content: text, attachments }, opts?.think)
+  const noteMemoire = noteMemoirePendante(convId)
+  const msgId = uid()
   s.appendMessage(convId, {
-    id: uid(), role: 'user', content: text, attachments: attachments.length ? attachments : undefined, createdAt: Date.now(),
+    id: msgId, role: 'user', content: text, attachments: attachments.length ? attachments : undefined, createdAt: Date.now(),
     ...(reflexion !== 'aucune' ? { reflexion } : {}),
+    ...(noteMemoire ? { noteMemoire } : {}),
   })
   if (text_ === undefined) s.setDraft({ text: '', attachments: [] })
+  // « Retiens que … » à un modèle qui ne peut pas écrire dans la mémoire (sans outils) : Lumen le range lui-même
+  const retiens = RETIENS_QUE.exec(text)
+  if (retiens && s.memoireActive && !memoirePour(model, s.runtime.models.find((m) => m.name === model)).outils)
+    retenirDirect(retiens[1], { conversationId: convId, messageId: msgId })
   await generate(convId, opts)
 }
 
@@ -644,6 +648,7 @@ function deliverQueued(convId: string): boolean {
   const s = useStore.getState()
   if (wantsCalc(content, nomsFichiers(attachments)) && !s.conversations[convId]?.calcul) s.updateConversation(convId, { calcul: true })
   const reflexion = niveauAEnvoyer(s.selectedModel, { content, attachments })
+  const noteMemoire = noteMemoirePendante(convId)
   s.appendMessage(convId, {
     id: uid(),
     role: 'user',
@@ -652,6 +657,7 @@ function deliverQueued(convId: string): boolean {
     createdAt: Date.now(),
     midTurn: true,
     ...(reflexion !== 'aucune' ? { reflexion } : {}),
+    ...(noteMemoire ? { noteMemoire } : {}),
   })
   return true
 }
@@ -677,8 +683,12 @@ async function generate(convId: string, opts?: { think?: boolean }) {
     // jusqu'à sa réponse finale. Entre deux étapes, il reçoit les messages écrits pendant ce temps (comme dans Claude Code).
     let lastStep = ''
     let repeats = 1
+    // Mémoire de l'utilisateur figée pour tout le tour (étapes de l'agent et messages écrits pendant le travail compris) :
+    // un souvenir corrigé ou oublié en pleine tâche ne change le début du prompt qu'au prochain message de l'utilisateur
+    const debut = useStore.getState()
+    const memoireFigee = souvenirsPour(Object.values(debut.souvenirs), debut.conversations[convId])
     for (;;) {
-      const { msgId, calls } = await runGeneration(convId, ctrl.signal, opts)
+      const { msgId, calls } = await runGeneration(convId, ctrl.signal, opts, memoireFigee)
       if (ctrl.signal.aborted) break
       // Mémoire pleine (carte de choix) ou erreur : on s'arrête là, les messages en attente reviennent dans la saisie
       const reply = useStore.getState().conversations[convId]?.messages.find((m) => m.id === msgId)
@@ -731,17 +741,27 @@ async function executeTools(convId: string, msgId: string, signal: AbortSignal) 
   const s = useStore.getState()
   const calls = s.conversations[convId]?.messages.find((m) => m.id === msgId)?.toolCalls ?? []
   const patch = (id: string, p: Partial<ToolCall>) => useStore.getState().patchToolCall(convId, msgId, id, p)
-  let info: Awaited<ReturnType<typeof agentInfo>>
+  // Le pont local sert à tous les outils, sauf ceux de la mémoire (gardée dans la page) : sans lui, eux seuls marchent
+  let info: Awaited<ReturnType<typeof agentInfo>> | null = null
+  let sansPont = ''
   try {
     info = await agentInfo()
   } catch (e) {
-    for (const c of calls) patch(c.id, { status: 'error', output: (e as Error).message })
-    return
+    sansPont = (e as Error).message
   }
-  let cwd = s.conversations[convId]?.cwd || s.agentCwd || info.home
+  let cwd = s.conversations[convId]?.cwd || s.agentCwd || info?.home || ''
   for (const call of calls) {
     if (signal.aborted) {
       patch(call.id, { status: 'denied', needsApproval: false, output: "Arrêté par l'utilisateur." })
+      continue
+    }
+    // Mémoire de l'utilisateur : dans toutes les conversations, sans validation (elle ne quitte pas cet ordinateur)
+    if (MEMOIRE_TOOL_NAMES.has(call.name)) {
+      patch(call.id, executerMemoire(convId, msgId, call))
+      continue
+    }
+    if (!info) {
+      patch(call.id, { status: 'error', output: sansPont })
       continue
     }
     // Outils dynamiques : méta-outils (fabriquer/lister/retirer) et outils installés dans la boîte.
@@ -836,6 +856,7 @@ async function promptSetup(
   conv: Conversation | undefined,
   ask: { content: string; images: boolean } | undefined,
   onAgentError?: (e: Error) => void,
+  memoireFigee?: Souvenir[],
 ) {
   const s = useStore.getState()
   const settings = s.settingsFor(model)
@@ -868,13 +889,26 @@ async function promptSetup(
   if (calc) system = [system.trim(), calcSystemPrompt(etatCalcul!.isole)].filter(Boolean).join('\n\n')
   // Boîte à outils : l'IA peut fabriquer et réutiliser ses propres outils (« command » → mode Agent, « web » → Recherche Internet).
   if (agent || web) system = [system.trim(), toolboxSystemPrompt({ agent, web })].filter(Boolean).join('\n\n')
+  // Mémoire de l'utilisateur (lib/memoire.ts) : juste après les consignes fixes, toujours à la même place, texte identique
+  // tant que la mémoire ne change pas. Ce qui suit (voix, projet, image, relais, résumé) peut changer sans la faire relire.
+  const memoire = memoirePour(model, info)
+  if (memoire.bloc) {
+    // Sans consigne, le moteur aurait mis celle de la fiche du modèle (agent/strata.ts) : on la garde, en tête
+    if (!system.trim() && info?.system) system = info.system
+    const souvenirs = memoireFigee ?? souvenirsPour(Object.values(s.souvenirs), conv)
+    system = [system.trim(), blocMemoire(souvenirs, { outils: memoire.outils }).texte].filter(Boolean).join('\n\n')
+  }
   if (voiceActive()) system = [system.trim(), VOICE_PROMPT].filter(Boolean).join('\n\n')
   // AppleScript n'existe que sur macOS : inutile de le proposer au modèle ailleurs
   const platform = agent ? bridgeInfo?.platform : undefined
   const agentTools = TOOLS.filter((t) => t.function.name !== 'applescript' || platform === 'darwin')
   // Méta-outils (fabriquer / lister / retirer) et outils déjà installés, disponibles dès qu'Agent ou Web est actif.
   const metaTools = agent || web ? [...META_TOOLS, ...customToolDefs({ agent, web })] : []
-  const tools = [...(agent ? agentTools : []), ...(lab ? LAB_TOOLS : []), ...(web ? WEB_TOOLS : []), ...(calc ? CALC_TOOLS : []), ...metaTools]
+  // Outils de la mémoire en dernier : ceux des modes gardent leur place
+  const tools = [
+    ...(agent ? agentTools : []), ...(lab ? LAB_TOOLS : []), ...(web ? WEB_TOOLS : []), ...(calc ? CALC_TOOLS : []), ...metaTools,
+    ...(memoire.outils ? MEMOIRE_TOOLS : []),
+  ]
   // Jamais plus que la mémoire réelle du moteur (voir engineCtx)
   const wantedCtx = contextFor(settings.num_ctx, tools.length > 0, info, s.lowMemory)
   const realCtx = engineCtx(model)
@@ -896,6 +930,94 @@ async function promptSetup(
   // Avec « Calculer » aussi : « combien de jours avant Noël ? » demande la date du jour
   const context = agent || web || calc ? (quand: Date) => turnContext(cwd, quand) : null
   return { system, tools, numCtx, context }
+}
+
+// ---------- Mémoire de l'utilisateur ----------
+/**
+ * Mémoire pour ce modèle : `bloc` = les souvenirs vont dans ses consignes ; `outils` = il peut les modifier (remember,
+ * forget, update_memory). Modèle en ligne (« api/… ») : rien sans l'accord de l'utilisateur (réglage à part, coupé par
+ * défaut) ; le PC distant jumelé est le sien : il compte comme local.
+ */
+export function memoirePour(model: string, info: ModelInfo | undefined): { bloc: boolean; outils: boolean } {
+  const s = useStore.getState()
+  const bloc = s.memoireActive && (!isApiModel(model) || s.memoireEnLigne)
+  return { bloc, outils: bloc && supportsTools(info) }
+}
+
+/** Bloc exact que recevrait maintenant une nouvelle conversation avec ce modèle (page Mémoire : aperçu et taille). */
+export function apercuMemoire(model = useStore.getState().selectedModel) {
+  const s = useStore.getState()
+  const info = s.runtime.models.find((m) => m.name === model)
+  return blocMemoire(Object.values(s.souvenirs), { outils: memoirePour(model, info).outils })
+}
+
+/** remember / forget / update_memory, appelés par le modèle : exécutés ici, sur la mémoire du store. */
+function executerMemoire(convId: string, msgId: string, call: ToolCall): Partial<ToolCall> {
+  const s = useStore.getState()
+  const conv = s.conversations[convId]
+  const model = conv?.messages.find((m) => m.id === msgId)?.model ?? s.selectedModel
+  if (!memoirePour(model, s.runtime.models.find((m) => m.name === model)).outils)
+    return {
+      status: 'error',
+      needsApproval: false,
+      output: s.memoireActive ? "La mémoire n'est pas partagée avec les modèles en ligne (réglage de l'utilisateur)." : "La mémoire est désactivée par l'utilisateur.",
+    }
+  const r = executerOutilMemoire(call.name, call.args, depotMemoire(), { conversationId: convId, messageId: msgId, titre: conv?.title })
+  return { status: r.ok ? 'done' : 'error', needsApproval: false, output: r.output, ...(r.memoire ? { memoire: r.memoire } : {}) }
+}
+
+/** « /retiens … » (aussi « /retenir », « /memoire ») : l'utilisateur range lui-même un souvenir. */
+const COMMANDE_RETIENS = /^\/(?:retiens|retenir|m[ée]moire)\s+([\s\S]+)$/i
+/** Le brouillon est une commande « /retiens … » (composer : indication, pas de préchauffage). */
+export const estCommandeRetiens = (text: string) => COMMANDE_RETIENS.test(text.trim())
+/** « Retiens que … », « Souviens-toi que … », « N'oublie pas que … » */
+const RETIENS_QUE = /^\s*(?:retiens(?:\s+bien)?|souviens[- ]toi|rappelle[- ]toi|n['’]oublie\s+pas)\s+(?:que\s+|qu['’]\s*)([\s\S]+)/i
+
+/**
+ * Souvenir écrit par l'utilisateur lui-même (« /retiens … », ou « Retiens que … » à un modèle sans outils), sans passer par
+ * le modèle. `messageId` : le message qui le contient (sa conversation l'a déjà : il n'est pas ajouté à son bloc).
+ */
+export function retenirDirect(texte: string, o: { conversationId?: string; messageId?: string } = {}): Souvenir | null {
+  const s = useStore.getState()
+  const propre = nettoyerTexte(texte).replace(/^(?:que\s+|qu['’]\s*)/i, '').replace(/[.\s]+$/, '')
+  if (!propre) return null
+  if (propre.length > 300) {
+    toast('Trop long pour un souvenir : une phrase de 300 caractères au plus.', 'danger')
+    return null
+  }
+  const souvenirs = Object.values(s.souvenirs)
+  const deja = doublon(propre, souvenirs)
+  if (deja) {
+    toast(`Déjà dans la mémoire : ${deja.texte}`)
+    return deja
+  }
+  const conv = o.conversationId ? s.conversations[o.conversationId] : undefined
+  const sv = creerSouvenir(propre, devinerCategorie(propre), souvenirs, {
+    auteur: 'utilisateur',
+    ctx: { conversationId: conv?.id, messageId: o.messageId, titre: conv?.title },
+  })
+  if (!o.messageId) delete sv.ecritDans // pas dans l'historique : il va aussi dans le bloc de cette conversation
+  s.ajouterSouvenir(sv)
+  const sensible = donneeSensible(propre)
+  toast(`Retenu : ${sv.texte}${sensible ? ` (${sensible} : gardé sur cet ordinateur, à votre demande)` : ''}`, 'success')
+  return sv
+}
+
+/**
+ * Changements de la mémoire annulés (ou rétablis) depuis une carte « Retenu » de la conversation, pas encore signalés au
+ * modèle : la note part avec le prochain message de l'utilisateur (Message.noteMemoire).
+ */
+function noteMemoirePendante(convId: string): string {
+  const conv = useStore.getState().conversations[convId]
+  const effets: EffetMemoire[] = []
+  for (const m of conv?.messages ?? [])
+    for (const t of m.toolCalls ?? []) {
+      const e = t.memoire
+      if (!e || !!e.annule === !!e.signale) continue
+      effets.push(e)
+      useStore.getState().patchToolCall(convId, m.id, t.id, { memoire: { ...e, signale: !!e.annule } })
+    }
+  return noteAnnulations(effets)
 }
 
 // ---------- Projets ----------
@@ -960,6 +1082,7 @@ export async function prewarm(text: string, o: { ouverture?: boolean } = {}) {
   const info = s.runtime.models.find((m) => m.name === model)
   const conv = s.activeId ? s.conversations[s.activeId] : undefined
   if (!model || !info || (!text.trim() && !o.ouverture) || (conv && s.streaming[conv.id])) return
+  if (estCommandeRetiens(text)) return // « /retiens … » ne part pas au modèle
   if (isApiModel(model)) return // modèle en ligne : un préchauffage serait facturé
   // Mêmes modes que ceux qu'activera l'envoi (autoEnableTools)
   const auto = s.autoTools && supportsTools(info)
@@ -1013,7 +1136,7 @@ export async function preparerALOuverture() {
   await prewarm('', { ouverture: true })
 }
 
-async function runGeneration(convId: string, signal: AbortSignal, opts?: { think?: boolean }): Promise<{ msgId: string; calls: ToolCall[] }> {
+async function runGeneration(convId: string, signal: AbortSignal, opts?: { think?: boolean }, memoireFigee?: Souvenir[]): Promise<{ msgId: string; calls: ToolCall[] }> {
   const s = useStore.getState()
   const model = s.selectedModel
   const info = s.runtime.models.find((m) => m.name === model)
@@ -1039,7 +1162,7 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
   const calc = s.agentMode || s.webSearch || !!useStore.getState().conversations[convId]?.calcul
   const setup = await promptSetup(model, info, { agent: s.agentMode, web: s.webSearch, lab: s.labMode, calc }, conv, ask, (e) =>
     toast(`Mode agent indisponible : ${e.message}`, 'danger'),
-  )
+  memoireFigee)
   const { tools, context } = setup
   let numCtx = setup.numCtx
   let system = setup.system
@@ -1267,7 +1390,10 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
       status: 'pending' as const,
     }))
     if (tools.length && !calls.length) {
-      const parsed = parseTextToolCalls(content, (n) => TOOL_NAMES.has(n) || isDynamicTool(n))
+      // Conversation sans mode (seuls les outils de la mémoire) : on ne cherche que leurs appels, pas un JSON d'exemple
+      const offerts = new Set(tools.map((t) => t.function.name))
+      const autres = tools.some((t) => !MEMOIRE_TOOL_NAMES.has(t.function.name))
+      const parsed = parseTextToolCalls(content, (n) => (MEMOIRE_TOOL_NAMES.has(n) ? offerts.has(n) : autres && (TOOL_NAMES.has(n) || isDynamicTool(n))))
       if (parsed.calls.length) {
         calls = parsed.calls.map((c) => ({ id: uid(), name: c.name, args: c.args, status: 'pending' as const }))
         content = parsed.cleaned

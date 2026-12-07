@@ -1,7 +1,7 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { useEffect, useState } from 'react'
 import {
-  AppWindow, Calculator, Camera, Check, ChevronDown, CloudSun, Code, Cpu, Download, Eye, FilePen, FileText, FlaskConical, FolderInput, FolderOpen, Globe, LoaderCircle, Package, ScanEye, Search, ShieldCheck, ShieldOff, Smartphone, Terminal, Trash2, Wrench, X,
+  AppWindow, BookmarkCheck, BookmarkPlus, BookmarkX, Calculator, Camera, Check, ChevronDown, CloudSun, Code, Cpu, Download, Eye, FilePen, FileText, FlaskConical, FolderInput, FolderOpen, Globe, LoaderCircle, Package, ScanEye, Search, ShieldCheck, ShieldOff, Smartphone, Terminal, Trash2, Wrench, X,
   type LucideIcon,
 } from 'lucide-react'
 import { useStore, type Attachment, type Message, type ToolCall } from '../store'
@@ -9,7 +9,9 @@ import { decideTool, HELD_TOOL } from '../chat'
 import { previewCustom, toolboxTools } from '../lib/toolbox'
 import { LAB_LABELS, labAction, type LabId } from '../lib/lab'
 import { useLabScreen } from '../lib/labScreen'
+import { donneeSensible, estOutilMemoire } from '../lib/memoire'
 import { Button } from './ui'
+import { CarteMemoire } from './MemoireCarte'
 
 const META: Record<string, { label: string; icon: LucideIcon; detail: (a: Record<string, unknown>) => string }> = {
   set_working_dir: { label: 'Changer de dossier', icon: FolderInput, detail: (a) => String(a.path ?? '') },
@@ -52,6 +54,16 @@ const META: Record<string, { label: string; icon: LucideIcon; detail: (a: Record
   install_tool: { label: 'Fabriquer un outil', icon: Wrench, detail: (a) => [String(a.name ?? ''), String(a.kind ?? '') === 'web' ? 'web' : a.kind ? 'terminal' : ''].filter(Boolean).join(' · ') },
   list_tools: { label: 'Boîte à outils', icon: Package, detail: () => 'outils installés' },
   remove_tool: { label: 'Retirer un outil', icon: Trash2, detail: (a) => String(a.name ?? '') },
+  // Mémoire de l'utilisateur (carte dédiée : MemoireCarte.tsx ; libellés pour la vue d'ensemble)
+  remember: { label: 'Retenir', icon: BookmarkPlus, detail: (a) => factAffichable(a) },
+  forget: { label: 'Oublier', icon: BookmarkX, detail: (a) => String(a.match ?? (a.ref ? `[${String(a.ref)}]` : '')) },
+  update_memory: { label: 'Corriger la mémoire', icon: BookmarkCheck, detail: (a) => factAffichable(a) },
+}
+
+/** Souvenir proposé par le modèle ; une donnée sensible refusée n'est pas réaffichée (vue d'ensemble). */
+const factAffichable = (a: Record<string, unknown>) => {
+  const fact = String(a.fact ?? '')
+  return donneeSensible(fact) && a.explicit !== true ? 'donnée sensible (non retenue)' : fact
 }
 
 const EXE_LANG: Record<string, string> = { c: 'C', cpp: 'C++', csharp: 'C#', go: 'Go', rust: 'Rust', python: 'Python' }
@@ -145,7 +157,12 @@ export function toolMeta(name: string): { label: string; icon: LucideIcon; detai
   return META[name] ?? (custom ? { label: custom.name, icon: Wrench, detail: () => custom.description } : { label: name, icon: Code, detail: () => '' })
 }
 
+/** Carte d'un appel d'outil ; ceux de la mémoire ont la leur, discrète (« Retenu : … », Annuler). */
 export function ToolCallView({ call, msgId }: { call: ToolCall; msgId: string }) {
+  return estOutilMemoire(call.name) ? <CarteMemoire call={call} msgId={msgId} /> : <CarteOutil call={call} msgId={msgId} />
+}
+
+function CarteOutil({ call, msgId }: { call: ToolCall; msgId: string }) {
   const openPanel = useStore((s) => s.openPanel)
   // Outil fabriqué par l'IA (boîte à outils) : libellé = son nom, détail = sa description.
   const custom = META[call.name] ? undefined : toolboxTools().find((t) => t.name === call.name)

@@ -1,6 +1,7 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 /**
- * Copie sur le disque des conversations, des projets et des réglages (agent/donnees.ts → ~/.lumen/donnees).
+ * Copie sur le disque des conversations, des projets, des souvenirs (mémoire de l'utilisateur, lib/memoire.ts) et des
+ * réglages (agent/donnees.ts → ~/.lumen/donnees).
  *
  * IndexedDB reste la mémoire immédiate de la page, mais il dépend de l'adresse (127.0.0.1:5173 en développement,
  * 127.0.0.1:4173 pour Lumen installé…) et d'un navigateur qu'on peut nettoyer. Le serveur garde donc une copie :
@@ -11,6 +12,7 @@
  * Rien n'est envoyé avant cette première relecture : une page vide (nouveau port) n'efface jamais la copie du disque.
  */
 import type { Conversation, Project } from '../store'
+import type { Souvenir } from './memoire'
 import { agentInfo, resetAgentInfo } from './agent'
 
 type Reglages = Record<string, unknown>
@@ -19,6 +21,7 @@ export type Donnees = {
   conversations: Record<string, Conversation>
   order: string[]
   projects: Record<string, Project>
+  souvenirs: Record<string, Souvenir>
   reglages: Reglages
 }
 
@@ -28,9 +31,11 @@ type Serveur = {
   order: string[]
   deleted: Record<string, number>
   deletedProjects: Record<string, number>
+  deletedSouvenirs?: Record<string, number>
   reglages: Reglages | null
   conversations: Conversation[]
   projects: Project[]
+  souvenirs?: Souvenir[]
 }
 
 type Hooks = {
@@ -52,6 +57,7 @@ let relance: ReturnType<typeof setTimeout> | undefined
 const envoyes = {
   conversations: new Map<string, Conversation>(),
   projects: new Map<string, Project>(),
+  souvenirs: new Map<string, Souvenir>(),
   order: '',
   reglages: '',
 }
@@ -98,6 +104,11 @@ async function envoyer() {
   const removeProjects: string[] = []
   for (const [id, p] of Object.entries(d.projects)) if (envoyes.projects.get(id) !== p) projects.push(p)
   for (const id of envoyes.projects.keys()) if (!(id in d.projects)) removeProjects.push(id)
+  const souvenirs: Souvenir[] = []
+  const removeSouvenirs: string[] = []
+  const locaux = d.souvenirs ?? {}
+  for (const [id, x] of Object.entries(locaux)) if (envoyes.souvenirs.get(id) !== x) souvenirs.push(x)
+  for (const id of envoyes.souvenirs.keys()) if (!(id in locaux)) removeSouvenirs.push(id)
   const order = JSON.stringify(d.order)
   const reglages = JSON.stringify(d.reglages)
 
@@ -106,6 +117,8 @@ async function envoyer() {
   if (removeConversations.length) body.removeConversations = removeConversations
   if (projects.length) body.projects = projects
   if (removeProjects.length) body.removeProjects = removeProjects
+  if (souvenirs.length) body.souvenirs = souvenirs
+  if (removeSouvenirs.length) body.removeSouvenirs = removeSouvenirs
   if (order !== envoyes.order) body.order = d.order
   if (reglages !== envoyes.reglages) body.reglages = d.reglages
   if (!Object.keys(body).length) return
@@ -117,6 +130,8 @@ async function envoyer() {
     for (const id of removeConversations) envoyes.conversations.delete(id)
     for (const p of projects) envoyes.projects.set(p.id, p)
     for (const id of removeProjects) envoyes.projects.delete(id)
+    for (const x of souvenirs) envoyes.souvenirs.set(x.id, x)
+    for (const id of removeSouvenirs) envoyes.souvenirs.delete(id)
     envoyes.order = order
     envoyes.reglages = reglages
   } catch (e) {
@@ -137,6 +152,7 @@ const memeContenu = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.strin
 const convPlusAvancee = (l: Conversation, s: Conversation) =>
   l.messages.length !== s.messages.length ? l.messages.length > s.messages.length : (l.updatedAt ?? 0) >= (s.updatedAt ?? 0)
 const projetPlusRecent = (l: Project, s: Project) => (l.updatedAt ?? 0) >= (s.updatedAt ?? 0)
+const souvenirPlusRecent = (l: Souvenir, s: Souvenir) => (l.updatedAt ?? 0) >= (s.updatedAt ?? 0)
 
 /**
  * Fusion page + disque. Retourne le résultat et la liste des objets identiques au disque (déjà « envoyés ») ;
@@ -193,9 +209,11 @@ export async function demarrerSauvegarde(hooks: Hooks, pageVide: boolean): Promi
   const local = hooks.lire()
   const conv = fusionner(local.conversations, srv.conversations ?? [], srv.deleted ?? {}, convPlusAvancee)
   const proj = fusionner(local.projects, srv.projects ?? [], srv.deletedProjects ?? {}, projetPlusRecent)
+  const souv = fusionner(local.souvenirs ?? {}, srv.souvenirs ?? [], srv.deletedSouvenirs ?? {}, souvenirPlusRecent)
 
   for (const c of conv.surDisque) envoyes.conversations.set(c.id, c)
   for (const p of proj.surDisque) envoyes.projects.set(p.id, p)
+  for (const x of souv.surDisque) envoyes.souvenirs.set(x.id, x)
   envoyes.order = JSON.stringify(srv.order ?? [])
   envoyes.reglages = JSON.stringify(srv.reglages ?? null)
 
@@ -208,6 +226,7 @@ export async function demarrerSauvegarde(hooks: Hooks, pageVide: boolean): Promi
       .map((c) => c.id)
   }
   if (!memesObjets(proj.out, local.projects)) patch.projects = proj.out
+  if (!memesObjets(souv.out, local.souvenirs ?? {})) patch.souvenirs = souv.out
   if (pageVide && srv.reglages) patch.reglages = srv.reglages
   if (Object.keys(patch).length) hooks.appliquer(patch)
 
