@@ -668,11 +668,12 @@
         { "chemin": "Q2_0/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-Q2_0-00001-of-00002.gguf", "octets": 38021379872, "sha256": "1620faf21c845524cbe38dcbbaf850b8d155c2299df05d8b7bfb43b642c4647e" },
         { "chemin": "Q2_0/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-Q2_0-00002-of-00002.gguf", "octets": 28800138432, "sha256": "316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113" }
       ],
+      "mmproj": { "chemin": "mmproj-Qwen3.8-Flash-Next-BF16.gguf", "octets": 907542944, "sha256": "2e788f8c511d8093c7b43cb87b2fd7e14228340318057f8fb20c86df2efe2355" },
       "architecture": "qwen4exp",
       "category": "general",
-      "alsoFor": ["reasoning", "code"],
+      "alsoFor": ["reasoning", "code", "vision"],
       "variant": "uncensored",
-      "tags": ["moe", "reflexion", "outils"],
+      "tags": ["moe", "reflexion", "vision", "outils"],
       "geant": true
     },
     {
@@ -684,11 +685,12 @@
         { "chemin": "IQ3_XXS/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS-00001-of-00002.gguf", "octets": 47342144896, "sha256": "03b11926b41a3d7f7a008882b1bc7a6330a3c9c43d3cad4598d31dc73042fdc5" },
         { "chemin": "IQ3_XXS/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS-00002-of-00002.gguf", "octets": 28800138432, "sha256": "316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113" }
       ],
+      "mmproj": { "chemin": "mmproj-Qwen3.8-Flash-Next-BF16.gguf", "octets": 907542944, "sha256": "2e788f8c511d8093c7b43cb87b2fd7e14228340318057f8fb20c86df2efe2355" },
       "architecture": "qwen4exp",
       "category": "general",
-      "alsoFor": ["reasoning", "code"],
+      "alsoFor": ["reasoning", "code", "vision"],
       "variant": "uncensored",
-      "tags": ["moe", "reflexion", "outils"],
+      "tags": ["moe", "reflexion", "vision", "outils"],
       "geant": true
     },
     {

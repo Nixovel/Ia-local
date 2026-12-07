@@ -275,6 +275,13 @@ export function dataUrlImage(b: string): string {
   return `data:image/${type};base64,${b}`
 }
 
+/** Contenu OpenAI d'un message : son texte seul, ou, s'il porte des images, une liste « texte d'abord, puis les images ». */
+function contenuAvecImages(msg: MessageApi): string | Obj[] {
+  const images = msg.images ?? []
+  if (!images.length) return msg.content ?? ''
+  return [{ type: 'text', text: msg.content ?? '' }, ...images.map((b) => ({ type: 'image_url', image_url: { url: dataUrlImage(b) } }))]
+}
+
 /**
  * Requête de l'interface → requête OpenAI pour le processus qui sert `id` (le modèle lui-même, ou celui qu'un alias double) ;
  * `connu` : ce qu'on sait du modèle demandé (ses réglages par défaut et sa consigne, voir l'en-tête).
@@ -304,16 +311,11 @@ function toOpenAI(id: string, body: RequeteApi, connu: Connu | null = null): Obj
       const match = pending.find((p) => (msg.tool_call_id ? p.id === msg.tool_call_id : p.name === msg.tool_name)) ?? pending[0]
       const id = msg.tool_call_id || match?.id || `call_${++n}`
       if (match) pending.splice(pending.indexOf(match), 1)
-      messages.push({ role: 'tool', tool_call_id: id, content: msg.content ?? '' })
+      // Un résultat d'outil peut porter des images (capture d'écran, « Voir la page ») : elles suivent son texte, comme
+      // pour un message de l'utilisateur ; le gabarit de Qwen3.8 les écrit dans <tool_response>
+      messages.push({ role: 'tool', tool_call_id: id, content: contenuAvecImages(msg) })
     } else {
-      const images = msg.images ?? []
-      const content = images.length
-        ? [
-            { type: 'text', text: msg.content ?? '' },
-            ...images.map((b) => ({ type: 'image_url', image_url: { url: dataUrlImage(b) } })),
-          ]
-        : (msg.content ?? '')
-      messages.push({ role: msg.role, content })
+      messages.push({ role: msg.role, content: contenuAvecImages(msg) })
     }
   }
 
