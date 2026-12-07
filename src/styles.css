@@ -412,7 +412,7 @@ svg.lucide-loader-circle { animation: spin 0.9s linear infinite; }
 .md.is-streaming > *,
 .md.is-streaming li { animation: write-in 0.42s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
 /* Pas de flou sur les gros blocs (code, tableaux) : un simple fondu, plus léger à animer. */
-.md.is-streaming > :is(.codeblock, .table-wrap, pre) { animation-name: write-in-soft; }
+.md.is-streaming > :is(.codeblock, .table-wrap, .rtable, .svgimg, .math-bloc, .math-brut, pre) { animation-name: write-in-soft; }
 @keyframes write-in-soft {
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: none; }
@@ -465,7 +465,8 @@ svg.lucide-loader-circle { animation: spin 0.9s linear infinite; }
 .codeblock { border-radius: 12px; border: 1px solid var(--border-default); background: var(--bg-code); overflow: hidden; transition: border-color 0.15s; }
 .codeblock.is-active { border-color: var(--accent-border); }
 .codeblock-head { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 5px 6px 5px 12px; background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle); }
-.codeblock-body { display: flex; max-height: 480px; overflow-y: auto; padding: 14px 0; }
+/* Hauteur libre jusqu'à 24 lignes ; au-delà, voir « Blocs de code longs » plus bas */
+.codeblock-body { display: flex; padding: 14px 0; }
 .gutter {
   flex-shrink: 0; width: 52px; margin: 0; padding: 0 16px 0 0; text-align: right; user-select: none;
   color: var(--code-linenum); font-family: var(--font-mono); font-size: 13px; line-height: 21px;
@@ -1214,3 +1215,108 @@ input[type='range']::-moz-range-thumb { width: 8px; height: 8px; border-radius: 
   .proj-page .page-main { overflow: visible; }
   .proj-side { width: auto; border-left: 0; border-top: 1px solid var(--border-subtle); padding: 20px 32px 28px; overflow: visible; }
 }
+
+/* ==========================================================================
+   Réponses riches : aperçu en direct, tableaux, formules, blocs de code longs
+   ========================================================================== */
+
+/* ---------- Panneaux redimensionnables (aperçu, fichiers) ---------- */
+.artefact-panel, .file-panel { position: relative; min-width: 340px; max-width: calc(100% - 440px); }
+.panel-resizer { position: absolute; top: 0; bottom: 0; left: -4px; width: 9px; z-index: 6; cursor: col-resize; touch-action: none; }
+.panel-resizer::after { content: ''; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; border-radius: 2px; background: transparent; transition: background 0.15s; }
+.panel-resizer:hover::after, .panel-resizer:focus-visible::after, html.lumen-redim .panel-resizer::after { background: var(--accent); box-shadow: 0 0 10px rgba(242, 166, 90, 0.45); }
+.panel-resizer:focus-visible { outline: none; }
+html.lumen-redim, html.lumen-redim * { cursor: col-resize !important; user-select: none !important; }
+html.lumen-redim iframe { pointer-events: none; }
+
+/* ---------- Panneau « Aperçu » ---------- */
+.artefact-panel .panel-head .ftile { width: 30px; height: 30px; border-radius: 8px; flex-shrink: 0; }
+.artefact-panel .panel-title { margin-left: 4px; }
+.apercu-cadres { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.apercu-cadre { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; visibility: hidden; z-index: 0; }
+.apercu-cadre.is-ancien { visibility: visible; z-index: 1; }
+/* La nouvelle version apparaît en fondu par-dessus l'ancienne : pas d'éclair blanc entre deux mises à jour */
+.apercu-cadre.is-devant { visibility: visible; z-index: 2; animation: apercu-in 0.18s ease-out; }
+@keyframes apercu-in { from { opacity: 0; } to { opacity: 1; } }
+.apercu-vide { flex: 1; display: grid; place-content: center; justify-items: center; gap: 10px; background: var(--bg-code); }
+.apercu-direct { display: inline-flex; align-items: center; gap: 7px; color: var(--accent); font-weight: 500; }
+.apercu-direct i { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 9px 1px rgba(242, 166, 90, 0.65); animation: caret-glow 1.1s ease-in-out infinite; }
+.panel-bar .tag svg { vertical-align: -1px; margin-right: 2px; }
+
+/* Bouton « Aperçu » des blocs de code, dessins et cartes de fichiers */
+.btn.codeblock-apercu { color: var(--accent); }
+.btn.codeblock-apercu:hover { color: var(--accent-strong); background: var(--accent-soft); }
+.btn.codeblock-apercu.is-on { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-border); }
+
+/* ---------- Blocs de code longs ---------- */
+/* Le corps du bloc est le seul à défiler verticalement (le code, à sa hauteur naturelle, ne défile qu'en largeur) */
+.codeblock-body { align-items: flex-start; }
+.codeblock .code { overflow-y: hidden; }
+.codeblock .gutter { transition: width 0.25s ease, padding 0.25s ease, opacity 0.2s ease; }
+.codeblock-body:not(.has-gutter) .gutter { width: 16px; padding-right: 0; opacity: 0; }
+.codeblock-body.is-suivi, .codeblock-body.is-replie { max-height: calc(24 * 21px + 28px); }
+.codeblock-body.is-suivi { overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+.codeblock-body.is-replie { overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 72px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 72px), transparent); }
+.codeblock-more {
+  display: flex; align-items: center; justify-content: center; gap: 7px; width: 100%; height: 34px;
+  border-top: 1px solid var(--border-subtle); background: var(--bg-surface); color: var(--text-secondary); font-size: 12px; font-weight: 500;
+  transition: color 0.15s, background 0.15s;
+}
+.codeblock-more:hover:not(:disabled) { color: var(--text-primary); background: var(--bg-elevated); }
+.codeblock-more:disabled { cursor: default; color: var(--text-tertiary); }
+.codeblock-ecrit { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px rgba(242, 166, 90, 0.6); animation: caret-glow 1.1s ease-in-out infinite; }
+.codeblock-note { padding: 8px 14px; border-top: 1px dashed var(--border-default); background: var(--bg-surface); color: var(--text-tertiary); }
+
+/* ---------- Tableaux ---------- */
+.rtable { position: relative; margin: 0 0 14px; border-radius: 10px; overflow: hidden; box-shadow: inset 0 0 0 1px var(--border-default); }
+.rtable .table-wrap { margin: 0; border-radius: 0; box-shadow: none; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+.rtable .table-wrap::-webkit-scrollbar { height: 8px; width: 8px; }
+.rtable .table-wrap::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 8px; }
+.rtable.is-long .table-wrap { max-height: min(520px, 65vh); }
+.md .rtable th { position: sticky; top: 0; z-index: 1; padding: 0; white-space: nowrap; box-shadow: inset 0 -1px 0 var(--border-default); border-bottom: 0; }
+.rtable .th-tri { display: flex; align-items: center; gap: 6px; width: 100%; padding: 8px 12px; color: inherit; font: inherit; text-align: inherit; }
+/* Colonne alignée à droite : l'icône de tri passe à gauche, le titre s'aligne sur les nombres */
+.rtable th.num .th-tri, .rtable th[style*='right'] .th-tri { flex-direction: row-reverse; justify-content: flex-start; }
+.rtable th[style*='center'] .th-tri { justify-content: center; }
+.rtable .th-icone { flex-shrink: 0; color: var(--text-tertiary); opacity: 0; transition: opacity 0.15s, color 0.15s; }
+.rtable th:hover .th-icone, .rtable .th-tri:focus-visible .th-icone { opacity: 1; }
+.rtable th.is-sorted { color: var(--text-primary); }
+.rtable th.is-sorted .th-icone { opacity: 1; color: var(--accent); }
+.rtable .th-tri:disabled { cursor: default; }
+.rtable .th-tri:disabled .th-icone { display: none; }
+.md .rtable :is(td, th).num { text-align: right; font-variant-numeric: tabular-nums; }
+.rtable tbody tr { transition: background 0.12s; }
+.rtable tbody tr:hover { background: rgba(255, 255, 255, 0.025); }
+.md.is-streaming .rtable tbody tr { animation: write-in-soft 0.3s ease-out both; }
+.rtable-bar { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 2px 6px 2px 12px; border-top: 1px solid var(--border-subtle); background: var(--bg-surface); }
+.rtable-bar .btn { opacity: 0.7; transition: opacity 0.15s; }
+.rtable:hover .rtable-bar .btn, .rtable-bar .btn:focus-visible { opacity: 1; }
+/* Ombres sur les bords quand le tableau défile horizontalement */
+.rtable::before, .rtable::after { content: ''; position: absolute; top: 0; bottom: 35px; width: 28px; pointer-events: none; opacity: 0; transition: opacity 0.2s; z-index: 3; }
+.rtable::before { left: 0; background: linear-gradient(to right, rgba(0, 0, 0, 0.5), transparent); border-radius: 10px 0 0 0; }
+.rtable::after { right: 0; background: linear-gradient(to left, rgba(0, 0, 0, 0.5), transparent); border-radius: 0 10px 0 0; }
+.rtable.ombre-g::before, .rtable.ombre-d::after { opacity: 1; }
+
+/* ---------- Formules (MathML natif) ---------- */
+.md math { font-family: 'STIX Two Math', 'Latin Modern Math', 'Cambria Math', math; }
+.math-inline math { font-size: 1.06em; }
+.math-bloc { position: relative; display: block; margin: 4px 0 16px; }
+.math-defile { display: block; padding: 8px 2px; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+.math-bloc math { font-size: 1.14em; }
+.math-copier {
+  position: absolute; top: 2px; right: 0; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 7px;
+  color: var(--text-tertiary); background: var(--bg-elevated); box-shadow: inset 0 0 0 1px var(--border-subtle); opacity: 0; transition: opacity 0.15s, color 0.15s;
+}
+.math-copier:hover { color: var(--text-primary); }
+.math-bloc:hover .math-copier, .math-copier:focus-visible { opacity: 1; }
+.inline-code.math-brut { color: var(--text-secondary); }
+.math-brut.is-bloc {
+  display: block; margin: 4px 0 16px; padding: 10px 14px; border-radius: 10px; background: var(--bg-code); border: 1px dashed var(--border-default);
+  color: var(--text-secondary); font-family: var(--font-mono); font-size: 13px; line-height: 21px; white-space: pre; overflow-x: auto;
+}
+.math-brut.is-bloc code { font: inherit; }
+.math-brut-note { display: block; margin-top: 6px; font-family: var(--font-sans); white-space: normal; color: var(--text-tertiary); }
+
+/* Barre d'un dessin SVG : avec le bouton « Aperçu », elle passe à la ligne plutôt que d'écraser la taille */
+.svgimg-bar { flex-wrap: wrap; row-gap: 4px; }
+.svgimg-bar > .mono-sm { white-space: nowrap; }

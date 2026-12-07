@@ -18,6 +18,7 @@ import { MessageView } from '../components/Message'
 import { Deroule, etapesDuTour } from '../components/Deroule'
 import { RobotAccueil, RobotMini, usePlaceRobot } from '../components/Robot'
 import { FilePanel } from '../components/FilePanel'
+import { ArtifactPanel } from '../components/ArtifactPanel'
 import { isSvgCode } from '../components/SvgImage'
 import { VoiceDock } from '../components/VoiceDock'
 import { AUTHOR, REPO_URL } from '../lib/authorship'
@@ -78,7 +79,8 @@ export function ChatView() {
       web.find((f) => /(^|\/)index\.html?$/i.test(f.filename)) ?? web.find((f) => /\.html?$/i.test(f.filename) || f.lang === 'html') ?? web[0]
     if (target) {
       setAutoPreviewKey(target.key)
-      useStore.getState().openPanel({ type: 'code', key: target.key })
+      // La page s'ouvre dans le panneau « Aperçu » (rendu isolé, versions)
+      useStore.getState().openPanel({ type: 'artifact', key: target.key })
     }
   }, [convStreaming, messages, files])
 
@@ -123,6 +125,7 @@ export function ChatView() {
       {panel?.type === 'code' && files.length > 0 && (
         <FilePanel files={files} selectedKey={panel.key} autoPreview={panel.key === autoPreviewKey} />
       )}
+      {panel?.type === 'artifact' && files.length > 0 && <ArtifactPanel files={files} selectedKey={panel.key} />}
       {panel?.type === 'image' && images.length > 0 && <ImageViewer images={images} currentId={panel.id} />}
       {labScreenOpen && !panel && <LabScreen />}
 

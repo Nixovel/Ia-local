@@ -162,6 +162,7 @@ export function conversationFiles(messages: Message[]): CodeFile[] {
       const code = normCode(b.code)
       if (!code.trim()) return
       const { lang, filename } = parseInfo(b.info)
+      if (lang === 'math') return // formule (```math) : rendue en MathML, ce n'est pas un fichier
       const fname = filename ?? fileFromComment(code) ?? fileFromLabel(b.label, lang) ?? fileFromLabel(b.heading, lang)
       const l = lang || (fname ? langFromFilename(fname) : '')
       let name = fname
