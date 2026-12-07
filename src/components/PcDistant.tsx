@@ -16,6 +16,8 @@ import { capabilityTags, modelSubtitle, prettyName, type Tone } from '../lib/mod
 import { formatBytes, fr } from '../lib/format'
 import { entreeCatalogue, startPull } from '../lib/pull'
 import { Button, IconButton, LetterTile, Meter, StatusDot, Tag, useArmed } from './ui'
+import { CaseSynchroJumelage, SynchroPcDistant } from './Synchro'
+import { reglerSynchro } from '../lib/synchro'
 
 type Adresse = { ip: string; type: string }
 type Charge = { name: string; size?: number; size_vram?: number; expires_at?: string; context_length?: number; attente?: number }
@@ -42,7 +44,7 @@ export type VuePc = {
     empreinte_courte: string
   } | null
   connexion: { etat: 'inconnu' | 'ok' | 'injoignable' | 'empreinte' | 'revoque'; adresse: string | null; internet: boolean; tor?: boolean; ms: number | null; erreur: string | null; quand: number }
-  distant: { charges: Charge[]; materiel: Materiel | null; memoire: string | null; permissions: { gestion: boolean } } | null
+  distant: { charges: Charge[]; materiel: Materiel | null; memoire: string | null; permissions: { gestion: boolean; synchro?: boolean } } | null
 }
 
 async function appel<T>(chemin: string, corps?: unknown): Promise<T> {
@@ -98,6 +100,8 @@ export function PcDistantSection() {
   const [code, setCode] = useState('')
   const [empreinte, setEmpreinte] = useState('')
   const [nouvelle, setNouvelle] = useState('')
+  // Synchroniser aussi les conversations et fichiers (demandé au PC au jumelage ; coupé par défaut)
+  const [synchro, setSynchro] = useState(false)
   const [occupe, setOccupe] = useState(false)
   const [arme, armer] = useArmed(3000)
 
@@ -116,12 +120,13 @@ export function PcDistantSection() {
 
   const jumeler = () =>
     agir(
-      () => appel<VuePc>('/jumeler', mode === 'lien' ? { lien: lien.trim() } : { adresse: adresse.trim(), port: port.trim(), code: code.trim(), empreinte: empreinte.trim() }),
+      () => appel<VuePc>('/jumeler', { ...(mode === 'lien' ? { lien: lien.trim() } : { adresse: adresse.trim(), port: port.trim(), code: code.trim(), empreinte: empreinte.trim() }), ...(synchro ? { synchro: true } : {}) }),
       (v) => {
         setLien('')
         setCode('')
         toast(`« ${v.pc?.nom ?? 'PC'} » est jumelé : ses modèles sont dans le sélecteur (« PC · … »)`, 'success')
         void useStore.getState().refreshRuntime(true)
+        if (synchro) void reglerSynchro({ actif: true }).catch((err: Error) => toast(err.message, 'danger'))
       },
     )
 
@@ -154,6 +159,7 @@ export function PcDistantSection() {
               Réessayer
             </Button>
           </div>
+          <SynchroPcDistant permis={vue.distant?.permissions.synchro} />
           <div className="field-row" style={{ alignItems: 'flex-start' }}>
             <span className="toggle-text">
               <span className="label-sm">Adresses du PC</span>
@@ -233,6 +239,7 @@ export function PcDistantSection() {
               <p className="caption muted">L’empreinte prouve que c’est bien votre PC : recopiez ses 24 chiffres (les 6 groupes affichés).</p>
             </>
           )}
+          <CaseSynchroJumelage coche={synchro} surChange={setSynchro} />
           <div className="field-row">
             <Button variant="primary" icon={occupe ? LoaderCircle : Link} disabled={occupe || !pret} onClick={() => void jumeler()}>
               {occupe ? 'Jumelage…' : 'Jumeler'}

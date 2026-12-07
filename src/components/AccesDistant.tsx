@@ -8,6 +8,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Ban, Copy, Laptop, QrCode, Smartphone } from 'lucide-react'
 import { toast } from '../store'
 import { Button, StatusDot, Tag, useCopy } from './ui'
+import { SynchroAppareil } from './Synchro'
+import type { AppareilSynchro } from '../lib/synchro'
 
 type Adresse = { ip: string; type: 'reseau' | 'prive' | 'nom' | 'internet' | 'tor' }
 type Internet = {
@@ -27,7 +29,7 @@ type AccesTor = { demande: boolean; etat: 'arrete' | 'demarrage' | 'pret' | 'err
 type Eveil = { demande: boolean; voulu: boolean; etat: 'libre' | 'demarrage' | 'tenu' | 'erreur' | 'indisponible'; erreur: string | null; depuis: string | null }
 /** Démarrer Lumen avec Windows (agent/demarrage.ts), coupé par défaut. */
 type Demarrage = { pris: boolean; actif: boolean; raccourci: boolean; registre: boolean; bureau: string | null; lanceParBureau: boolean }
-type Appareil = { id: string; nom: string; plateforme: string; ordinateur?: boolean; gestion?: boolean; cree: string; vu: string | null; ip: string | null; enLigne: boolean }
+type Appareil = { id: string; nom: string; plateforme: string; ordinateur?: boolean; gestion?: boolean; cree: string; vu: string | null; ip: string | null; enLigne: boolean; synchro?: boolean; synchroEtat?: AppareilSynchro }
 type Ligne = { t: string; ip: string; appareil: string | null; nom?: string; methode: string; route: string; statut: number; ms: number; modele?: string; internet?: boolean }
 type Etat = {
   actif: boolean
@@ -579,6 +581,8 @@ export function AccesDistantSection() {
                     </span>
                   </div>
                 ) : null}
+                {/* Synchroniser les conversations et fichiers avec cet ordinateur (coupé par défaut) */}
+                {a.ordinateur ? <SynchroAppareil<Etat> a={a} surEtat={setEtat} /> : null}
               </div>
             ))
           ) : (

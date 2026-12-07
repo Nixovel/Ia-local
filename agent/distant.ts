@@ -79,6 +79,12 @@
  * lue ici. Mêmes routes, même jeton, mêmes limites (débit plus large : son interface relit l'état toutes les 4 s) ; ses
  * outils (commandes, fichiers) restent les siens, exécutés sur lui : ce PC ne fait que générer le texte.
  *
+ * Synchronisation des conversations, projets et fichiers joints avec un ordinateur jumelé (agent/synchro-donnees.ts) :
+ *   POST|PUT|GET /v1/synchro/…                      → SEULEMENT pour un ordinateur (jamais un téléphone) qui en a la
+ *                                                     permission « synchro » (coupée par défaut ; donnée ici, appareil
+ *                                                     par appareil, ou demandée par le Mac au jumelage avec le code d'un
+ *                                                     ordinateur) : sinon 403. Retirée : ses requêtes en cours sont coupées
+ *
  * Routes de la page Réglages, sur le serveur de Lumen : connexion venue de 127.0.0.1 (adresse de la socket), Host local,
  * Origin exactement celui de Lumen s'il y en a un, en-tête x-lumen-distant obligatoire (ni une page web tierce, ni une
  * autre page servie en local ne peut les lire ni les appeler) :
@@ -86,6 +92,7 @@
  *   POST /distant/tor {"actif"}                   → service .onion (accès par Tor)
  *   POST /distant/jumelage {"ordinateur"?, "tor"?, "minutes"?} · POST /distant/revoquer {"id"} · POST /distant/web {"actif"}
  *   POST /distant/permission {"id", "gestion"}     → télécharger et supprimer des modèles depuis cet appareil
+ *   POST /distant/permission {"id", "synchro"}     → synchroniser les conversations et fichiers avec cet ordinateur
  *   POST /distant/eveil {"actif"}                  → empêcher la mise en veille tant que l'accès écoute (agent/veille.ts)
  *   POST /distant/demarrage {"actif"}              → démarrer Lumen avec Windows (agent/demarrage.ts)
  *
@@ -117,6 +124,7 @@ import { etatDemarrage, reglerDemarrage } from './demarrage'
 import { lancerTor, lireOnion, trouverTor, type Tor } from './tor'
 import { etatVeille, garderEveille } from './veille'
 import { lirePage, NOMS, rechercher } from './web'
+import { couperSynchro, etatAppareils, routeSynchroPc } from './synchro-donnees'
 
 const DOSSIER = path.join(ETAT_DIR, 'distant')
 const F_ETAT = path.join(DOSSIER, 'etat.json')
@@ -154,6 +162,9 @@ type Appareil = {
   ip: string | null
   /** Permission de télécharger et de supprimer des modèles sur cet ordinateur. Coupée par défaut, donnée ici seulement. */
   gestion?: boolean
+  /** Permission de synchroniser les conversations, projets et fichiers joints (ordinateurs seulement). Coupée par
+   *  défaut : donnée ici, ou demandée au jumelage avec le code d'un ordinateur. */
+  synchro?: boolean
 }
 
 const estOrdinateur = (a: Appareil) => ORDINATEURS.has(a.plateforme)
@@ -194,7 +205,7 @@ function lireEtat(): Promise<void> {
         actif: e.actif === true,
         port: Number.isInteger(e.port) && e.port! > 1023 && e.port! < 65536 ? e.port! : PORT_DEFAUT,
         appareils: Array.isArray(e.appareils)
-          ? e.appareils.filter((a) => a && typeof a.id === 'string' && /^[0-9a-f]{64}$/.test(a.jeton)).map((a) => ({ ...a, gestion: a.gestion === true }))
+          ? e.appareils.filter((a) => a && typeof a.id === 'string' && /^[0-9a-f]{64}$/.test(a.jeton)).map((a) => ({ ...a, gestion: a.gestion === true, synchro: a.synchro === true }))
           : [],
         internet: e.internet === true,
         regle: e.regle === true,
@@ -882,16 +893,20 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
         echec(ip)
         return envoyer(res, 401, { error: 'Code de jumelage invalide ou expiré : affichez un nouveau code dans Lumen sur l’ordinateur (Réglages → Accès depuis le téléphone).' })
       }
+      const codeOrdi = codeEnCours.ordinateur
       codeEnCours = null // usage unique
       const jeton = randomBytes(32).toString('base64url')
       const plateforme = typeof b.plateforme === 'string' && PLATEFORMES.has(b.plateforme) ? b.plateforme : 'autre'
       const nom = (typeof b.nom === 'string' && b.nom.trim() ? b.nom.trim() : ORDINATEURS.has(plateforme) ? 'Ordinateur' : 'Téléphone').slice(0, 60)
-      const a: Appareil = { id: randomBytes(6).toString('hex'), nom, plateforme, jeton: hacher(jeton), cree: new Date().toISOString(), vu: new Date().toISOString(), ip, gestion: false }
+      // Synchronisation demandée par le Mac au jumelage (case cochée chez lui) : seulement un ordinateur, avec le code
+      // d'un ordinateur créé ici ; elle se retire ici, appareil par appareil
+      const synchro = b.synchro === true && codeOrdi && ORDINATEURS.has(plateforme)
+      const a: Appareil = { id: randomBytes(6).toString('hex'), nom, plateforme, jeton: hacher(jeton), cree: new Date().toISOString(), vu: new Date().toISOString(), ip, gestion: false, synchro }
       etat.appareils.push(a)
       await ecrireEtat()
       ligne.appareil = a.id
       ligne.nom = a.nom
-      return envoyer(res, 200, { jeton, appareil: { id: a.id, nom: a.nom }, pc: nomDuPc() })
+      return envoyer(res, 200, { jeton, appareil: { id: a.id, nom: a.nom }, pc: nomDuPc(), permissions: { gestion: false, synchro } })
     }
 
     // ---- tout le reste : jeton d'un appareil jumelé
@@ -929,7 +944,7 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
         // mémoire et carte graphique de cet ordinateur (octets), pour l'ordinateur jumelé qui s'en sert comme serveur
         materiel: mat,
         // ce que cet appareil peut faire en plus de discuter et de changer de modèle (donné sur cet ordinateur seulement)
-        permissions: { gestion: appareil.gestion === true },
+        permissions: { gestion: appareil.gestion === true, synchro: estOrdinateur(appareil) && appareil.synchro === true },
         web: etat.web,
         // le téléphone peut n'envoyer qu'une fois chaque photo (puis « ref:<empreinte> ») et demander le préchauffage
         images_ref: true,
@@ -937,6 +952,8 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
         prechauffage: true,
         // corps des requêtes compressés (gzip) acceptés
         gzip: true,
+        // synchronisation des conversations et fichiers (/v1/synchro/…, agent/synchro-donnees.ts), version 1
+        synchro: 1,
       })
     }
 
@@ -1226,6 +1243,17 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
       return
     }
 
+    // ---- synchronisation des conversations, projets et fichiers joints : un ordinateur qui en a la permission
+    if (route.startsWith('/v1/synchro/')) {
+      if (!estOrdinateur(appareil)) return envoyer(res, 403, { error: 'La synchronisation est réservée aux ordinateurs jumelés.' })
+      if (!appareil.synchro)
+        return envoyer(res, 403, {
+          error: 'Cet ordinateur n’a pas la permission de synchroniser les conversations et fichiers : elle se donne sur le PC (Réglages → Accès depuis le téléphone, sous le nom de cet ordinateur).',
+          permission: 'synchro',
+        })
+      return await routeSynchroPc({ id: appareil.id, nom: appareil.nom }, route.slice('/v1/synchro'.length), req, res)
+    }
+
     return envoyer(res, 404, { error: 'Route inconnue ou interdite à distance.' })
   } catch (e) {
     const statut = (e as { statut?: number }).statut
@@ -1454,6 +1482,7 @@ async function vueEtat(inst: Instance) {
   }
   // L'appli ouverte demande l'état du PC toutes les 15 s : vu il y a moins de 45 s = en ligne
   const enLigne = (a: Appareil) => (inst.actives.get(a.id)?.size ?? 0) > 0 || (!!a.vu && Date.now() - Date.parse(a.vu) < 45_000)
+  const synchros = etatAppareils()
   return {
     actif: !!inst.serveur,
     demande: etat.actif,
@@ -1468,6 +1497,9 @@ async function vueEtat(inst: Instance) {
       plateforme: a.plateforme,
       ordinateur: estOrdinateur(a),
       gestion: a.gestion === true,
+      synchro: estOrdinateur(a) && a.synchro === true,
+      // synchronisation avec cet ordinateur : dernière, éléments reçus et envoyés, erreur, en attente de changements
+      ...(synchros[a.id] ? { synchroEtat: synchros[a.id] } : {}),
       cree: a.cree,
       vu: a.vu,
       ip: a.ip,
@@ -1593,11 +1625,20 @@ async function routeReglages(inst: Instance, req: Connect.IncomingMessage, res: 
       return envoyer(res, 200, { lien: texte, svg: qrSvg(texte), expire })
     }
 
-    // Permission de télécharger et de supprimer des modèles depuis cet appareil (coupée par défaut)
+    // Permission de télécharger et de supprimer des modèles depuis cet appareil (coupée par défaut) ; permission de
+    // synchroniser les conversations et fichiers (ordinateurs seulement, coupée par défaut)
     if (route === '/permission') {
       const a = etat.appareils.find((x) => x.id === b.id)
       if (!a) return envoyer(res, 404, { error: 'Appareil inconnu' })
-      if (typeof b.gestion !== 'boolean') return envoyer(res, 400, { error: 'Permission attendue : {"id", "gestion": true|false}.' })
+      if (typeof b.synchro === 'boolean') {
+        if (b.synchro && !estOrdinateur(a)) return envoyer(res, 400, { error: 'La synchronisation est réservée aux ordinateurs.' })
+        a.synchro = b.synchro
+        await ecrireEtat()
+        // Retirée : ses requêtes de synchronisation en cours sont coupées tout de suite
+        if (!a.synchro) couperSynchro(a.id)
+        return envoyer(res, 200, await vueEtat(inst))
+      }
+      if (typeof b.gestion !== 'boolean') return envoyer(res, 400, { error: 'Permission attendue : {"id", "gestion": true|false} ou {"id", "synchro": true|false}.' })
       a.gestion = b.gestion
       await ecrireEtat()
       // Retirée : ses téléchargements en cours s'arrêtent tout de suite (ils reprendront si on la lui redonne)
@@ -1642,6 +1683,7 @@ async function routeReglages(inst: Instance, req: Connect.IncomingMessage, res: 
       inst.discussions.delete(id)
       IMAGES_PAR_APPAREIL.delete(id)
       debits.delete(id)
+      couperSynchro(id)
       return envoyer(res, 200, await vueEtat(inst))
     }
 

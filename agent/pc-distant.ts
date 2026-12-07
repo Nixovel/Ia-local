@@ -30,7 +30,8 @@
  * Routes de la page Réglages (comme agent/distant.ts : connexion locale, en-tête x-lumen-distant) :
  *   GET  /pc-distant/etat[?forcer=1]       PC jumelé, connexion (adresse, maison ou Internet), état du PC (modèles
  *                                          chargés, mémoire, carte graphique, permissions)
- *   POST /pc-distant/jumeler {lien} ou {adresse, port, code, empreinte}
+ *   POST /pc-distant/jumeler {lien} ou {adresse, port, code, empreinte} (+ synchro: true : demande au PC la permission
+ *                                          de synchroniser les conversations et fichiers, agent/synchro.ts)
  *   POST /pc-distant/oublier               retire cet ordinateur du PC (s'il répond) et oublie le PC ici
  *   POST /pc-distant/adresse {adresse, retirer?}   adresse de plus pour le joindre dehors : nom ou IP publique, « hôte:port »
  *   POST /pc-distant/prechauffer {model}   charge un modèle du PC et lui fait faire son premier passage, en arrière-plan
@@ -359,10 +360,12 @@ function connecter(cibles: Cible[], accepte: (der: Buffer) => boolean): Promise<
   })
 }
 
-/** Requête HTTP sur un socket déjà vérifié (jeton seulement après la vérification du certificat). */
-function envoyerSur(socket: TLSSocket, c: Cible, methode: string, chemin: string, corps: unknown, jeton: string | null, signal?: AbortSignal): Promise<IncomingMessage> {
-  const brut = corps === undefined ? undefined : Buffer.from(JSON.stringify(corps))
-  const gz = brut && brut.length > COMPRESSION_OCTETS ? gzipSync(brut) : null
+/** Requête HTTP sur un socket déjà vérifié (jeton seulement après la vérification du certificat). Corps JSON, ou
+ *  octets bruts (Buffer : tranche d'un fichier joint, agent/synchro.ts). */
+function envoyerSur(socket: TLSSocket, c: Cible, methode: string, chemin: string, corps: unknown, jeton: string | null, signal?: AbortSignal, entetes: Record<string, string> = {}): Promise<IncomingMessage> {
+  const octets = Buffer.isBuffer(corps)
+  const brut = corps === undefined ? undefined : octets ? corps : Buffer.from(JSON.stringify(corps))
+  const gz = !octets && brut && brut.length > COMPRESSION_OCTETS ? gzipSync(brut) : null
   const donnees = gz ?? brut
   return new Promise((ok, ko) => {
     const r = http.request(
@@ -376,7 +379,8 @@ function envoyerSur(socket: TLSSocket, c: Cible, methode: string, chemin: string
           Host: c.cle,
           Accept: 'application/json',
           ...(jeton ? { Authorization: `Bearer ${jeton}` } : {}),
-          ...(donnees ? { 'Content-Type': 'application/json', 'Content-Length': String(donnees.length), ...(gz ? { 'Content-Encoding': 'gzip' } : {}) } : {}),
+          ...(donnees ? { 'Content-Type': octets ? 'application/octet-stream' : 'application/json', 'Content-Length': String(donnees.length), ...(gz ? { 'Content-Encoding': 'gzip' } : {}) } : {}),
+          ...entetes,
         },
       },
       ok,
@@ -400,7 +404,13 @@ function noter(etat: Connexion['etat'], o: Partial<Connexion> = {}) {
   Object.assign(connexion, { etat, quand: Date.now(), ...o })
 }
 
-type Options = { signal?: AbortSignal; /** Interrogation de fond : pas de nouvel essai 10 s après un échec. */ presse?: boolean }
+type Options = {
+  signal?: AbortSignal
+  /** Interrogation de fond : pas de nouvel essai 10 s après un échec. */
+  presse?: boolean
+  /** En-têtes de plus (synchronisation : Range, réponse compressée). */
+  entetes?: Record<string, string>
+}
 
 /**
  * Requête au PC `p` : connexion (adresses en cascade, certificat épinglé), puis la requête avec son jeton. L'état de la
@@ -425,7 +435,7 @@ async function requeteSur(p: Pc, methode: string, chemin: string, corps?: unknow
       void ecrireEtat()
     }
   }
-  return envoyerSur(c.socket, c.cible, methode, chemin, corps, p.jeton, o.signal)
+  return envoyerSur(c.socket, c.cible, methode, chemin, corps, p.jeton, o.signal, o.entetes)
 }
 
 /** Requête au PC jumelé ; rend aussi ce PC, pour que la réponse ne s'applique qu'à lui. */
@@ -470,6 +480,31 @@ async function jsonPc(methode: string, chemin: string, corps?: unknown, o?: Opti
   const statut = rep.statusCode ?? 502
   verifierRevocation(p, statut, json)
   return { statut, json, p }
+}
+
+// ---------- pour la synchronisation des conversations et fichiers avec le PC (agent/synchro.ts)
+
+/** Requête au PC jumelé (adresses en cascade, certificat épinglé, jeton) ; corps JSON ou octets bruts (Buffer). */
+export async function requetePcSynchro(methode: string, chemin: string, corps?: unknown, o: Options = {}): Promise<IncomingMessage> {
+  return (await requete(methode, chemin, corps, o)).rep
+}
+
+/** Le PC jumelé : une clé propre à lui (empreinte de son certificat : la même après un nouveau jumelage), son nom, la
+ *  connexion (maison, Internet, Tor). null : aucun PC jumelé. */
+export async function etatPcSynchro(): Promise<{ cle: string; nom: string; revoque: boolean; connexion: Pick<Connexion, 'etat' | 'internet' | 'tor' | 'erreur' | 'quand'> } | null> {
+  await lireEtat()
+  if (!pc) return null
+  return {
+    cle: createHash('sha256').update(pc.empreinte).digest('hex').slice(0, 16),
+    nom: pc.nom,
+    revoque: pc.revoque,
+    connexion: { etat: connexion.etat, internet: connexion.internet, tor: connexion.tor, erreur: connexion.erreur, quand: connexion.quand },
+  }
+}
+
+/** Réponse du PC à une requête de synchronisation : un 401 « revoque » le note (plus rien ne lui est demandé). */
+export function noterReponsePc(statut: number, json: Obj) {
+  if (pc) verifierRevocation(pc, statut, json)
 }
 
 // ---------- listes gardées (interrogations de fond de l'interface : modèles chargés toutes les 4 s, liste toutes les 30 s)
@@ -895,7 +930,9 @@ async function jumeler(b: Obj) {
   }
   const der = c.der
   // 2. Le code contre un jeton propre à cet ordinateur
-  const r = await envoyerSur(c.socket, c.cible, 'POST', '/v1/jumeler', { code: codeNet, nom: nomDuPc(), plateforme: plateforme() }, null)
+  // synchro : demande au PC la permission « Synchroniser les conversations et fichiers » (case cochée au jumelage ;
+  // le PC ne l'accorde qu'avec le code d'un ordinateur, et elle se retire sur lui)
+  const r = await envoyerSur(c.socket, c.cible, 'POST', '/v1/jumeler', { code: codeNet, nom: nomDuPc(), plateforme: plateforme(), ...(b.synchro === true ? { synchro: true } : {}) }, null)
   const json = await lireJson(r)
   if (r.statusCode !== 200 || typeof json.jeton !== 'string' || !/^[A-Za-z0-9_-]{20,100}$/.test(json.jeton))
     throw new ErreurPc(String(json.error ?? `Jumelage refusé par le PC (${r.statusCode}).`), r.statusCode && r.statusCode >= 400 ? r.statusCode : 502, 'refus')

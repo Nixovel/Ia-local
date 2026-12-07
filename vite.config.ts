@@ -7,6 +7,7 @@ import { localEngines } from './agent/strata'
 import { accesDistant } from './agent/distant'
 import { pcDistant } from './agent/pc-distant'
 import { apiEnLigne } from './agent/api-en-ligne'
+import { synchro } from './agent/synchro'
 
 const BANNER = '/*! Lumen — © 2026 Nixovel — https://github.com/Nixovel/Ia-local — Tous droits réservés (voir LICENSE). */'
 
@@ -26,7 +27,9 @@ export default defineConfig({
   // « pc/lumen/… » sous /pc, jumelage dans Réglages → « PC distant » (agent/pc-distant.ts). Rien sans jumelage.
   // apiEnLigne : modèles en ligne (Claude, GPT, Gemini…) avec la clé de l'utilisateur, « api/<fournisseur>/… » sous
   // /api-en-ligne (agent/api-en-ligne.ts). Rien sans clé ; les messages partent alors chez le fournisseur choisi.
-  plugins: [react(), agentBridge(), voiceAssets(), localEngines(), accesDistant(), pcDistant(), apiEnLigne()],
+  // synchro : conversations, projets et fichiers joints synchronisés avec le PC jumelé, dans les deux sens, si
+  // l'utilisateur l'active (Réglages → PC distant) et que le PC le permet (agent/synchro.ts). Coupée par défaut.
+  plugins: [react(), agentBridge(), voiceAssets(), localEngines(), accesDistant(), pcDistant(), apiEnLigne(), synchro()],
   // Seule la page de Lumen : l'appli du téléphone (mobile/index.html) a ses propres dépendances, hors de l'optimiseur
   optimizeDeps: { entries: ['index.html'] },
   // Cache des dépendances : node_modules/.vite, sauf pour les serveurs de scripts/test-moteurs.mjs (LUMEN_VITE_CACHE),
