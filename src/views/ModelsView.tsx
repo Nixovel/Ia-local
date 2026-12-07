@@ -936,15 +936,18 @@ function SettingsPanel({ name }: { name: string }) {
   }
   const set = (p: Partial<typeof st>) => updateSettings(name, p)
   const maxCtx = info?.details?.context_length ?? 131072
-  const options = CTX.filter((n) => n <= maxCtx)
+  // Le contexte réel du moteur (« --contexte auto » : 114 688 pour Flash-Next en mode rapide, 49 152 en économe) est
+  // proposé tel quel, même s'il ne tombe pas sur une puissance de deux
+  const options = [...CTX.filter((n) => n < maxCtx), maxCtx]
   const f2 = (v: number) => fr(v, 2)
 
   const style = STYLES.find((s) => near(s.v.temperature, st.temperature) && near(s.v.top_p, st.top_p) && near(s.v.repeat_penalty, st.repeat_penalty))
-  const memLevels: Level<string>[] = MEMORY.filter((m, i) => m.ctx <= maxCtx || i === 0).map((m) => ({
+  // « Maximale » = tout ce que le moteur peut tenir, dès qu'il dépasse « Longue » (sinon elle restait masquée sous 131 072)
+  const memLevels: Level<string>[] = MEMORY.filter((m, i) => m.ctx <= maxCtx || i === 0 || (m.id === 'max' && maxCtx > 32768)).map((m) => ({
     id: m.id,
     label: m.label,
     sub: formatCtx(Math.min(m.ctx, maxCtx)),
-    hint: m.hint,
+    hint: m.id === 'max' ? `≈ ${Math.round(Math.min(m.ctx, maxCtx) / 680)} pages : tout ce que le moteur peut tenir. Plus long à lire au début.` : m.hint,
   }))
   const memory = MEMORY.find((m) => Math.min(m.ctx, maxCtx) === st.num_ctx)
 
