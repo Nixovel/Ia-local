@@ -1,15 +1,14 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { memo, useMemo, useState } from 'react'
-import { CodeXml, Download, ImageDown, Maximize2, PenTool } from 'lucide-react'
+import { CodeXml, Download, ImageDown, Maximize2, PenTool, Play } from 'lucide-react'
 import { useStore, toast } from '../store'
 import { basename, downloadBlob, downloadText, loadImage } from '../lib/files'
 import type { CodeFile } from '../lib/codeblocks'
 import { CodeBlock } from './CodeBlock'
 import { Button, IconButton, Tag } from './ui'
 
-/** Bloc de code qui contient un dessin SVG (```svg, ou ```xml / ```html qui commence par <svg). */
-export const isSvgCode = (code: string, lang: string, filename = '') =>
-  lang === 'svg' || /\.svg$/i.test(filename) || (/^(xml|html|)$/i.test(lang) && /^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)?<svg[\s>]/i.test(code))
+// Détection partagée avec les aperçus (src/lib/artefacts.ts)
+export { isSvgCode } from '../lib/artefacts'
 
 /**
  * SVG → data URL affichable dans une <img>. Le parseur HTML, tolérant, referme les balises d'un dessin
@@ -61,6 +60,7 @@ export const SvgImage = memo(function SvgImage({ code, file, streaming }: { code
   const img = useMemo(() => toImage(code), [code])
   const [showCode, setShowCode] = useState(false)
   const openPanel = useStore((s) => s.openPanel)
+  const apercuOuvert = useStore((s) => !!file && s.panel?.type === 'artifact' && s.panel.key === file.key)
   const done = /<\/svg>/i.test(code)
   const drawing = streaming && !done
   const base = basename(file?.filename ?? 'dessin.svg').replace(/\.[^.]+$/, '') || 'dessin'
@@ -89,7 +89,19 @@ export const SvgImage = memo(function SvgImage({ code, file, streaming }: { code
         <Button variant="ghost" small icon={ImageDown} disabled={!img || drawing} onClick={() => img && void downloadPng(img.url, img.width, img.height, `${base}.png`)}>
           PNG
         </Button>
-        {file && <IconButton icon={Maximize2} label="Ouvrir dans le panneau" onClick={() => openPanel({ type: 'code', key: file.key })} />}
+        {file && file.source !== 'upload' && (
+          <Button
+            variant="ghost"
+            small
+            icon={Play}
+            className={`codeblock-apercu${apercuOuvert ? ' is-on' : ''}`}
+            title="Voir le dessin en grand dans le panneau d’aperçu, avec ses versions"
+            onClick={() => openPanel(apercuOuvert ? null : { type: 'artifact', key: file.key })}
+          >
+            Aperçu
+          </Button>
+        )}
+        {file && <IconButton icon={Maximize2} label="Ouvrir dans le panneau des fichiers" onClick={() => openPanel({ type: 'code', key: file.key })} />}
       </div>
       {showCode && <CodeBlock code={code} lang="xml" file={file} />}
     </div>

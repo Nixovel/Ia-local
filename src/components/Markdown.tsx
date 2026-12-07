@@ -1,9 +1,13 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
-import { createContext, memo, useContext } from 'react'
+import { createContext, memo, useContext, useMemo, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { normCode, parseInfo, type CodeFile } from '../lib/codeblocks'
+import { convertirMaths, MARQUE_MATH, MARQUE_MATH_BLOC } from '../lib/maths'
+import { stabiliserFlux } from '../lib/flux'
 import { CodeBlock } from './CodeBlock'
+import { Formule } from './Formule'
+import { Tableau } from './Tableau'
 import { isSvgCode, SvgImage } from './SvgImage'
 
 type HastNode = {
@@ -31,40 +35,59 @@ function Pre({ node }: { node?: unknown }) {
   if (!codeEl) return <pre>{n ? textOf(n) : null}</pre>
   const classes = (codeEl.properties?.className as string[] | undefined) ?? []
   const langClass = classes.find((c) => c.startsWith('language-'))
-  const info = `${langClass ? langClass.slice(9) : ''} ${codeEl.data?.meta ?? ''}`
+  const meta = codeEl.data?.meta ?? ''
+  const info = `${langClass ? langClass.slice(9) : ''} ${meta}`
   const code = normCode(textOf(codeEl))
+  // Bloc de formule ($$…$$, \[…\], ```math) : rendu en MathML
+  if (parseInfo(info).lang === 'math') return <Formule tex={code} bloc partiel={/\bpartiel\b/.test(meta)} />
   // Bloc complet : même code. Bloc en cours d'écriture : son code est le début du fichier.
   const file = files?.find((f) => f.code === code) ?? (code ? files?.find((f) => f.code.startsWith(code)) : undefined)
   const lang = file?.lang || parseInfo(info).lang
   // Un dessin SVG s'affiche comme une image (qui se construit pendant l'écriture), son code reste accessible
   if (isSvgCode(code, parseInfo(info).lang || lang, file?.filename)) return <SvgImage code={code} file={file} streaming={streaming} />
-  return <CodeBlock code={code} lang={lang} file={file} />
+  const enCours = streaming && (!file || !file.complete || code.length < file.code.length)
+  return <CodeBlock code={code} lang={lang} file={file} enCours={enCours} />
+}
+
+/** Code en ligne, ou formule marquée par src/lib/maths.ts. */
+function Code({ children, className }: { children?: ReactNode; className?: string }) {
+  const t = typeof children === 'string' ? children : Array.isArray(children) && children.length === 1 && typeof children[0] === 'string' ? children[0] : null
+  if (t && t[0] === MARQUE_MATH) return <Formule tex={t.slice(1)} bloc={false} />
+  if (t && t[0] === MARQUE_MATH_BLOC) return <Formule tex={t.slice(1)} bloc />
+  return <code className={`inline-code ${className ?? ''}`}>{children}</code>
+}
+
+function Table({ node, children }: { node?: unknown; children?: ReactNode }) {
+  const streaming = useContext(StreamingContext)
+  return (
+    <Tableau node={node} enCours={streaming}>
+      {children}
+    </Tableau>
+  )
 }
 
 const COMPONENTS: Components = {
   pre: Pre,
-  code: ({ children, className }) => <code className={`inline-code ${className ?? ''}`}>{children}</code>,
+  code: Code,
   a: ({ href, children }) => (
     <a href={href} target="_blank" rel="noreferrer noopener">
       {children}
     </a>
   ),
-  table: ({ children }) => (
-    <div className="table-wrap">
-      <table>{children}</table>
-    </div>
-  ),
+  table: Table,
 }
 
 const REMARK = [remarkGfm]
 
 export const Markdown = memo(function Markdown({ content, files, streaming }: { content: string; files?: CodeFile[]; streaming?: boolean }) {
+  // Formules repérées ; pendant l'écriture, la dernière ligne incomplète est retouchée pour ne pas clignoter
+  const texte = useMemo(() => (streaming ? convertirMaths(stabiliserFlux(content), true) : convertirMaths(content)), [content, streaming])
   return (
     <FilesContext.Provider value={files}>
       <StreamingContext.Provider value={!!streaming}>
         <div className={`md${streaming ? ' is-streaming' : ''}`}>
           <ReactMarkdown remarkPlugins={REMARK} components={COMPONENTS}>
-            {content}
+            {texte}
           </ReactMarkdown>
         </div>
       </StreamingContext.Provider>

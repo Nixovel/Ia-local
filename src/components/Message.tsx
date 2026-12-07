@@ -8,6 +8,7 @@ import { formatCtx, prettyName } from '../lib/models'
 import { langLabel } from '../lib/highlight'
 import { basename, downloadText } from '../lib/files'
 import type { CodeFile } from '../lib/codeblocks'
+import { genreArtefact } from '../lib/artefacts'
 import { Markdown } from './Markdown'
 import { ToolCallView } from './ToolCall'
 import { Button, IconButton, Logo, Tag, useCopy } from './ui'
@@ -212,7 +213,8 @@ function AssistantMessage({ msg, convId, files, isLast }: Props) {
       {named.length > 0 && (
         <div className="file-cards">
           {named.map((f) => {
-            const active = panel?.type === 'code' && panel.key === f.key
+            const active = (panel?.type === 'code' || panel?.type === 'artifact') && panel.key === f.key
+            const apercu = genreArtefact(f)
             return (
               <div key={f.key} className={`file-card${active ? ' is-active' : ''}`}>
                 <span className="ftile tone-accent">
@@ -225,6 +227,11 @@ function AssistantMessage({ msg, convId, files, isLast }: Props) {
                   </span>
                 </div>
                 <span className="spacer" />
+                {apercu && (
+                  <Button icon={Play} className="codeblock-apercu" onClick={() => openPanel({ type: 'artifact', key: f.key })} title="Voir en direct dans le panneau d’aperçu">
+                    Aperçu
+                  </Button>
+                )}
                 <Button icon={ExternalLink} onClick={() => openPanel({ type: 'code', key: f.key })}>
                   Ouvrir
                 </Button>

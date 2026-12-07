@@ -136,7 +136,8 @@ export const DEFAULT_SETTINGS: ModelSettings = {
 export const thinkModeOf = (v: unknown): ThinkMode =>
   v === 'on' || v === 'off' || v === 'auto' ? v : v === false ? 'off' : 'auto'
 
-export type Panel = { type: 'code'; key: string } | { type: 'image'; id: string } | null
+// artifact : aperçu en direct d'une page HTML ou d'un SVG de la conversation (components/ArtifactPanel.tsx)
+export type Panel = { type: 'code'; key: string } | { type: 'image'; id: string } | { type: 'artifact'; key: string } | null
 /** projects : liste des projets ; project : la page du projet `activeProjectId`. */
 export type View = 'chat' | 'models' | 'library' | 'vpn' | 'projects' | 'project'
 export type ToastItem = { id: string; text: string; tone: 'neutral' | 'success' | 'danger' }
