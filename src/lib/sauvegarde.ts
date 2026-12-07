@@ -154,8 +154,9 @@ function fusionner<T extends { id: string; updatedAt: number }>(
   for (const id of new Set([...Object.keys(local), ...duServeur.keys()])) {
     const l = local[id]
     const s = duServeur.get(id)
-    // Supprimé ailleurs après sa dernière modification ici : il ne revient pas
-    if (supprimes[id] && (!l || (l.updatedAt ?? 0) <= supprimes[id])) continue
+    // Supprimé ailleurs après sa dernière modification ici : il ne revient pas (ni s'il a été supprimé sur l'autre
+    // ordinateur depuis la dernière visite de cette page : synchronisation, lib/synchro.ts)
+    if (supprimes[id] && (!l || (l.updatedAt ?? 0) <= supprimes[id] || recusDeLAutre?.has(id))) continue
     if (!s) out[id] = l
     else if (!l) {
       out[id] = s
@@ -163,7 +164,7 @@ function fusionner<T extends { id: string; updatedAt: number }>(
     } else if (memeContenu(l, s)) {
       out[id] = l
       surDisque.push(l)
-    } else if (pageGagne(l, s)) out[id] = l
+    } else if (!recusDeLAutre?.has(id) && pageGagne(l, s)) out[id] = l
     else {
       out[id] = s
       surDisque.push(s)
@@ -190,6 +191,7 @@ export async function demarrerSauvegarde(hooks: Hooks, pageVide: boolean): Promi
     return false
   }
   dossierDonnees = srv.dossier
+  recusDeLAutre = (await arbitreDemarrage?.().catch(() => null)) ?? null
   const local = hooks.lire()
   const conv = fusionner(local.conversations, srv.conversations ?? [], srv.deleted ?? {}, convPlusAvancee)
   const proj = fusionner(local.projects, srv.projects ?? [], srv.deletedProjects ?? {}, projetPlusRecent)
@@ -216,3 +218,32 @@ export async function demarrerSauvegarde(hooks: Hooks, pageVide: boolean): Promi
   sauvegarderServeur(hooks.lire())
   return true
 }
+
+// ---------- synchronisation avec l'autre ordinateur (lib/synchro.ts)
+
+/** Identifiants reçus de l'autre ordinateur depuis la dernière visite de cette page : à la fusion du démarrage, la
+ *  version du disque l'emporte pour eux (la page n'avait pas pu les voir). */
+let recusDeLAutre: Set<string> | null = null
+let arbitreDemarrage: (() => Promise<Set<string> | null>) | null = null
+export function definirArbitreDemarrage(fn: () => Promise<Set<string> | null>) {
+  arbitreDemarrage = fn
+}
+
+/** La première relecture du disque est faite : ce qui est « envoyé » est connu. */
+export const sauvegardePrete = () => pret
+
+/** Genre d'objets du store copiés sur le disque (« conversations », « projects », et ceux ajoutés à `envoyes`). */
+const enCopie = (genre: string): Map<string, unknown> | null => {
+  const m = (envoyes as Record<string, unknown>)[genre]
+  return m instanceof Map ? (m as Map<string, unknown>) : null
+}
+/** Objet reçu de l'autre ordinateur et déjà écrit sur le disque par le serveur : il ne repart pas. */
+export function dejaSurDisque(genre: string, o: { id: string }) {
+  enCopie(genre)?.set(o.id, o)
+}
+/** Objet supprimé par l'autre ordinateur (déjà mis à la corbeille par le serveur) : pas de suppression à renvoyer. */
+export function retireDuDisque(genre: string, id: string) {
+  enCopie(genre)?.delete(id)
+}
+/** La page a-t-elle modifié cet objet depuis son dernier envoi au disque (modification pas encore partie) ? */
+export const modifieDepuisEnvoi = (genre: string, id: string, o: unknown) => enCopie(genre)?.get(id) !== o

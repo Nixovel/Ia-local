@@ -10,6 +10,7 @@ import { IconButton, Kbd, Logo, Meter, StackMeter, StatusDot, Tag, useArmed } fr
 import { GiB, useLiveUsage } from '../lib/hardware'
 import { MemoireBadge } from './MemoireMoteur'
 import { flag, useVpn } from '../lib/vpn'
+import { IconeVenue } from './Synchro'
 
 const GROUP_ORDER = ["Aujourd'hui", 'Hier', '7 derniers jours', '30 derniers jours', 'Plus ancien']
 
@@ -216,6 +217,7 @@ function ConversationItem({ c, project, active, streaming }: { c: Conversation; 
           <FolderKanban size={13} strokeWidth={1.6} />
         </span>
       )}
+      {!streaming && <IconeVenue id={c.id} />}
       {editing ? (
         <input
           className="conv-input"
