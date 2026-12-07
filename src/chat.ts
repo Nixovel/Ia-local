@@ -4,7 +4,8 @@ import { draftOptions, isApiModel, isPcModel, isRemoteModel, ollama, type ApiMes
 import { notifier } from './lib/notifications'
 import { formatCtx, isChatModel, prettyName, sameModel, supportsThinking, supportsTools, supportsVision } from './lib/models'
 import {
-  agentInfo, agentSystemPrompt, callTool, CLIENT_TOOLS, LAB_TOOL_NAMES, LAB_TOOLS, labSystemPrompt, needsApproval, parseTextToolCalls, TOOL_NAMES, TOOLS, turnContext, WEB_TOOL_NAMES, WEB_TOOLS, webSystemPrompt,
+  agentInfo, agentSystemPrompt, CALC_TOOL_NAMES, CALC_TOOLS, calcSystemPrompt, calculInfo, callTool, CLIENT_TOOLS, LAB_TOOL_NAMES, LAB_TOOLS, labSystemPrompt, needsApproval,
+  parseTextToolCalls, TOOL_NAMES, TOOLS, turnContext, WEB_TOOL_NAMES, WEB_TOOLS, webSystemPrompt,
   type ToolResult,
 } from './lib/agent'
 import { weather, webFetch, webSearch, webView } from './lib/web'
@@ -18,7 +19,8 @@ import { formatTime, uid } from './lib/format'
 import { captureScreen, isTextFile, normalizeImage, readAsDataUrl } from './lib/files'
 import { detectTask } from './lib/strengths'
 import { voiceActive } from './voice/state'
-import { asksForUpdate, wantsHostAction, wantsLab, wantsWeb } from './lib/intent'
+import { asksForUpdate, wantsCalc, wantsHostAction, wantsLab, wantsWeb } from './lib/intent'
+import { niveauReflexion, niveauSelonMode, NOTE_POUSSEE, plusHaut, thinkPour, type Jugement, type NiveauReflexion } from './lib/reflexion'
 import { useLabScreen } from './lib/labScreen'
 import { enqueue, takeQueue, type Queued } from './lib/queue'
 
@@ -26,17 +28,23 @@ const controllers = new Map<string, AbortController>()
 const runs = new Map<string, Promise<void>>()
 const MAX_TEXT_BYTES = 512 * 1024
 
-const REASONING =
-  /(pourquoi|expliqu|analys|compar|calcul|démontr|prouv|résou|débog|debug|optimis|étape|raisonn|réfléch|planifi|architect|algorithm|stratég|corrige|refactor|why|explain|analy[sz]|prove|solve|step by step)/i
+/** Noms des fichiers texte joints (un .csv compte comme des données à calculer). */
+const nomsFichiers = (atts?: Attachment[]) => (atts ?? []).filter((a) => a.kind === 'file').map((a) => a.name)
 
-/** Mode « auto » : réfléchir seulement si la demande le justifie (pas pour « salut »). */
-export function shouldThink(m?: Message): boolean {
-  if (!m) return false
-  const text = m.content.trim()
-  if (m.attachments?.length) return true
-  if (text.includes('```') || text.split('\n').length > 2) return true
-  if (text.length >= 140) return true
-  return REASONING.test(text)
+/**
+ * Réflexion automatique : niveau que mérite un message (aucune, moyenne, poussée) et sa raison, d'après son texte et ses
+ * pièces jointes (lib/reflexion.ts : motifs locaux, sans modèle). Sert à l'envoi, au préchauffage et à la puce du composer.
+ */
+export function jugerMessage(m?: Pick<Message, 'content' | 'attachments'>): Jugement {
+  if (!m) return { niveau: 'aucune', raison: '' }
+  return niveauReflexion(m.content, { images: (m.attachments ?? []).filter((a) => a.kind === 'image').length, fichiers: nomsFichiers(m.attachments) })
+}
+
+/** Niveau retenu pour un message qui part : le réglage du modèle passe avant (Réflexion toujours / jamais). */
+function niveauAEnvoyer(model: string, m: Pick<Message, 'content' | 'attachments'>, think?: boolean): NiveauReflexion {
+  if (think === false) return 'aucune'
+  const auto = jugerMessage(m).niveau
+  return think === true ? plusHaut('moyenne', auto) : niveauSelonMode(thinkModeOf(useStore.getState().settingsFor(model).think), auto)
 }
 
 /** Convertit des fichiers déposés / collés / choisis en pièces jointes. */
@@ -369,6 +377,8 @@ function buildMessages(msgs: Message[], system: string, vision: boolean, summary
       const parts = files.map((f) => `Fichier joint « ${f.name} » :\n\`\`\`${langFromFilename(f.name)}\n${f.text ?? ''}\n\`\`\``)
       if (context) parts.unshift(context(new Date(m.createdAt)))
       if (m.content) parts.push(m.content)
+      // Demande jugée difficile à l'envoi : consigne de vérification (dépend du message seul : historique identique)
+      if (m.reflexion === 'poussee') parts.push(NOTE_POUSSEE)
       if (m.midTurn) parts.push(MIDTURN_NOTE)
       else if (resumed.has(m.id)) parts.push(RESUME_NOTE)
       const images = vision
@@ -454,7 +464,13 @@ export async function send(text_?: string, opts?: { think?: boolean }) {
   if (conv.messages.length === 0) s.updateConversation(convId, { title: makeTitle(text, attachments), model })
   else if (conv.model !== model) s.updateConversation(convId, { model })
 
-  s.appendMessage(convId, { id: uid(), role: 'user', content: text, attachments: attachments.length ? attachments : undefined, createdAt: Date.now() })
+  // Calcul, maths, dates ou données : l'outil « Calculer » est proposé, pour cette demande et la suite de la conversation
+  if (wantsCalc(text, nomsFichiers(attachments)) && !useStore.getState().conversations[convId]?.calcul) s.updateConversation(convId, { calcul: true })
+  const reflexion = niveauAEnvoyer(model, { content: text, attachments }, opts?.think)
+  s.appendMessage(convId, {
+    id: uid(), role: 'user', content: text, attachments: attachments.length ? attachments : undefined, createdAt: Date.now(),
+    ...(reflexion !== 'aucune' ? { reflexion } : {}),
+  })
   if (text_ === undefined) s.setDraft({ text: '', attachments: [] })
   await generate(convId, opts)
 }
@@ -624,13 +640,18 @@ function deliverQueued(convId: string): boolean {
   const q = takeQueue(convId)
   if (!q.length) return false
   const attachments = q.flatMap((m) => m.attachments)
-  useStore.getState().appendMessage(convId, {
+  const content = q.map((m) => m.text).filter(Boolean).join('\n\n')
+  const s = useStore.getState()
+  if (wantsCalc(content, nomsFichiers(attachments)) && !s.conversations[convId]?.calcul) s.updateConversation(convId, { calcul: true })
+  const reflexion = niveauAEnvoyer(s.selectedModel, { content, attachments })
+  s.appendMessage(convId, {
     id: uid(),
     role: 'user',
-    content: q.map((m) => m.text).filter(Boolean).join('\n\n'),
+    content,
     attachments: attachments.length ? attachments : undefined,
     createdAt: Date.now(),
     midTurn: true,
+    ...(reflexion !== 'aucune' ? { reflexion } : {}),
   })
   return true
 }
@@ -732,23 +753,29 @@ async function executeTools(convId: string, msgId: string, signal: AbortSignal) 
     // Un outil n'est utilisable que si son option est activée (mode Agent, Recherche Internet, ou Labo).
     // Les méta-outils ne touchent pas l'ordinateur (ils éditent la boîte) : toujours permis.
     const st = useStore.getState()
-    const kind: 'agent' | 'web' | 'lab' | 'meta' =
+    const kind: 'agent' | 'web' | 'lab' | 'calc' | 'meta' =
       dyn === 'command' ? 'agent'
       : dyn === 'web' ? 'web'
       : dyn === 'meta' ? 'meta'
       : WEB_TOOL_NAMES.has(call.name) ? 'web'
       : LAB_TOOL_NAMES.has(call.name) ? 'lab'
+      : CALC_TOOL_NAMES.has(call.name) ? 'calc'
       : 'agent'
-    if (kind !== 'meta' && (kind === 'web' ? !st.webSearch : kind === 'lab' ? !st.labMode : !st.agentMode)) {
-      const why = kind === 'web' ? 'La recherche Internet est désactivée.' : kind === 'lab' ? 'Le labo est désactivé.' : 'Le mode Agent est désactivé.'
+    // « Calculer » : proposé avec Agent ou Web, ou dans une conversation où un calcul a été demandé
+    const calcOn = st.agentMode || st.webSearch || !!st.conversations[convId]?.calcul
+    if (kind !== 'meta' && (kind === 'web' ? !st.webSearch : kind === 'lab' ? !st.labMode : kind === 'calc' ? !calcOn : !st.agentMode)) {
+      const why =
+        kind === 'web' ? 'La recherche Internet est désactivée.' : kind === 'lab' ? 'Le labo est désactivé.' : kind === 'calc' ? "L'outil Calculer n'est pas proposé dans cette conversation." : 'Le mode Agent est désactivé.'
       patch(call.id, { status: 'error', output: `Outil non activé : ${call.name}. ${why}` })
       continue
     }
     const allowed = useStore.getState().conversations[convId]?.allowedTools ?? []
+    // « Calculer » : sans validation si le Python tourne dans un vrai bac à sable (macOS, Linux avec bwrap), sinon comme run_command
+    const calcIsole = kind === 'calc' && (await calculInfo().catch(() => null))?.isole === true
     // Un outil custom « command » s'exécute sur l'ordinateur : il se valide comme run_command. Web et méta : sans validation.
     const approve =
       !useStore.getState().approveAll &&
-      (dyn === 'command' ? !allowed.includes(call.name) : dyn ? false : needsApproval(call.name, call.args, cwd, info.home, allowed))
+      (dyn === 'command' ? !allowed.includes(call.name) : dyn ? false : needsApproval(call.name, call.args, cwd, info.home, allowed, calcIsole))
     if (approve) {
       patch(call.id, { status: 'pending', needsApproval: true })
       notifier(convId, 'accord')
@@ -795,7 +822,8 @@ const IMAGE_PROMPT = [
   "Ne dis pas que tu ne peux pas créer d'image : dessine-la.",
 ].join('\n')
 
-type Modes = { agent: boolean; web: boolean; lab: boolean }
+/** calc : outil « Calculer » (run_python) proposé : avec Agent ou Web, ou pour une conversation où un calcul a été demandé. */
+type Modes = { agent: boolean; web: boolean; lab: boolean; calc: boolean }
 
 /**
  * Consignes système, outils, contexte et repères (date, dossier) d'une requête. La réponse et le préchauffage passent
@@ -834,6 +862,10 @@ async function promptSetup(
   const lab = want.lab && supportsTools(info)
   const bridgeInfo = agent || lab ? await agentInfo().catch(() => null) : null
   if (lab) system = [system.trim(), labSystemPrompt(bridgeInfo?.arch)].filter(Boolean).join('\n\n')
+  // Calculer : seulement si le pont a trouvé un Python (isolé ou non : la consigne le dit au modèle)
+  const etatCalcul = want.calc && supportsTools(info) ? await calculInfo().catch(() => null) : null
+  const calc = !!etatCalcul?.disponible
+  if (calc) system = [system.trim(), calcSystemPrompt(etatCalcul!.isole)].filter(Boolean).join('\n\n')
   // Boîte à outils : l'IA peut fabriquer et réutiliser ses propres outils (« command » → mode Agent, « web » → Recherche Internet).
   if (agent || web) system = [system.trim(), toolboxSystemPrompt({ agent, web })].filter(Boolean).join('\n\n')
   if (voiceActive()) system = [system.trim(), VOICE_PROMPT].filter(Boolean).join('\n\n')
@@ -842,7 +874,7 @@ async function promptSetup(
   const agentTools = TOOLS.filter((t) => t.function.name !== 'applescript' || platform === 'darwin')
   // Méta-outils (fabriquer / lister / retirer) et outils déjà installés, disponibles dès qu'Agent ou Web est actif.
   const metaTools = agent || web ? [...META_TOOLS, ...customToolDefs({ agent, web })] : []
-  const tools = [...(agent ? agentTools : []), ...(lab ? LAB_TOOLS : []), ...(web ? WEB_TOOLS : []), ...metaTools]
+  const tools = [...(agent ? agentTools : []), ...(lab ? LAB_TOOLS : []), ...(web ? WEB_TOOLS : []), ...(calc ? CALC_TOOLS : []), ...metaTools]
   // Jamais plus que la mémoire réelle du moteur (voir engineCtx)
   const wantedCtx = contextFor(settings.num_ctx, tools.length > 0, info, s.lowMemory)
   const realCtx = engineCtx(model)
@@ -860,8 +892,9 @@ async function promptSetup(
       agent ? "Pour dessiner, n'utilise aucun outil : écris le bloc svg dans ta réponse. Seulement si l'utilisateur demande d'enregistrer l'image, écris aussi ce SVG avec write_file." : '',
     ].filter(Boolean).join('\n\n')
 
-  // Date et dossier de travail : avec chaque message de l'utilisateur (son heure d'envoi), pas dans les consignes (voir turnContext)
-  const context = agent || web ? (quand: Date) => turnContext(cwd, quand) : null
+  // Date et dossier de travail : avec chaque message de l'utilisateur (son heure d'envoi), pas dans les consignes (voir turnContext).
+  // Avec « Calculer » aussi : « combien de jours avant Noël ? » demande la date du jour
+  const context = agent || web || calc ? (quand: Date) => turnContext(cwd, quand) : null
   return { system, tools, numCtx, context }
 }
 
@@ -931,11 +964,9 @@ export async function prewarm(text: string, o: { ouverture?: boolean } = {}) {
   // Mêmes modes que ceux qu'activera l'envoi (autoEnableTools)
   const auto = s.autoTools && supportsTools(info)
   const lab = s.labMode || (auto && wantsLab(text))
-  const want = {
-    agent: s.agentMode || (auto && wantsHostAction(text, s.labMode && useLabScreen.getState().open) && !wantsLab(text)),
-    web: s.webSearch || (auto && wantsWeb(text)),
-    lab,
-  }
+  const agent = s.agentMode || (auto && wantsHostAction(text, s.labMode && useLabScreen.getState().open) && !wantsLab(text))
+  const web = s.webSearch || (auto && wantsWeb(text))
+  const want = { agent, web, lab, calc: agent || web || !!conv?.calcul || wantsCalc(text, nomsFichiers(s.draft.attachments)) }
   const images = s.draft.attachments.some((a) => a.kind === 'image')
   const setup = await promptSetup(model, info, want, conv, { content: text, images })
   // Un nouveau message vide à la fin : le moteur garde un point de reprise juste avant lui, là où arrivera la question
@@ -948,8 +979,7 @@ export async function prewarm(text: string, o: { ouverture?: boolean } = {}) {
   if (key === warmingKey || (key === warmedKey && loaded)) return
   warmingKey = key
   // Même choix de réflexion que l'envoi : sur certains modèles, il change le début du prompt
-  const mode = thinkModeOf(settings.think)
-  const think = mode === 'auto' ? shouldThink({ id: '', role: 'user', content: text, createdAt: 0 }) : mode === 'on'
+  const think = thinkPour(niveauAEnvoyer(model, { content: text, attachments: s.draft.attachments }))
   const ok = await ollama.prewarm({
     model,
     messages,
@@ -994,14 +1024,20 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
   // La demande en cours : un message écrit pendant le travail ne la remplace pas (mêmes consignes, cache du moteur intact)
   const task = lastUser?.midTurn ? ([...conv.messages].reverse().find((m) => m.role === 'user' && !m.midTurn) ?? lastUser) : lastUser
   const prev = conv.messages[conv.messages.length - 1]
-  const mode = thinkModeOf(settings.think)
-  // Réponse à un message écrit pendant le travail : selon ce message (« t'en es où ? » : vite) ; étapes suivantes : selon la tâche
-  const think = opts?.think ?? (mode === 'auto' ? shouldThink(lastUser) || (prev?.role === 'assistant' && shouldThink(task)) : mode === 'on')
+  // Réflexion : niveau jugé sur ce message (« t'en es où ? » : vite), et sur la tâche pour les étapes suivantes de l'agent ;
+  // le réglage de l'utilisateur (toujours / jamais) et « répondre sans réfléchir » (opts.think) passent avant
+  const jugeAuto = plusHaut(jugerMessage(lastUser).niveau, prev?.role === 'assistant' ? jugerMessage(task).niveau : 'aucune')
+  const niveau: NiveauReflexion =
+    opts?.think === false ? 'aucune' : opts?.think === true ? plusHaut('moyenne', jugeAuto) : niveauSelonMode(thinkModeOf(settings.think), jugeAuto)
+  const think = thinkPour(niveau, isApiModel(model))
   if (!vision && lastUser?.attachments?.some((a) => a.kind === 'image') && prev?.role === 'user')
     toast("Ce modèle ne lit pas les images : elles ne lui sont pas envoyées.", 'danger')
 
   const ask = task && { content: task.content, images: !!task.attachments?.some((a) => a.kind === 'image') }
-  const setup = await promptSetup(model, info, { agent: s.agentMode, web: s.webSearch, lab: s.labMode }, conv, ask, (e) =>
+  // Demande de calcul d'une conversation commencée avant l'outil « Calculer » (régénérée) : il y est proposé désormais
+  if (task && !conv.calcul && wantsCalc(task.content, nomsFichiers(task.attachments))) s.updateConversation(convId, { calcul: true })
+  const calc = s.agentMode || s.webSearch || !!useStore.getState().conversations[convId]?.calcul
+  const setup = await promptSetup(model, info, { agent: s.agentMode, web: s.webSearch, lab: s.labMode, calc }, conv, ask, (e) =>
     toast(`Mode agent indisponible : ${e.message}`, 'danger'),
   )
   const { tools, context } = setup
@@ -1012,6 +1048,8 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
   const assistant: Message = {
     id: uid(), role: 'assistant', content: '', model, createdAt: Date.now(), streaming: true,
     ...(isStep ? { agentStep: true } : {}),
+    // Niveau demandé, affiché en tête de la réflexion
+    ...(supportsThinking(info) && niveau !== 'aucune' ? { reflexion: niveau } : {}),
   }
   s.appendMessage(convId, assistant)
   const patch = (p: Partial<Message>) => useStore.getState().patchMessage(convId, assistant.id, p)

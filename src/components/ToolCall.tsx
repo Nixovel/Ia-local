@@ -1,7 +1,7 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { useEffect, useState } from 'react'
 import {
-  AppWindow, Camera, Check, ChevronDown, CloudSun, Code, Cpu, Download, Eye, FilePen, FileText, FlaskConical, FolderInput, FolderOpen, Globe, LoaderCircle, Package, ScanEye, Search, ShieldCheck, ShieldOff, Smartphone, Terminal, Trash2, Wrench, X,
+  AppWindow, Calculator, Camera, Check, ChevronDown, CloudSun, Code, Cpu, Download, Eye, FilePen, FileText, FlaskConical, FolderInput, FolderOpen, Globe, LoaderCircle, Package, ScanEye, Search, ShieldCheck, ShieldOff, Smartphone, Terminal, Trash2, Wrench, X,
   type LucideIcon,
 } from 'lucide-react'
 import { useStore, type Attachment, type Message, type ToolCall } from '../store'
@@ -48,12 +48,25 @@ const META: Record<string, { label: string; icon: LucideIcon; detail: (a: Record
         .filter(Boolean)
         .join(' · '),
   },
+  run_python: { label: 'Calculer', icon: Calculator, detail: (a) => resumeCode(String(a.code ?? '')) },
   install_tool: { label: 'Fabriquer un outil', icon: Wrench, detail: (a) => [String(a.name ?? ''), String(a.kind ?? '') === 'web' ? 'web' : a.kind ? 'terminal' : ''].filter(Boolean).join(' · ') },
   list_tools: { label: 'Boîte à outils', icon: Package, detail: () => 'outils installés' },
   remove_tool: { label: 'Retirer un outil', icon: Trash2, detail: (a) => String(a.name ?? '') },
 }
 
 const EXE_LANG: Record<string, string> = { c: 'C', cpp: 'C++', csharp: 'C#', go: 'Go', rust: 'Rust', python: 'Python' }
+
+/** « Calculer » : la première ligne parlante du programme (pas les import), pour l'en-tête de la carte. */
+function resumeCode(code: string): string {
+  const lignes = code.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'))
+  return (lignes.find((l) => !/^(?:import|from)\s/.test(l)) ?? lignes[0] ?? '').slice(0, 160)
+}
+
+/** Sortie de run_python (agent/calcul.ts) : le texte pour le modèle, et à part sa dernière ligne « [Python …, isolé…, 0,03 s] ». */
+function decouperCalcul(output: string): { texte: string; pied: string } {
+  const m = /\n*\[(Python [^\]\n]+)\]\s*$/.exec(output)
+  return m ? { texte: output.slice(0, m.index).trimEnd(), pied: m[1].replace(/, /g, ' · ') } : { texte: output, pied: '' }
+}
 
 // ---------- Pages vues par l'IA (web_view) : capture en miniature, agrandie dans la visionneuse d'images
 
@@ -140,7 +153,9 @@ export function ToolCallView({ call, msgId }: { call: ToolCall; msgId: string })
   const path = String(call.args.path ?? '')
   const viewable = (call.name === 'write_file' || call.name === 'lab_write_file') && call.status === 'done'
   const waiting = call.status === 'pending' && call.needsApproval
-  const [open, setOpen] = useState(false)
+  // « Calculer » : ouverte d'emblée, on voit le code exécuté puis son résultat
+  const calcul = call.name === 'run_python'
+  const [open, setOpen] = useState(calcul)
   // Le modèle travaille sur un écran (machine Windows, capture, téléphone) : on l'affiche à côté du chat
   const screenLab = call.name === 'android_adb' ? 'android' : call.name.startsWith('lab_') ? String(call.args.lab ?? 'linux') : ''
   const showScreen = call.status === 'running' && (screenLab === 'windows-vm' || screenLab === 'android' || call.name === 'lab_screenshot')
@@ -152,6 +167,8 @@ export function ToolCallView({ call, msgId }: { call: ToolCall; msgId: string })
       ? String(call.args.content ?? '')
       : call.name === 'applescript'
         ? String(call.args.script ?? '')
+        : calcul
+          ? String(call.args.code ?? '')
         : call.name === 'run_command' || call.name === 'lab_run'
           ? String(call.args.command ?? '')
           : custom?.kind === 'command'
@@ -173,7 +190,7 @@ export function ToolCallView({ call, msgId }: { call: ToolCall; msgId: string })
           {(call.status === 'error' || call.status === 'denied') && <X size={12} strokeWidth={2.2} />}
           {call.output === HELD_TOOL ? 'Mis de côté' : STATUS[call.status]}
         </span>
-        {!waiting && call.output && <ChevronDown size={13} className={`chev${open ? ' is-open' : ''}`} />}
+        {!waiting && (call.output || calcul) && <ChevronDown size={13} className={`chev${open ? ' is-open' : ''}`} />}
       </button>
       {viewable && (
         <div className="tool-links">
@@ -203,7 +220,9 @@ export function ToolCallView({ call, msgId }: { call: ToolCall; msgId: string })
             <span className="caption secondary">
               {call.name === 'lab_copy_in'
                 ? 'Le modèle veut copier ces fichiers de votre ordinateur dans le labo isolé.'
-                : 'Le modèle veut effectuer cette action sur votre ordinateur.'}
+                : calcul
+                  ? 'Le modèle veut exécuter ce code Python. Sur cet ordinateur, il n’est pas isolé : il aurait accès à vos fichiers.'
+                  : 'Le modèle veut effectuer cette action sur votre ordinateur.'}
             </span>
             <span className="spacer" />
             <Button small variant="ghost" onClick={() => decideTool(call.id, 'deny')}>
@@ -229,7 +248,29 @@ export function ToolCallView({ call, msgId }: { call: ToolCall; msgId: string })
       )}
 
       {call.name === 'web_view' && call.image ? <PageVue call={call} /> : call.image && <img className="tool-image" src={call.image} alt="Capture d'écran prise par l'agent" />}
-      {open && call.output && <pre className="tool-output">{call.output}</pre>}
+      {calcul && open && !waiting ? <CalculVu call={call} /> : open && call.output && <pre className="tool-output">{call.output}</pre>}
+    </div>
+  )
+}
+
+/** « Calculer » (run_python) : le programme exécuté, puis ce qu'il a imprimé, sa valeur et ses erreurs. */
+function CalculVu({ call }: { call: ToolCall }) {
+  const code = String(call.args.code ?? '').replace(/\s+$/, '')
+  const sortie = call.output ? decouperCalcul(call.output) : null
+  return (
+    <div className="tool-calc">
+      <span className="tool-calc-label">Code Python</span>
+      <pre className="tool-preview">{code}</pre>
+      {sortie && (
+        <>
+          <span className="tool-calc-label">
+            Résultat
+            <span className="spacer" />
+            {sortie.pied && <span className="caption muted">{sortie.pied}</span>}
+          </span>
+          <pre className="tool-output">{sortie.texte}</pre>
+        </>
+      )}
     </div>
   )
 }

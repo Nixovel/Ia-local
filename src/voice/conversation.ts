@@ -2,7 +2,7 @@
 // Conversation vocale façon Jarvis : on parle → Whisper transcrit → le modèle répond → Piper lit la réponse
 // phrase par phrase pendant qu'elle s'écrit → Lumen se remet à écouter. Sans clavier.
 import { toast, useStore } from '../store'
-import { send, stop as stopGeneration } from '../chat'
+import { jugerMessage, send, stop as stopGeneration } from '../chat'
 import { fetchHardware } from '../lib/hardware'
 import { defaultStt, defaultVoice, DEFAULT_VOICE_PREFS, hasWebGPU, type SttModel, type VoiceId } from './catalog'
 import { cancelSpeech, loadStt, loadTts, player, synth, transcribe } from './engine'
@@ -182,8 +182,10 @@ async function answer(text: string, rate: number) {
   }
   const unsub = useStore.subscribe(() => follow(false))
   try {
-    // Réflexion coupée en mode « Auto » : à l'oral, la réponse doit venir vite
-    const think = useStore.getState().settingsFor(useStore.getState().selectedModel).think === 'on' ? undefined : false
+    // Réflexion coupée en mode « Auto » : à l'oral, la réponse doit venir vite. Sauf pour une demande jugée difficile
+    // (calcul, comptage, logique… : lib/reflexion.ts) : une réponse fausse dite vite ne sert à rien
+    const mode = useStore.getState().settingsFor(useStore.getState().selectedModel).think
+    const think = mode === 'on' || (mode === 'auto' && jugerMessage({ content: text }).niveau === 'poussee') ? undefined : false
     await send(text, { think })
   } finally {
     unsub()

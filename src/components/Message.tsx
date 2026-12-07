@@ -117,6 +117,7 @@ function AssistantMessage({ msg, convId, files, isLast }: Props) {
           startedAt={msg.createdAt}
           live={!!msg.streaming && !msg.content}
           onSkip={isLast ? () => void answerWithoutThinking(convId) : undefined}
+          poussee={msg.reflexion === 'poussee'}
         />
       )}
 
@@ -402,7 +403,8 @@ const lastLine = (text: string) =>
     .filter(Boolean)
     .pop() ?? ''
 
-function Thinking({ text, seconds, startedAt, live, onSkip }: { text: string; seconds?: number; startedAt: number; live: boolean; onSkip?: () => void }) {
+/** `poussee` : demande jugée difficile (lib/reflexion.ts), réflexion poussée avec vérification : dit discrètement en tête. */
+function Thinking({ text, seconds, startedAt, live, onSkip, poussee }: { text: string; seconds?: number; startedAt: number; live: boolean; onSkip?: () => void; poussee?: boolean }) {
   // Repliée par défaut, même pendant la réflexion : une ligne d'aperçu suffit.
   const [open, setOpen] = useState(false)
   const now = useNow(live)
@@ -412,7 +414,7 @@ function Thinking({ text, seconds, startedAt, live, onSkip }: { text: string; se
       <div className="thinking-row">
         <button type="button" className="thinking-head" onClick={() => setOpen(!open)} aria-expanded={open}>
           <Brain size={14} strokeWidth={1.6} />
-          <span className="thinking-label">{live ? 'Réflexion en cours…' : 'Réflexion'}</span>
+          <span className="thinking-label">{live ? (poussee ? 'Réflexion poussée en cours…' : 'Réflexion en cours…') : poussee ? 'Réflexion poussée' : 'Réflexion'}</span>
           {elapsed ? <span className="mono-sm muted">{formatSeconds(Math.round(elapsed))}</span> : null}
           <ChevronDown size={13} className="chev" />
         </button>

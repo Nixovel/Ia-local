@@ -9,8 +9,14 @@ la recherche Internet si vous l'activez.
 ## Discuter
 
 - **Chat en streaming** avec Markdown, tableaux, et affichage de la **réflexion** pour les modèles qui la supportent
-  (bouton « Réflexion » : Auto par défaut — réfléchit seulement pour les demandes complexes —, Toujours ou Jamais ;
-  « Répondre directement » coupe une réflexion en cours).
+  (bouton « Réflexion » : Auto par défaut, Toujours ou Jamais ; « Répondre directement » coupe une réflexion en cours).
+- **Réflexion automatique** : en Auto, Lumen juge chaque demande, sans appeler de modèle (`src/lib/reflexion.ts`,
+  français et anglais) : **aucune** pour « salut » ou une question simple, **moyenne** pour expliquer, rédiger,
+  traduire ou un petit code, **poussée** pour un calcul, des dates, un comptage, une énigme, du débogage, du code
+  complexe, une planification ou une image où il faut compter ou lire. Le niveau s'affiche sur la puce pendant la saisie
+  (« Réflexion auto · poussée », raison au survol) et en tête de la réflexion. « Poussée » joint au message une consigne
+  de vérification (le début du prompt reste identique : le moteur garde son cache). Toujours / Jamais passent avant.
+  Tests : `node scripts/test-reflexion.mjs`.
 - **Écriture fluide** : le texte s'affiche au rythme réel du modèle (pas par paquets), chaque nouveau bloc apparaît
   en fondu, un curseur lumineux suit la fin du texte et le fil défile tout seul.
 - **Reprendre au lieu de tout refaire** : « Régénérer », « Réessayer » (après une erreur) et « Relancer » (après un arrêt)
@@ -86,6 +92,21 @@ appelle lui-même :
 
 Il reçoit la date et l'heure, et cite ses sources. Les modèles restent locaux ; seules les recherches partent en ligne
 (l'interface l'indique : « Recherche web » au lieu de « Mode hors ligne »).
+
+## Calculer (Python isolé)
+
+Outil `run_python` (« Calculer ») : pour tout calcul non trivial (arithmétique, pourcentages, dates et durées,
+conversions, statistiques, comptages, données), le modèle fait exécuter un court programme Python au lieu de calculer
+de tête, puis vérifie son résultat. Proposé avec les modes Agent et Web, et dès qu'une demande contient un calcul (la
+conversation le garde ensuite). La carte montre le code et sa sortie.
+
+- macOS : bac à sable `sandbox-exec` (profil maison écrit à chaque appel) : ni réseau, ni dossier personnel, ni autre
+  programme ; écriture seulement dans un dossier temporaire supprimé ensuite. **Sans validation.**
+- Linux : `bwrap` (bubblewrap) s'il est installé et permis ; sinon validation à chaque calcul.
+- Windows : pas d'isolement possible sans droits d'administrateur : validation à chaque calcul, comme `run_command`.
+- Limites : 10 s par défaut (60 s au plus), 512 Mo de mémoire, ≈ 20 Ko de sortie montrés, fichiers de 16 Mo au plus ;
+  Python du système (Homebrew, python.org ou Xcode) en `-I -S` : bibliothèque standard seulement.
+- Code : `agent/calcul.ts` ; tests : `node scripts/test-calcul.mjs` (refus prouvés et calculs normaux).
 
 ## Modèles et machine
 

@@ -533,6 +533,9 @@ svg.lucide-loader-circle { animation: spin 0.9s linear infinite; }
 .toggle-chip.is-auto { color: var(--text-secondary); box-shadow: inset 0 0 0 1px var(--border-default); }
 .toggle-chip.is-off svg { opacity: 0.45; }
 .toggle-chip:disabled { opacity: 0.4; cursor: default; background: none; }
+/* Réflexion automatique : niveau choisi par Lumen pour le brouillon (« · moyenne », « · poussée »), discret */
+.think-level { margin-left: -2px; font-weight: 400; opacity: 0.8; }
+.think-level.lvl-poussee { font-weight: 600; opacity: 1; }
 .agent-chip.is-agent { background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent-border); }
 /* « Tout autoriser » : couleur d'avertissement, pour qu'on sache toujours que l'agent agit sans demander */
 .approve-chip.is-all { background: rgba(255, 122, 69, 0.14); color: var(--accent-strong); box-shadow: inset 0 0 0 1px rgba(255, 122, 69, 0.45); }
@@ -675,6 +678,12 @@ svg.lucide-loader-circle { animation: spin 0.9s linear infinite; }
   color: var(--code-plain); font-family: var(--font-mono); font-size: 12px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .tool-output { margin: 0 10px 10px; color: var(--text-secondary); }
+/* « Calculer » (run_python) : le code exécuté, puis ce qu'il a donné */
+.tool-calc { display: flex; flex-direction: column; gap: 6px; padding: 0 10px 10px; }
+.tool-calc .tool-preview, .tool-calc .tool-output { margin: 0; }
+.tool-calc-label { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 500; color: var(--text-tertiary); text-transform: uppercase; letter-spacing: 0.04em; }
+.tool-calc-label .spacer { flex: 1; }
+.tool-calc-label .caption { text-transform: none; letter-spacing: 0; font-weight: 400; }
 .tool-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .tool-image { display: block; max-width: calc(100% - 20px); max-height: 280px; margin: 0 10px 10px; border-radius: 8px; box-shadow: 0 0 0 1px var(--border-default); }
 /* Page vue par l'IA (web_view) : miniature de la capture (cliquable : visionneuse), titre, adresse, écran */

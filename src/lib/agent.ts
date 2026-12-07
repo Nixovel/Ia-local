@@ -6,7 +6,7 @@ export type ToolName =
   | 'set_working_dir' | 'run_command' | 'read_file' | 'write_file' | 'list_dir' | 'open' | 'screenshot' | 'applescript'
   | 'system_info' | 'install_model' | 'web_search' | 'web_fetch' | 'web_view' | 'weather'
   | 'lab_run' | 'lab_write_file' | 'lab_read_file' | 'lab_screenshot' | 'lab_copy_in' | 'android_adb' | 'build_exe'
-  | 'vpn'
+  | 'vpn' | 'run_python'
 /** `page` : adresse finale et titre d'une page vue avec web_view (affichés sous sa capture). */
 export type ToolResult = { ok: boolean; output: string; image?: string; cwd?: string; page?: { url: string; titre: string } }
 export type AgentInfo = { token: string; home: string; platform: string; arch?: string; shell: string }
@@ -123,7 +123,20 @@ export const LAB_TOOLS: OutilApi[] = [
 ]
 export const LAB_TOOL_NAMES = new Set<string>(LAB_TOOLS.map((t) => t.function.name))
 
-export const TOOL_NAMES = new Set<string>([...TOOLS, ...WEB_TOOLS, ...LAB_TOOLS].map((t) => t.function.name))
+/**
+ * « Calculer » : Python exécuté dans un bac à sable (agent/calcul.ts). Proposé avec les modes Agent et Web, et dès qu'une
+ * demande contient un calcul, des maths, des dates ou des données (intent.wantsCalc ; la conversation le garde ensuite).
+ * Sans validation là où l'isolement est réel (macOS, Linux avec bwrap), avec validation ailleurs (Windows).
+ */
+export const CALC_TOOLS: OutilApi[] = [
+  fn('run_python', "Calculer : exécute un court programme Python 3 (bibliothèque standard seulement : math, fractions, decimal, statistics, datetime, zoneinfo, itertools, collections, json, re, random…) isolé du réseau et des fichiers de l'utilisateur quand l'ordinateur le permet (sinon l'utilisateur valide chaque calcul), et renvoie ce qu'il imprime, la valeur de sa dernière expression et ses erreurs. Pour tout calcul non trivial : arithmétique, pourcentages, dates et durées, conversions, statistiques, combinatoire, comptage de lettres ou de mots, analyse de données.", {
+    code: { type: 'string', description: "Le programme complet. Imprime les résultats avec print(), ou termine par l'expression dont tu veux la valeur. Pas de saisie au clavier (input), pas de réseau, pas de fichiers de l'utilisateur." },
+    timeout: { type: 'number', description: 'Durée maximale en secondes (facultatif : 10 par défaut, 60 au plus)' },
+  }, ['code']),
+]
+export const CALC_TOOL_NAMES = new Set<string>(CALC_TOOLS.map((t) => t.function.name))
+
+export const TOOL_NAMES = new Set<string>([...TOOLS, ...WEB_TOOLS, ...LAB_TOOLS, ...CALC_TOOLS].map((t) => t.function.name))
 
 /** Outils exécutés dans l'interface (pas par le pont local). */
 export const CLIENT_TOOLS = new Set(['system_info', 'install_model', ...WEB_TOOL_NAMES])
@@ -150,6 +163,24 @@ export function agentInfo(): Promise<AgentInfo> {
 /** Le serveur a redémarré (nouveau jeton) : la prochaine requête redemande le jeton. */
 export const resetAgentInfo = () => {
   infoPromise = null
+  calculPromise = null
+}
+
+/** État de l'outil « Calculer » (agent/calcul.ts) : Python trouvé, isolé ou non. Lu une fois par session. */
+export type CalculInfo = { disponible: boolean; isole: boolean; moyen: string | null; python: string | null; version: string | null; raison: string }
+let calculPromise: Promise<CalculInfo> | null = null
+export function calculInfo(): Promise<CalculInfo> {
+  calculPromise ??= agentInfo()
+    .then((info) => fetch('/agent/calcul', { cache: 'no-store', headers: { 'x-lumen-token': info.token } }))
+    .then((r) => {
+      if (!r.ok) throw new Error(`État de l'outil Calculer indisponible (${r.status})`)
+      return r.json() as Promise<CalculInfo>
+    })
+    .catch((e) => {
+      calculPromise = null
+      throw e
+    })
+  return calculPromise
 }
 
 export async function callTool(name: string, args: Record<string, unknown>, cwd: string, retry = true): Promise<ToolResult> {
@@ -179,9 +210,13 @@ const resolvePath = (p: string, cwd: string, home: string) => {
   return '/' + parts.join('/')
 }
 
-/** La lecture dans le dossier de travail passe sans demander ; tout le reste demande une validation. */
-export function needsApproval(name: string, args: Record<string, unknown>, cwd: string, home: string, allowed: string[]): boolean {
+/**
+ * La lecture dans le dossier de travail passe sans demander ; tout le reste demande une validation. `calculIsole` : le
+ * Python de « Calculer » tourne dans un vrai bac à sable (sinon il a accès aux fichiers : validation, comme run_command).
+ */
+export function needsApproval(name: string, args: Record<string, unknown>, cwd: string, home: string, allowed: string[], calculIsole = false): boolean {
   if (allowed.includes(name) || NO_APPROVAL.has(name)) return false
+  if (name === 'run_python') return !calculIsole
   // VPN : seul le lancement (ou le changement de pays) modifie les réglages réseau du Mac. Arrêter remet tout comme avant.
   if (name === 'vpn') return args.action === 'connect'
   if (!READ_ONLY.has(name)) return true
@@ -247,6 +282,21 @@ export function webSystemPrompt(city: string, vision = false): string {
     "- Une page refusée (adresse locale ou privée, vérification anti-robots, téléchargement) : dis-le simplement, n'essaie pas de contourner, cherche une autre source.",
     '- Réponds à partir des résultats, sans rien inventer, et cite tes sources en liens Markdown [titre](url).',
     "- Pour une question générale que tu connais bien, réponds directement, sans outil.",
+  ].join('\n')
+}
+
+/**
+ * Consignes de l'outil « Calculer » (run_python). `isole` : bac à sable réel ; sinon l'utilisateur valide chaque calcul.
+ * Ne dépend que de la machine (pas de la demande) : les consignes restent identiques d'un message à l'autre.
+ */
+export function calcSystemPrompt(isole: boolean): string {
+  return [
+    "Tu disposes de l'outil run_python (« Calculer ») : il exécute du Python 3 (bibliothèque standard) et te renvoie le résultat exact.",
+    "- Pour TOUT calcul non trivial, appelle run_python au lieu de calculer de tête : opérations sur des nombres à plusieurs chiffres, pourcentages, intérêts, conversions d'unités, dates et durées (jours entre deux dates, jour de la semaine, âge), statistiques, probabilités, combinatoire, comptage de lettres ou de mots, tri ou analyse de données.",
+    "- Écris un programme court et lisible qui imprime le résultat (print) ou se termine par l'expression voulue. Utilise fractions ou decimal quand l'exactitude compte, datetime pour les dates (la date du jour est dans les « Repères » du dernier message).",
+    "- Vérifie avant de répondre : relis l'énoncé, contrôle l'ordre de grandeur, et si le résultat te surprend, recalcule-le autrement (deuxième méthode, ou un contrôle dans le même programme). En cas d'erreur, corrige le programme et relance.",
+    `- Le programme n'a ni réseau, ni accès aux fichiers de l'utilisateur, ni saisie au clavier, et 10 s au plus (timeout jusqu'à 60).${isole ? '' : " Sur cet ordinateur, il n'est pas isolé : l'utilisateur valide chaque calcul ; n'y mets que du calcul."}`,
+    "- Donne ensuite la réponse clairement, avec le résultat obtenu ; ne recopie pas tout le code sauf si on te le demande.",
   ].join('\n')
 }
 

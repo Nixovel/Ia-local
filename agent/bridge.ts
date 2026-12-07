@@ -24,6 +24,7 @@ import { lirePage, routeWeb } from './web'
 import { routeVoirPage } from './navigateur'
 import { BIBLIOTHEQUE, enClair, lumenInstalle, MOTEUR_PY, placeLibre } from './bibliotheque'
 import { routeDonnees } from './donnees'
+import { calculer, etatCalcul } from './calcul'
 
 const TOKEN = randomBytes(24).toString('hex')
 const MAX_OUT = 20_000
@@ -216,6 +217,9 @@ async function runTool(name: string, a: Record<string, unknown>, cwd: string): P
     }
     case 'fetch_url':
       return lirePage(str('url')).then((p) => ({ ok: p.ok, output: p.output })) // agent/web.ts : adresses locales et privées refusées
+    // « Calculer » : Python dans un bac à sable (agent/calcul.ts) ; ni le dossier de travail ni le shell ne servent
+    case 'run_python':
+      return calculer(a)
     default:
       // Compilateur .exe (agent/exe.ts) et labos isolés (agent/lab.ts)
       if (name === 'build_exe') return buildExe(a)
@@ -506,6 +510,11 @@ const handler: Connect.NextHandleFunction = async (req, res, next) => {
       const script = fileURLToPath(new URL('../scripts/doctor.mjs', import.meta.url))
       const r = await run(process.execPath, [script], { cwd: path.dirname(path.dirname(script)), timeout: 200_000 })
       return send(res, 200, { ok: r.code === 0, output: r.out.replace(/\x1b\[[0-9;]*m/g, '').trim() })
+    }
+    // Outil « Calculer » : Python trouvé ? isolé (sinon l'interface demande une validation à chaque calcul) ?
+    if (req.url === '/agent/calcul' && req.method === 'GET') {
+      if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })
+      return send(res, 200, await etatCalcul())
     }
     if (req.url === '/agent/usage' && req.method === 'GET') {
       if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })

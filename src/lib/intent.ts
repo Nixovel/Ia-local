@@ -47,3 +47,108 @@ const GO_ON = /(?:^|[^\p{L}])(?:continue[rsz]?|reprends?|poursui[st]|vas[- ]?y|r
 /** Une question (où en est la tâche, pourquoi…) sans demande d'action ni de reprise : elle appelle d'abord une réponse. */
 export const asksForUpdate = (text: string) =>
   (text.includes('?') || UPDATE.test(text)) && !GO_ON.test(text) && !wantsAction(text) && !wantsLab(text) && !wantsWeb(text)
+
+// ---------- Calculs, maths, dates et données : l'outil « Calculer » (run_python) s'active tout seul ----------
+// Le texte est d'abord normalisé (minuscules, accents retirés, apostrophes droites) : les motifs s'écrivent sans accents.
+// Les blocs de code ``` sont retirés avant de chercher des opérations : « x = 3 * 4 » dans un code à expliquer n'est pas
+// une demande de calcul. Ces motifs servent aussi au niveau de réflexion automatique (lib/reflexion.ts).
+
+/** Minuscules, sans accents ni ligatures, apostrophes simplifiées. */
+export const normaliser = (s: string) =>
+  s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[’‘`´]/g, "'").replace(/œ/g, 'oe').replace(/æ/g, 'ae')
+
+/** Le texte sans ses blocs de code (```…```, même non refermé). */
+export const sansCode = (s: string) => s.replace(/```[\s\S]*?(?:```|$)/g, ' ')
+
+/** Motif de mots entiers sur du texte normalisé (lettres et chiffres comptent comme des lettres de mot). */
+export const mots = (corps: string | string[]) =>
+  new RegExp(`(?:^|[^\\p{L}\\d])(?:${Array.isArray(corps) ? corps.join('|') : corps})(?=$|[^\\p{L}\\d])`, 'u')
+
+// Opérations entre deux nombres : « 347 × 892 », « 2^100 », « 3**4 ». « - », « / », « x » et « : » sont ambigus
+// (dates, années, résolutions d'écran, heures) : ils ne comptent qu'avec un signe de calcul dans la phrase.
+const OP_FORT = /\d\s*(?:\*\*|[+*×÷^])\s*\(?\s*-?\d/u
+const OP_FAIBLE = /\d\s*[-/x:]\s*\(?\s*\d/u
+const OP_MOTS =
+  /\d\s+(?:fois|multiplie par|divise par|plus|moins|puissance|times|multiplied by|divided by|minus|plus|to the power of|modulo|mod)\s+-?\d/u
+const INDICE_CALCUL = mots(["combien", 'font', 'fait', 'vaut', 'valent', 'egale?', 'resultat', "what(?:'s| is)", 'how much', 'equals?'])
+/** Opération chiffrée (« 347 × 892 », « 15 times 23 », « 12 / 4 = ? ») : les blocs de code doivent déjà être retirés. */
+export const operationChiffree = (t: string) =>
+  OP_FORT.test(t) || OP_MOTS.test(t) || (OP_FAIBLE.test(t) && (INDICE_CALCUL.test(t) || t.includes('=')))
+
+const CALCUL = mots([
+  'calcul(?!atrice)\\w*', 'recalcul\\w*', 'compute[sd]?', 'computing', 'calculat(?:e[sd]?|ing|ions?)',
+  'equations?', 'inequations?', 'integrales?', 'integrals?', 'derivees?', 'deriver', 'derivatives?', 'primitives? (?:de|d\')',
+  "limites? (?:quand|en l'infini|en [+-]|d(?:e|'une) (?:la )?(?:fonction|suite))", 'factorielles?', 'factorials?', 'pgcd', 'ppcm', 'gcd', 'lcm',
+  'modulo', 'nombres? premiers?', 'prime numbers?', 'racines? (?:carrees?|cubiques?|de \\d)', 'square roots?', 'logarithmes?', 'exponentielles?',
+  'probabilites?', 'probabilit(?:y|ies)', 'combinatoires?', 'denombre\\w*', 'pourcentages?', 'percent(?:age)?s?', 'interets? composes?',
+  'compound interest', "taux d'(?:interet|evolution)", 'moyennes? (?:de|des|du|ponderee|geometrique|harmonique)', 'average of', 'medianes?',
+  'medians?', 'ecarts?[- ]types?', 'standard deviation', 'variances?', 'statistiques?', 'statistics?', 'regression lineaire', 'linear regression',
+  'correlations?', 'matrices?', 'vecteurs?', 'vectors?', 'trigonometr\\w*', 'cosinus', "sinus (?:de|d'|du)", 'theoremes?', 'theorems?',
+  'maths?', 'mathematiques?', 'mathematics?', 'algebre', 'algebra', 'arithmetique', 'somme (?:de|des|du)', 'sum of',
+  'produit (?:scalaire|vectoriel|en croix)', 'divisibles?', 'diviseurs?', 'pythagore', 'hypotenuse', 'regle de trois', 'imc', 'bmi',
+  'indice de masse corporelle', 'body mass index', '\\d+ (?:est|is)(?:-il)? (?:un nombre |a )?(?:premier|prime)',
+])
+// Géométrie chiffrée : « l'aire d'un cercle de rayon 3 », pas « le périmètre du projet »
+const GEOMETRIE = mots(['aire', 'perimetre', 'volume', 'surface', 'diagonale', 'rayon', 'diametre', 'circonference', 'area', 'perimeter', 'radius'])
+// Pourcentage appliqué : « 15 % de 2 340 », « 17% of 4,560 »
+const POURCENT = /\d\s?%\s*(?:de|d'|du|des|of|sur)(?![\p{L}])/u
+// Dates et durées : « combien de jours entre… », « quel jour de la semaine… », « quel âge aura… »
+const DUREE = mots("combien (?:de|d') ?(?:jours|semaines|mois|annees|ans|heures|minutes|secondes)|how many (?:days|weeks|months|years|hours|minutes|seconds)")
+const REPERE_DUREE = mots(['entre', 'avant', 'apres', 'depuis', "jusqu'?(?:a|au|en)?", 'separent', 'reste-t-il', 'il reste', 'until', 'before', 'after', 'since', 'between', 'left'])
+const DATES = mots([
+  'quel jour (?:de la semaine|etait|sera|serons|serait|tombe|tombait|tombera|on sera|on etait)',
+  "quelle date (?:sera|serons|etait|tombe|tombera|tombait|dans|il y a)", 'quel age (?:aura|avait|a|aurait|aurai)',
+  'what day of the week', 'days? between', 'jours? (?:entre|separent)', 'how old will',
+  'quelle heure (?:sera|serait|etait)', 'what time will it be',
+])
+// Conversions d'unités chiffrées, posées en question : « 72 °F en Celsius ? », « 5 miles en km »
+const CONVERSION =
+  /\d\s*(?:°\s*[cf]|degres?|km\/h|mph|km|kg|lbs?|livres?|miles?|pieds?|feet|foot|pouces?|inch(?:es)?|litres?|gallons?|onces?|oz|m2|m²|m3|cm|mm|kcal|calories?|euros?|dollars?|\$|€|£)(?![\p{L}]).*(?:^|[^\p{L}])(?:en|in|to|vers)(?![\p{L}])/u
+const QUESTION_CONVERSION = /\?|convert|combien|equiva|ca fait|how many|how much|what is|=/u
+const CONVERTIR = mots('convert\\w*|conversion')
+// Compter des lettres, des mots, des façons… : « combien de r dans strawberry », « how many r's »
+const COMPTAGE = mots([
+  "combien (?:de |d')(?:lettres?|mots?|fois|caracteres?|syllabes?|voyelles?|consonnes?|chiffres?|occurrences?|carres?|triangles?|rectangles?|cercles?|cubes?|segments?|facons?|manieres?|combinaisons?|possibilites?|chemins?|solutions?|diviseurs?|zeros?|anagrammes?|tirages?|nombres?|entiers?)",
+  'combien de\\s+(?:la lettre\\s+)?["\'«]?\\s?[a-z]\\s?["\'»]?\\s+(?:dans|y a|il y)',
+  'compte[rsz]?\\s+(?:le nombre|les|combien|chaque|toutes?|tous)', "nombre (?:de|d') ?(?:lettres|mots|caracteres|voyelles|consonnes|syllabes|occurrences)",
+  "how many (?:times|letters?|words?|characters?|vowels?|consonants?|syllables?|digits?|ways|combinations|squares|triangles|[a-z](?:'?s)?)",
+  'count (?:the|how|all|every|each)', 'number of (?:letters|words|characters|vowels|ways|occurrences)',
+])
+// Problème chiffré : au moins deux nombres et une question de calcul (« combien m'en reste-t-il ? », « quelle distance… »)
+const QUESTION_CHIFFREE = mots([
+  'combien', 'reste-t-il', 'en reste', 'how many', 'how much', 'how long', 'how far', 'what is the total',
+  "quel(?:le)?s? (?:est|sont|sera|seront|serait) (?:la |le |l'|les )?(?:distance|vitesse|duree|surface|aire|volume|quantite|somme|total|valeur|moyenne|prix total|reste|resultat|benefice|cout total|part)",
+  'quelle (?:distance|vitesse|duree|somme|part|quantite)', 'partage\\w*', 'repartir|repartis|repartition', 'au prorata',
+])
+const MOTS_NOMBRES =
+  /(?:^|[^\p{L}])(?:deux|trois|quatre|cinq|six|sept|huit|neuf|dix|onze|douze|quinze|vingt|trente|cent|mille|moitie|tiers|quart|double|triple|two|three|four|five|seven|eight|nine|ten|twelve|twenty|hundred|thousand|half|third|quarter|twice)(?=$|[^\p{L}])/gu
+/** Nombres écrits en chiffres ou en lettres (« un » et « une », articles, ne comptent pas). */
+export const nombresDans = (t: string) => (t.match(/\d+(?:[.,]\d+)*/g)?.length ?? 0) + (t.match(MOTS_NOMBRES)?.length ?? 0)
+// Comparer des nombres : « le plus grand : 9.11 ou 9.9 ? » (« 2^100 ou 10^30 » est déjà une opération)
+const COMPARAISON = mots(['plus grand', 'plus petit', 'plus eleve', 'superieure?', 'inferieure?', 'bigger', 'larger', 'greater', 'smaller'])
+// Données : tableaux de chiffres, CSV, statistiques
+const DONNEES = mots(['donnees chiffrees', 'tableau de (?:chiffres|valeurs|donnees|nombres)', 'csv', 'tsv', 'tableur', 'jeu de donnees', 'dataset', 'series? de (?:nombres|valeurs|mesures)'])
+const FICHIER_DONNEES = /\.(?:csv|tsv|json|xlsx?|ods|dat)$/i
+
+/**
+ * La demande contient un calcul, des maths, des dates à calculer, un comptage ou des données ? Rend la raison (affichée,
+ * et reprise par le niveau de réflexion), ou null. `fichiers` : noms des pièces jointes (un .csv compte comme données).
+ */
+export function calcReason(text: string, fichiers: string[] = []): string | null {
+  const t = normaliser(sansCode(text))
+  if (!t.trim() && !fichiers.length) return null
+  const n = nombresDans(t)
+  if (operationChiffree(t)) return 'calcul'
+  if (DATES.test(t) || (DUREE.test(t) && (/\d/.test(t) || REPERE_DUREE.test(t)))) return 'dates'
+  if (COMPTAGE.test(t)) return 'comptage'
+  if (POURCENT.test(t) || CALCUL.test(t)) return 'calcul'
+  if (n >= 2 && /\d/.test(t) && COMPARAISON.test(t)) return 'comparaison de nombres'
+  if (n >= 2 && QUESTION_CHIFFREE.test(t)) return 'problème chiffré'
+  if ((CONVERSION.test(t) && QUESTION_CONVERSION.test(t)) || (CONVERTIR.test(t) && /\d/.test(t))) return 'conversion'
+  if (GEOMETRIE.test(t) && /\d/.test(t) && QUESTION_CONVERSION.test(t)) return 'calcul'
+  if (DONNEES.test(t) || fichiers.some((f) => FICHIER_DONNEES.test(f))) return 'données'
+  return null
+}
+
+/** L'outil « Calculer » (Python isolé) servirait-il ? Calcul, maths, dates, comptage ou données. */
+export const wantsCalc = (text: string, fichiers: string[] = []) => calcReason(text, fichiers) !== null

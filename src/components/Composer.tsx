@@ -4,20 +4,21 @@ import { ArrowUp, AudioLines, Bot, Brain, ChevronDown, Clock, FileCode, FlaskCon
 import { agentInfo } from '../lib/agent'
 import { detectTask, strengthInfo, suggestModel } from '../lib/strengths'
 import { thinkModeOf, toast, useStore, type ThinkMode } from '../store'
-import { addFiles, addScreenCapture, backToDraft, prewarm, send, shouldThink, stop } from '../chat'
+import { addFiles, addScreenCapture, backToDraft, jugerMessage, prewarm, send, stop } from '../chat'
 import { queuedFor, unqueue, useQueue } from '../lib/queue'
 import { wantsHostAction, wantsLab, wantsWeb } from '../lib/intent'
 import { useLabScreen } from '../lib/labScreen'
 import { startConversation } from '../voice/conversation'
 import { prettyName, supportsThinking, supportsTools, supportsVision } from '../lib/models'
 import { formatBytes } from '../lib/format'
+import { LIBELLE_NIVEAU, niveauSelonMode } from '../lib/reflexion'
 import { IconButton, StatusDot } from './ui'
 import { ModelPicker } from './ModelPicker'
 
 const NEXT_THINK: Record<ThinkMode, ThinkMode> = { auto: 'on', on: 'off', off: 'auto' }
 const THINK_LABEL: Record<ThinkMode, string> = { auto: 'Réflexion auto', on: 'Réflexion', off: 'Sans réflexion' }
 const THINK_HINT: Record<ThinkMode, string> = {
-  auto: 'Auto : le modèle réfléchit seulement pour les demandes complexes. Cliquer pour toujours réfléchir.',
+  auto: 'Auto : Lumen juge chaque demande et choisit le niveau de réflexion (aucune, moyenne, poussée). Cliquer pour toujours réfléchir.',
   on: 'Le modèle réfléchit avant chaque réponse. Cliquer pour désactiver.',
   off: 'Réponses directes, sans réflexion. Cliquer pour revenir en auto.',
 }
@@ -90,14 +91,17 @@ export function Composer({ placeholder, autoFocus }: { placeholder: string; auto
       lab: wantsLab(draft.text),
       action: wantsHostAction(draft.text, watchingLab) && !wantsLab(draft.text),
       web: wantsWeb(draft.text),
-      think: !!draft.text.trim() && shouldThink({ id: '', role: 'user', content: draft.text, attachments: draft.attachments, createdAt: 0 }),
+      // Niveau de réflexion jugé pour ce brouillon (aucune, moyenne, poussée) et pourquoi : affiché sur la puce
+      reflexion: draft.text.trim() || draft.attachments.length ? jugerMessage({ content: draft.text, attachments: draft.attachments }) : null,
     }),
     [draft.text, draft.attachments, watchingLab],
   )
   const autoAgent = autoTools && tools && !agentMode && intent.action
   const autoWeb = autoTools && tools && !webSearch && intent.web
   const autoLab = autoTools && tools && !labMode && intent.lab
-  const autoThink = think === 'auto' && intent.think
+  // Niveau qui partira avec ce brouillon (le réglage passe avant : « toujours » au moins moyen, « jamais » aucun)
+  const niveau = intent.reflexion ? niveauSelonMode(think, intent.reflexion.niveau) : null
+  const autoThink = think === 'auto' && !!niveau && niveau !== 'aucune'
   // Option « activer tout seul » coupée : on propose seulement d'activer l'Agent
   const [agentHintOff, setAgentHintOff] = useState(false)
   const showAgentHint = !autoTools && intent.action && !agentMode && tools && !streaming && !agentHintOff
@@ -333,10 +337,22 @@ export function Composer({ placeholder, autoFocus }: { placeholder: string; auto
             type="button"
             className={`toggle-chip is-${think}${autoThink ? ' will-on' : ''}`}
             onClick={() => updateSettings(selected, { think: NEXT_THINK[think] })}
-            title={autoThink ? 'Votre demande demande de la réflexion : le modèle réfléchira avant de répondre.' : THINK_HINT[think]}
+            title={
+              think === 'auto' && niveau && intent.reflexion
+                ? niveau === 'aucune'
+                  ? `Demande simple (${intent.reflexion.raison}) : réponse directe, sans réflexion. Cliquer pour toujours réfléchir.`
+                  : `${niveau === 'poussee' ? 'Demande difficile' : 'Demande à réfléchir'} (${intent.reflexion.raison}) : réflexion ${LIBELLE_NIVEAU[niveau]}${niveau === 'poussee' ? ', avec vérification du résultat' : ''}. Cliquer pour toujours réfléchir.`
+                : THINK_HINT[think]
+            }
           >
             <Brain size={14} strokeWidth={1.6} />
             {THINK_LABEL[think]}
+            {/* Niveau choisi par Lumen pour ce brouillon, discret : « · moyenne », « · poussée » */}
+            {think !== 'off' && niveau && niveau !== 'aucune' && (
+              <span className={`think-level lvl-${niveau}`} aria-label={`niveau ${LIBELLE_NIVEAU[niveau]}`}>
+                · {LIBELLE_NIVEAU[niveau]}
+              </span>
+            )}
           </button>
         )}
         <span className="vdivider" />

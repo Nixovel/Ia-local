@@ -882,7 +882,7 @@ const MEMORY = [
 
 const THINK_LEVELS: Level<'off' | 'auto' | 'on'>[] = [
   { id: 'off', label: 'Rapide', icon: Zap, hint: 'Répond tout de suite, sans réfléchir avant.' },
-  { id: 'auto', label: 'Auto', icon: Lightbulb, hint: 'Réfléchit seulement quand la demande est complexe (code, images, « pourquoi »…).' },
+  { id: 'auto', label: 'Auto', icon: Lightbulb, hint: 'Lumen juge chaque demande : pas de réflexion pour « salut », moyenne pour expliquer ou rédiger, poussée (avec vérification) pour calculer, compter, déboguer ou planifier.' },
   { id: 'on', label: 'Approfondie', icon: Brain, hint: 'Réfléchit avant chaque réponse. Plus juste, mais plus lent.' },
 ]
 
@@ -1075,7 +1075,7 @@ function SettingsPanel({ name }: { name: string }) {
                 </button>
               ))}
             </div>
-            <span className="caption muted">Auto : réfléchit seulement pour les questions complexes, le code et les images.</span>
+            <span className="caption muted">Auto : Lumen choisit le niveau à chaque demande (aucune, moyenne, poussée pour les calculs, la logique et le débogage).</span>
           </div>
         )}
         <Toggle label="Garder en mémoire" desc="Ne jamais décharger ce modèle de la VRAM" on={st.keepLoaded} onChange={(v) => set({ keepLoaded: v })} />

@@ -6,6 +6,7 @@ import { ollama, type ModelInfo, type RunningModel, type Versions } from './lib/
 import { isChatModel, resolveModel, retenirModeles } from './lib/models'
 import type { Strength } from './lib/strengths'
 import type { Variant } from './lib/hardware'
+import type { NiveauReflexion } from './lib/reflexion'
 import { DEFAULT_VOICE_PREFS, type VoicePrefs } from './voice/catalog'
 import { uid } from './lib/format'
 import { demarrerSauvegarde, sauvegarderServeur, type Donnees } from './lib/sauvegarde'
@@ -59,6 +60,12 @@ export type Message = {
   phase?: 'summarizing'
   /** Mémoire du modèle pleine : la carte propose de compacter ou de continuer (`ctx` : mémoire réelle, en jetons). */
   overflow?: { ctx: number }
+  /**
+   * Réflexion (lib/reflexion.ts). Message de l'utilisateur : niveau retenu à l'envoi ; « poussee » y joint la consigne
+   * de vérification (NOTE_POUSSEE), à chaque tour, pour que l'historique se réécrive à l'identique. Réponse : niveau
+   * avec lequel elle a été demandée (affiché en tête de sa réflexion).
+   */
+  reflexion?: NiveauReflexion
   createdAt: number
 }
 
@@ -80,6 +87,11 @@ export type Conversation = {
    * l'agent comprises), « trim » n'envoie que la fin qui tient (les plus anciens messages sont oubliés).
    */
   overflow?: 'compact' | 'trim'
+  /**
+   * Une demande de calcul, de maths, de dates ou de données y est passée : l'outil « Calculer » (run_python) reste
+   * proposé pour la suite de la conversation (outils identiques d'un message à l'autre : le moteur garde son cache).
+   */
+  calcul?: boolean
 }
 
 /** Projet : un espace qui regroupe des conversations, avec des consignes et des documents lus par le modèle. */
