@@ -20,6 +20,7 @@ import { AccesDistantSection } from './AccesDistant'
 import { PcDistantSection } from './PcDistant'
 import { ApiEnLigneSection } from './ApiEnLigne'
 import { autorisation, demanderAutorisation } from '../lib/notifications'
+import { ReglageRobot } from './Robot' // robot 3D : réglage du petit robot des conversations
 
 export function SettingsDialog() {
   const count = useStore((s) => s.order.length)
@@ -422,6 +423,9 @@ export function SettingsDialog() {
             <span className="caption muted">Analyse la machine et propose les modèles adaptés.</span>
           </div>
         </section>
+
+        {/* Robot 3D : petit robot des conversations (Robot.tsx) */}
+        <ReglageRobot />
 
         <section className="dialog-section">
           <span className="label">Diagnostic</span>

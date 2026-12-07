@@ -189,6 +189,7 @@ type Persisted = {
   souvenirs: Record<string, Souvenir>
   memoireActive: boolean // la mémoire est envoyée au modèle et il peut y écrire (activée par défaut)
   memoireEnLigne: boolean // aussi aux modèles en ligne (« api/… », chez un fournisseur) : coupé par défaut
+  robotMini: boolean // petit robot 3D pendant les conversations (components/Robot.tsx), affiché par défaut
 }
 
 export type State = Persisted & {
@@ -251,6 +252,7 @@ export type State = Persisted & {
   setNotifyDone: (on: boolean) => void
   setAutoStart: (on: boolean) => void
   setApproveAll: (on: boolean) => void
+  setRobotMini: (on: boolean) => void
   setVoicePrefs: (patch: Partial<VoicePrefs>) => void
   setModelStrengths: (model: string, list: Strength[] | null) => void
   onboardingOpen: boolean
@@ -277,6 +279,7 @@ const REGLAGES = [
   'selectedModel', 'modelSettings', 'sidebarOpen', 'agentMode', 'agentCwd', 'suggestModels', 'handoffMode', 'modelVariant',
   'webSearch', 'labMode', 'userCity', 'autoTools', 'approveAll', 'voice', 'modelStrengths', 'onboarded', 'notifyDone', 'autoStart',
   'memoireActive', 'memoireEnLigne',
+  'robotMini',
 ] as const satisfies readonly (keyof Persisted)[]
 const donneesDe = (s: Persisted): Donnees => ({
   conversations: s.conversations,
@@ -355,6 +358,7 @@ export const useStore = create<State>()(
       souvenirs: {},
       memoireActive: true,
       memoireEnLigne: false,
+      robotMini: true,
       onboardingOpen: false,
       lowMemory: false,
 
@@ -573,6 +577,7 @@ export const useStore = create<State>()(
       setNotifyDone: (notifyDone) => set({ notifyDone }),
       setAutoStart: (autoStart) => set({ autoStart }),
       setApproveAll: (approveAll) => set({ approveAll }),
+      setRobotMini: (robotMini) => set({ robotMini }),
       setVoicePrefs: (patch) => set((s) => ({ voice: { ...s.voice, ...patch } })),
       setModelStrengths: (model, list) =>
         set((s) => {
@@ -635,6 +640,7 @@ export const useStore = create<State>()(
         souvenirs: s.souvenirs,
         memoireActive: s.memoireActive,
         memoireEnLigne: s.memoireEnLigne,
+        robotMini: s.robotMini,
       }),
     },
   ),
