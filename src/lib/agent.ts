@@ -4,10 +4,11 @@ import type { OutilApi } from './ollama'
 
 export type ToolName =
   | 'set_working_dir' | 'run_command' | 'read_file' | 'write_file' | 'list_dir' | 'open' | 'screenshot' | 'applescript'
-  | 'system_info' | 'install_model' | 'web_search' | 'web_fetch' | 'weather'
+  | 'system_info' | 'install_model' | 'web_search' | 'web_fetch' | 'web_view' | 'weather'
   | 'lab_run' | 'lab_write_file' | 'lab_read_file' | 'lab_screenshot' | 'lab_copy_in' | 'android_adb' | 'build_exe'
   | 'vpn'
-export type ToolResult = { ok: boolean; output: string; image?: string; cwd?: string }
+/** `page` : adresse finale et titre d'une page vue avec web_view (affichés sous sa capture). */
+export type ToolResult = { ok: boolean; output: string; image?: string; cwd?: string; page?: { url: string; titre: string } }
 export type AgentInfo = { token: string; home: string; platform: string; arch?: string; shell: string }
 
 type Param = { type: string; description: string; enum?: string[] }
@@ -59,6 +60,11 @@ export const WEB_TOOLS: OutilApi[] = [
   }, ['query']),
   fn('web_fetch', "Lit le contenu texte d'une page web (par exemple un résultat de web_search) pour obtenir le détail.", {
     url: { type: 'string', description: 'Adresse complète de la page (https://…)' },
+  }, ['url']),
+  // agent/navigateur.ts : vrai navigateur sans interface, derrière le mandataire filtrant (adresses publiques seulement)
+  fn('web_view', "Ouvre une page web dans un vrai navigateur (JavaScript exécuté) et la regarde comme une personne : renvoie une capture de l'écran (1280 × 800), le titre, l'adresse finale, le texte visible à l'écran, le texte de la suite et les liens. Pour les pages construites par JavaScript, la mise en page, les images, graphiques ou cartes, ou quand web_fetch ne renvoie presque rien.", {
+    url: { type: 'string', description: 'Adresse complète de la page (https://…)' },
+    defiler: { type: 'number', description: "Nombre d'écrans à descendre depuis le haut de la page pour voir la suite (0 par défaut ; 1 = l'écran suivant, 2 = celui d'après…)" },
   }, ['url']),
   fn('weather', "Météo actuelle et prévisions (jusqu'à 7 jours) pour une ville. Sans ville, utilise celle de l'utilisateur.", {
     location: { type: 'string', description: 'Ville, éventuellement avec le pays : « Mulhouse » ou « Paris, France »' },
@@ -226,12 +232,19 @@ export function agentSystemPrompt(info: AgentInfo): string {
   ].join('\n')
 }
 
-/** Consignes quand la recherche Internet est activée (ville pour la météo ; la date arrive avec le dernier message, voir turnContext). */
-export function webSystemPrompt(city: string): string {
+/**
+ * Consignes quand la recherche Internet est activée (ville pour la météo ; la date arrive avec le dernier message, voir
+ * turnContext). `vision` : le modèle lit les images (il reçoit alors la capture de web_view, sinon seulement le texte).
+ */
+export function webSystemPrompt(city: string, vision = false): string {
   return [
     `Tu as accès à Internet grâce à des outils. La date du jour est rappelée au début du dernier message (« Repères »).${city ? ` L'utilisateur habite à ${city}.` : ''}`,
     "- Météo : appelle weather (sans ville, celle de l'utilisateur ; si elle est inconnue, demande-la).",
     "- Actualité, faits récents, prix, horaires, ou toute information dont tu n'es pas sûr : appelle web_search, puis web_fetch pour lire une page si les extraits ne suffisent pas.",
+    vision
+      ? "- Pour VOIR une page comme une personne (page construite par JavaScript, mise en page, image, graphique, carte, ou quand web_fetch ne renvoie presque rien, ou si l'utilisateur te demande de regarder un site) : appelle web_view. Tu reçois une capture de l'écran : regarde-la vraiment et décris ce qu'elle montre, sans rien inventer. defiler=1, 2… pour voir la suite de la page. web_fetch reste plus rapide pour lire un simple article."
+      : "- Page construite par JavaScript, ou web_fetch qui ne renvoie presque rien : appelle web_view (navigateur réel). Tu ne lis pas les images : tu n'en reçois que le texte visible et les liens ; ne prétends pas voir la page. defiler=1, 2… pour la suite.",
+    "- Une page refusée (adresse locale ou privée, vérification anti-robots, téléchargement) : dis-le simplement, n'essaie pas de contourner, cherche une autre source.",
     '- Réponds à partir des résultats, sans rien inventer, et cite tes sources en liens Markdown [titre](url).',
     "- Pour une question générale que tu connais bien, réponds directement, sans outil.",
   ].join('\n')

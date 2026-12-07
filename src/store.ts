@@ -33,6 +33,7 @@ export type ToolCall = {
   needsApproval?: boolean
   output?: string
   image?: string // capture d'écran (data URL)
+  page?: { url: string; titre: string } // web_view : adresse finale et titre de la page vue (affichés sous sa capture)
 }
 
 export type Message = {

@@ -42,6 +42,10 @@
  *   GET  /agent/web/reglages                                       → {cles: {brave, marginalia, mwmbl: booléens}, mwmbl: {mois, utilisees, limite}}
  *   POST /agent/web/reglages {"cles": {"brave": "…" | null, …}}    → idem ; les clés restent dans ~/.lumen/web.json (lu et
  *                                                                     écrit par l'utilisateur seul) et ne sont jamais renvoyées
+ *   POST /agent/web/view     {"url", "defiler"?}                   → hors de routeWeb : la page VUE dans un navigateur sans
+ *                                                                     interface (capture et texte visible), agent/navigateur.ts,
+ *                                                                     avec les mêmes garde-fous, appliqués par son mandataire
+ *                                                                     filtrant (agent/mandataire.ts)
  * Réglages (variables d'environnement ; les tests s'en servent) : LUMEN_ETAT_DIR (dossier de web.json, ~/.lumen),
  * LUMEN_BRAVE_CLE, LUMEN_MARGINALIA_CLE, LUMEN_MWMBL_CLE.
  * Tests hors ligne et banc réel de 20 questions : scripts/test-web.mjs.
@@ -1094,7 +1098,7 @@ export function adresseInterdite(ip: string): boolean {
   return v === 4 ? ipv4Interdite(x) : v === 6 ? ipv6Interdite(x) : true
 }
 
-const memeAdresse = (a: string, b: string) => {
+export const memeAdresse = (a: string, b: string) => {
   if (net.isIPv6(a) && net.isIPv6(b)) return ipv6EnNombre(a) === ipv6EnNombre(b)
   return a.replace(/^::ffff:/i, '') === b.replace(/^::ffff:/i, '')
 }
@@ -1146,8 +1150,12 @@ export type EchecPage = { ok: false; raison: RaisonEchec; output: string }
 
 const echec = (raison: RaisonEchec, output: string): EchecPage => ({ ok: false, raison, output })
 
-/** Ce qui ne passe pas avant même de résoudre le nom : protocole, identifiants, port, nom local. */
-function refusUrl(u: URL): EchecPage | null {
+/**
+ * Ce qui ne passe pas avant même de résoudre le nom : protocole, identifiants, port, nom local. Exporté (comme
+ * adresseVerifiee et memeAdresse) pour le mandataire filtrant de « Voir la page » (agent/mandataire.ts) : le navigateur
+ * sans interface suit EXACTEMENT les mêmes règles que lirePage.
+ */
+export function refusUrl(u: URL): EchecPage | null {
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return echec('url', 'Seules les adresses http(s) sont acceptées.')
   if (u.username || u.password) return echec('url', "Adresse refusée : elle contient un identifiant ou un mot de passe.")
   const port = u.port ? Number(u.port) : u.protocol === 'https:' ? 443 : 80
@@ -1159,10 +1167,10 @@ function refusUrl(u: URL): EchecPage | null {
   return null
 }
 
-const resoudreDns = async (hote: string): Promise<IpResolue[]> => lookup(hote, { all: true, verbatim: true })
+export const resoudreDns = async (hote: string): Promise<IpResolue[]> => lookup(hote, { all: true, verbatim: true })
 
 /** Adresse IP à laquelle se connecter : le nom est résolu une fois, et toutes ses adresses doivent être publiques. */
-async function adresseVerifiee(u: URL, resoudre: (h: string) => Promise<IpResolue[]>): Promise<IpResolue | EchecPage> {
+export async function adresseVerifiee(u: URL, resoudre: (h: string) => Promise<IpResolue[]>): Promise<IpResolue | EchecPage> {
   const hote = u.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '')
   const v = net.isIP(hote)
   if (v) return { address: hote, family: v }
@@ -1306,7 +1314,7 @@ function decoder(corps: Buffer, typeComplet: string): string {
 const defiAntiRobots = (r: ReponseHttp) =>
   r.entetes['cf-mitigated'] === 'challenge' ||
   ((r.statut === 403 || r.statut === 503 || r.statut === 429) && /cloudflare|ddos-guard|datadome|perimeterx|akamai|sucuri|incapsula/i.test(`${r.entetes.server ?? ''} ${r.entetes['x-datadome'] ? 'datadome' : ''} ${r.entetes['x-sucuri-id'] ? 'sucuri' : ''}`))
-const TITRE_DEFI = /^(just a moment|attention required|un instant|access denied|accès refusé|are you a robot|vérification|verifying you are human|captcha|ddos-guard)/i
+export const TITRE_DEFI = /^(just a moment|attention required|un instant|access denied|accès refusé|are you a robot|vérification|verifying you are human|captcha|ddos-guard)/i
 
 /** Lit une page web : voir l'en-tête du fichier (limites et refus). */
 export async function lirePage(adresse: string, options: OptionsPage = {}): Promise<Page | EchecPage> {

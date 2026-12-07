@@ -677,6 +677,23 @@ svg.lucide-loader-circle { animation: spin 0.9s linear infinite; }
 .tool-output { margin: 0 10px 10px; color: var(--text-secondary); }
 .tool-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .tool-image { display: block; max-width: calc(100% - 20px); max-height: 280px; margin: 0 10px 10px; border-radius: 8px; box-shadow: 0 0 0 1px var(--border-default); }
+/* Page vue par l'IA (web_view) : miniature de la capture (cliquable : visionneuse), titre, adresse, écran */
+.tool-page { display: flex; align-items: center; gap: 12px; padding: 0 10px 10px; }
+.tool-page-shot {
+  flex-shrink: 0; width: 192px; aspect-ratio: 16 / 10; padding: 0; border-radius: 8px; overflow: hidden; cursor: zoom-in;
+  background: var(--bg-elevated); box-shadow: 0 0 0 1px var(--border-default); transition: box-shadow 0.15s, transform 0.1s;
+}
+.tool-page-shot:hover { box-shadow: 0 0 0 1px var(--accent-border); }
+.tool-page-shot:active { transform: scale(0.98); }
+.tool-page-shot img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.tool-page-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.tool-page-title { font-size: 13px; font-weight: 500; color: var(--text-primary); }
+.tool-page-url { color: var(--text-secondary); text-decoration: none; }
+.tool-page-url:hover { color: var(--accent); text-decoration: underline; }
+@media (max-width: 560px) {
+  .tool-page { flex-direction: column; align-items: stretch; }
+  .tool-page-shot { width: 100%; }
+}
 .seg-text button { font-family: var(--font-sans); font-size: 12px; }
 .picker-anchor { position: relative; min-width: 0; flex: 0 1 auto; }
 .model-chip {

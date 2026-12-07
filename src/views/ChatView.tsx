@@ -23,6 +23,7 @@ import { VoiceDock } from '../components/VoiceDock'
 import { AUTHOR, REPO_URL } from '../lib/authorship'
 import { useVoice } from '../voice/state'
 import { ImageViewer } from '../components/ImageViewer'
+import { pageCaptures } from '../components/ToolCall'
 import { LabScreen } from '../components/LabScreen'
 import { useLabScreen } from '../lib/labScreen'
 import { Button, IconButton, Logo, StatusDot, useClickOutside } from '../components/ui'
@@ -37,8 +38,9 @@ export function ChatView() {
   const selected = useStore((s) => s.selectedModel)
   const messages = conv?.messages
   const files = useMemo(() => (messages ? conversationFiles(messages) : []), [messages])
+  // Images de la conversation : pièces jointes, et captures des pages vues par l'IA (web_view), agrandies d'un clic
   const images = useMemo(
-    () => (messages ? messages.flatMap((m) => (m.attachments ?? []).filter((a) => a.kind === 'image')) : []),
+    () => (messages ? messages.flatMap((m) => [...(m.attachments ?? []).filter((a) => a.kind === 'image'), ...pageCaptures(m)]) : []),
     [messages],
   )
   const [dragging, setDragging] = useState(false)

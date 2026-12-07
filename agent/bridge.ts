@@ -21,6 +21,7 @@ import { isLab, LAB_TOOL_NAMES, labAction, labInput, labScreen, labStatus, labTo
 import { buildExe } from './exe'
 import { vpnRoute, vpnTool } from './vpn'
 import { lirePage, routeWeb } from './web'
+import { routeVoirPage } from './navigateur'
 import { BIBLIOTHEQUE, enClair, lumenInstalle, MOTEUR_PY, placeLibre } from './bibliotheque'
 import { routeDonnees } from './donnees'
 
@@ -483,9 +484,11 @@ const handler: Connect.NextHandleFunction = async (req, res, next) => {
       if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })
       return vpnRoute(req, res, send, readBody)
     }
-    // Recherche web et lecture de pages sans compte (agent/web.ts)
+    // Recherche web et lecture de pages sans compte (agent/web.ts) ; « Voir la page » dans un navigateur sans interface,
+    // derrière le mandataire filtrant (agent/navigateur.ts, agent/mandataire.ts)
     if (req.url?.startsWith('/agent/web/')) {
       if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })
+      if (req.url === '/agent/web/view') return routeVoirPage(req, res, send, readBody)
       return routeWeb(req, res, send, readBody)
     }
     if (req.url === '/agent/system' && req.method === 'GET') {

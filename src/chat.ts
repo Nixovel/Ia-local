@@ -7,7 +7,7 @@ import {
   agentInfo, agentSystemPrompt, callTool, CLIENT_TOOLS, LAB_TOOL_NAMES, LAB_TOOLS, labSystemPrompt, needsApproval, parseTextToolCalls, TOOL_NAMES, TOOLS, turnContext, WEB_TOOL_NAMES, WEB_TOOLS, webSystemPrompt,
   type ToolResult,
 } from './lib/agent'
-import { weather, webFetch, webSearch } from './lib/web'
+import { weather, webFetch, webSearch, webView } from './lib/web'
 import { customToolDefs, dynamicKind, isDynamicTool, META_TOOLS, runCustomTool, runMetaTool, toolboxSystemPrompt } from './lib/toolbox'
 import {
   CATALOG, catalogueInstalle, CATEGORY_HINT, CATEGORY_LABEL, describeMachine, FIT_INFO, fetchHardware, fitMoteur, fitOf, fluidLimit, GiB, memoryGB, recommend, VARIANT_LABEL, variantOf, type Variant,
@@ -387,9 +387,10 @@ function buildMessages(msgs: Message[], system: string, vision: boolean, summary
           ? { tool_calls: calls.map((t) => ({ id: t.id, function: { name: t.name, arguments: old && compact >= 2 ? lightArgs(t.args) : t.args } })) }
           : {}),
       })
-      // Résultat de chaque outil (et la capture d'écran pour les modèles « Vision »)
+      // Résultat de chaque outil (et la capture d'écran ou de page web pour les modèles « Vision »). Mémoire allégée
+      // (compact) : les captures des étapes passées ne sont plus jointes, leur texte reste
       for (const t of calls) {
-        const image = vision && t.image ? [t.image.split(',')[1]] : undefined
+        const image = vision && t.image && !old ? [t.image.split(',')[1]] : undefined
         const output = t.output ?? (t.status === 'denied' ? "Refusé par l'utilisateur." : '')
         out.push({
           role: 'tool',
@@ -599,6 +600,7 @@ async function runClientTool(name: string, args: Record<string, unknown>): Promi
   }
   if (name === 'web_search') return webSearch(String(args.query ?? ''), Number(args.max_results) || 5)
   if (name === 'web_fetch') return webFetch(String(args.url ?? ''))
+  if (name === 'web_view') return webView(String(args.url ?? ''), Number(args.defiler) || 0)
   if (name === 'weather') return weather(String(args.location ?? '').trim() || useStore.getState().userCity, Number(args.days) || 3)
   if (name === 'install_model') {
     const demande = String(args.name ?? '').trim()
@@ -765,7 +767,7 @@ async function executeTools(convId: string, msgId: string, signal: AbortSignal) 
         : dyn ? await runCustomTool(call.name, call.args, cwd)
         : CLIENT_TOOLS.has(call.name) ? await runClientTool(call.name, call.args)
         : await callTool(call.name, call.args, cwd)
-      patch(call.id, { status: r.ok ? 'done' : 'error', output: r.output, ...(r.image ? { image: r.image } : {}) })
+      patch(call.id, { status: r.ok ? 'done' : 'error', output: r.output, ...(r.image ? { image: r.image } : {}), ...(r.page ? { page: r.page } : {}) })
       if (call.name === 'set_working_dir' && r.ok && r.cwd) {
         cwd = r.cwd
         useStore.getState().updateConversation(convId, { cwd })
@@ -826,7 +828,8 @@ async function promptSetup(
     }
   }
 
-  if (web) system = [system.trim(), webSystemPrompt(s.userCity)].filter(Boolean).join('\n\n')
+  // La consigne de web_view dépend de la vision du modèle : capture regardée, ou texte seul (voir webSystemPrompt)
+  if (web) system = [system.trim(), webSystemPrompt(s.userCity, supportsVision(info))].filter(Boolean).join('\n\n')
   // Labos isolés (Linux, Windows, Android) : l'IA y compile et teste pour de vrai
   const lab = want.lab && supportsTools(info)
   const bridgeInfo = agent || lab ? await agentInfo().catch(() => null) : null

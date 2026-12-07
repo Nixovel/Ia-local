@@ -40,6 +40,30 @@ export function webFetch(url: string): Promise<ToolResult> {
   return enOutil(pont('fetch', { url: url.trim() }))
 }
 
+// ---------- Voir une page (agent/navigateur.ts : navigateur sans interface, derrière le mandataire filtrant) ----------
+type ReponseVue = { ok?: boolean; output?: string; image?: string; url?: string; titre?: string }
+
+/**
+ * Capture de l'écran (JPEG, data URL) et texte visible. La capture est gardée avec l'appel d'outil : affichée en miniature
+ * dans le fil, et jointe au résultat pour les modèles qui lisent les images (src/chat.ts, buildMessages).
+ */
+export async function webView(url: string, defiler = 0): Promise<ToolResult> {
+  const u = url.trim()
+  if (!u) return { ok: false, output: 'Paramètre « url » manquant.' }
+  try {
+    const r = await pont<ReponseVue>('view', { url: u, defiler: Math.min(30, Math.max(0, Math.round(defiler) || 0)) })
+    const image = typeof r.image === 'string' && r.image.startsWith('data:image/jpeg;base64,') ? r.image : undefined
+    return {
+      ok: r.ok !== false,
+      output: String(r.output ?? ''),
+      ...(image ? { image } : {}),
+      ...(image || r.url ? { page: { url: String(r.url ?? u), titre: String(r.titre ?? '') } } : {}),
+    }
+  } catch (e) {
+    return { ok: false, output: `Navigateur de Lumen injoignable : ${(e as Error).message}` }
+  }
+}
+
 // ---------- Réglages (Réglages → Recherche Internet) : clés facultatives et quota de Mwmbl ----------
 export type CleWeb = 'brave' | 'marginalia' | 'mwmbl'
 export type ReglagesWeb = { cles: Record<CleWeb, boolean>; mwmbl: { mois: string; utilisees: number; limite: number } }

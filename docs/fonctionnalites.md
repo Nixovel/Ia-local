@@ -75,7 +75,14 @@ appelle lui-même :
 
 - `weather` : météo actuelle et prévisions sur 7 jours (Open-Meteo, gratuit, sans compte) ; ville par défaut réglable ;
 - `web_search` : recherche sur Internet ;
-- `web_fetch` : lecture d'une page (le pont local refuse les adresses locales et privées).
+- `web_fetch` : lecture d'une page (le pont local refuse les adresses locales et privées) ;
+- `web_view` (« Voir la page ») : la page ouverte dans un vrai navigateur sans interface (Chrome, Edge ou Chromium déjà
+  installé, JavaScript exécuté) ; le modèle reçoit une capture de l'écran (1280 × 800, regardée par les modèles
+  « Vision », miniature cliquable dans le fil), le titre, l'adresse finale et le texte visible, et peut défiler
+  (`defiler`). Tout le trafic de ce navigateur passe par un mandataire local filtrant (`agent/mandataire.ts`) qui
+  applique les règles de `web_fetch` : adresses publiques seulement, même pour les images, scripts et requêtes que la
+  page charge. Profil jetable, ni téléchargement, ni permission, ni extension ; un défi anti-robots est rapporté tel
+  quel. Code : `agent/navigateur.ts` ; tests : `node scripts/test-voir-page.mjs` (`--reel` pour de vraies pages).
 
 Il reçoit la date et l'heure, et cite ses sources. Les modèles restent locaux ; seules les recherches partent en ligne
 (l'interface l'indique : « Recherche web » au lieu de « Mode hors ligne »).

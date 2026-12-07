@@ -6,9 +6,10 @@
 const ACTION =
   /(?:^|[^\p{L}])(?:ouvr\w*|lance[rsz]?|ferme[rsz]?|quitte[rsz]?|d[ée]marre[rsz]?|ex[ée]cute[rsz]?|installe[rsz]?|d[ée]sinstalle[rsz]?|supprime[rsz]?|d[ée]place[rsz]?|renomme[rsz]?|copie[rsz]?\s+(?:le|les|ce)\s+fichier|range[rsz]?\s+(?:mes|le|les)|cr[ée]+e?r?\s+(?:un|le|des|une)\s+(?:dossier|fichier|projet)|travaille[rsz]?\s+dans|mets?\s+(?:de\s+la\s+|la\s+)?musique|capture\s+d['’]?[ée]cran|liste[rsz]?\s+(?:les\s+)?(?:fichiers|dossiers))(?=$|[^\p{L}])/iu
 
-// « cherche / recherche », météo, actualité, prix, horaires, résultats sportifs, « sur internet »…
+// « cherche / recherche », météo, actualité, prix, horaires, résultats sportifs, « sur internet »… ; une adresse
+// (https://…, www.…), « page web », « regarde ce site » : l'IA peut alors lire ou VOIR la page (web_fetch, web_view)
 const WEB =
-  /(?:^|[^\p{L}])(?:cherche[rsz]?|recherche[rsz]?|trouve[rsz]?[- ]moi|google|sur\s+(?:internet|le\s+web|le\s+net)|en\s+ligne|m[ée]t[ée]o|quel\s+temps|temp[ée]rature|pr[ée]visions?|actu(?:alit[ée]s?)?|news|derni[èe]res?\s+(?:nouvelles|infos)|aujourd['’]hui|cette\s+semaine|ce\s+week-?end|prix\s+(?:de|du|des)|combien\s+co[ûu]te|cours\s+(?:de|du)\s+(?:la\s+)?(?:bourse|bitcoin|l['’]action)|horaires?|score|r[ée]sultats?\s+(?:du|des|de\s+la)|qui\s+a\s+gagn[ée]|quand\s+sort|sortie\s+(?:de|du)|derni[èe]re\s+version)(?=$|[^\p{L}])/iu
+  /(?:^|[^\p{L}])(?:https?:\/\/\S+|www\.[\p{L}\d-]+\.\S+|pages?\s+(?:web|internet)|sites?\s+(?:web|internet)|(?:regarde|consulte|visite)[rsz]?\s+(?:la\s+page|le\s+site|cette\s+page|ce\s+site)|cherche[rsz]?|recherche[rsz]?|trouve[rsz]?[- ]moi|google|sur\s+(?:internet|le\s+web|le\s+net)|en\s+ligne|m[ée]t[ée]o|quel\s+temps|temp[ée]rature|pr[ée]visions?|actu(?:alit[ée]s?)?|news|derni[èe]res?\s+(?:nouvelles|infos)|aujourd['’]hui|cette\s+semaine|ce\s+week-?end|prix\s+(?:de|du|des)|combien\s+co[ûu]te|cours\s+(?:de|du)\s+(?:la\s+)?(?:bourse|bitcoin|l['’]action)|horaires?|score|r[ée]sultats?\s+(?:du|des|de\s+la)|qui\s+a\s+gagn[ée]|quand\s+sort|sortie\s+(?:de|du)|derni[èe]re\s+version)(?=$|[^\p{L}])/iu
 
 // « teste ce programme », « compile », « dans le labo », « sous Windows / Linux / Android », « .exe / .apk »…
 const LAB =

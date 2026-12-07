@@ -1,10 +1,10 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { useEffect, useState } from 'react'
 import {
-  AppWindow, Camera, Check, ChevronDown, CloudSun, Code, Cpu, Download, Eye, FilePen, FileText, FlaskConical, FolderInput, FolderOpen, Globe, LoaderCircle, Package, Search, ShieldCheck, ShieldOff, Smartphone, Terminal, Trash2, Wrench, X,
+  AppWindow, Camera, Check, ChevronDown, CloudSun, Code, Cpu, Download, Eye, FilePen, FileText, FlaskConical, FolderInput, FolderOpen, Globe, LoaderCircle, Package, ScanEye, Search, ShieldCheck, ShieldOff, Smartphone, Terminal, Trash2, Wrench, X,
   type LucideIcon,
 } from 'lucide-react'
-import { useStore, type ToolCall } from '../store'
+import { useStore, type Attachment, type Message, type ToolCall } from '../store'
 import { decideTool, HELD_TOOL } from '../chat'
 import { previewCustom, toolboxTools } from '../lib/toolbox'
 import { LAB_LABELS, labAction, type LabId } from '../lib/lab'
@@ -17,6 +17,7 @@ const META: Record<string, { label: string; icon: LucideIcon; detail: (a: Record
   install_model: { label: 'Installer un modèle', icon: Download, detail: (a) => String(a.name ?? '') },
   web_search: { label: 'Recherche web', icon: Search, detail: (a) => String(a.query ?? '') },
   web_fetch: { label: 'Lire une page', icon: Globe, detail: (a) => String(a.url ?? '') },
+  web_view: { label: 'Voir la page', icon: ScanEye, detail: (a) => `${String(a.url ?? '')}${Number(a.defiler) > 0 ? ` · écran ${Math.round(Number(a.defiler)) + 1}` : ''}` },
   weather: { label: 'Météo', icon: CloudSun, detail: (a) => String(a.location ?? '') || useStore.getState().userCity || 'votre ville' },
   run_command: { label: 'Commande', icon: Terminal, detail: (a) => String(a.command ?? '') },
   list_dir: { label: 'Lister un dossier', icon: FolderOpen, detail: (a) => String(a.path ?? '.') },
@@ -53,6 +54,63 @@ const META: Record<string, { label: string; icon: LucideIcon; detail: (a: Record
 }
 
 const EXE_LANG: Record<string, string> = { c: 'C', cpp: 'C++', csharp: 'C#', go: 'Go', rust: 'Rust', python: 'Python' }
+
+// ---------- Pages vues par l'IA (web_view) : capture en miniature, agrandie dans la visionneuse d'images
+
+const hoteDe = (url: string) => {
+  try {
+    return new URL(url).hostname
+  } catch {
+    return ''
+  }
+}
+
+/** Identifiant, dans la visionneuse d'images, de la capture d'une page vue (web_view). */
+export const captureId = (callId: string) => `outil-page-${callId}`
+
+/** Captures des pages vues par l'IA dans un message, comme des images de la conversation (visionneuse, barre du haut). */
+export function pageCaptures(m: Message): Attachment[] {
+  return (m.toolCalls ?? []).flatMap((c): Attachment[] =>
+    c.name === 'web_view' && c.image
+      ? [{
+          id: captureId(c.id),
+          kind: 'image',
+          name: `${c.page?.titre || hoteDe(c.page?.url ?? String(c.args.url ?? '')) || 'Page web'} (capture)`,
+          mime: 'image/jpeg',
+          size: Math.round(((c.image.length - c.image.indexOf(',') - 1) * 3) / 4),
+          dataUrl: c.image,
+          width: 1280, // agent/navigateur.ts : LARGEUR × HAUTEUR
+          height: 800,
+        }]
+      : [],
+  )
+}
+
+/** Miniature cliquable de la capture, titre, adresse finale (ouvrable dans le navigateur de l'utilisateur) et écran vu. */
+function PageVue({ call }: { call: ToolCall }) {
+  const openPanel = useStore((s) => s.openPanel)
+  const url = call.page?.url || String(call.args.url ?? '')
+  const lien = /^https?:\/\//i.test(url)
+  const ecran = /Écran (\d+) sur (\d+)/.exec(call.output ?? '')
+  return (
+    <div className="tool-page">
+      <button type="button" className="tool-page-shot" onClick={() => openPanel({ type: 'image', id: captureId(call.id) })} title="Agrandir la capture" aria-label="Agrandir la capture de la page">
+        <img src={call.image} alt={`Capture de la page ${call.page?.titre || url}`} loading="lazy" draggable={false} />
+      </button>
+      <div className="tool-page-info">
+        <span className="tool-page-title ellipsis" title={call.page?.titre || undefined}>{call.page?.titre || hoteDe(url) || 'Page sans titre'}</span>
+        {lien ? (
+          <a className="tool-page-url mono-sm ellipsis" href={url} target="_blank" rel="noreferrer noopener" title={`Ouvrir ${url} dans votre navigateur`}>
+            {url}
+          </a>
+        ) : (
+          <span className="tool-page-url mono-sm ellipsis">{url}</span>
+        )}
+        {ecran && <span className="caption muted">Écran {ecran[1]} sur {ecran[2]} · vu par l’IA dans un navigateur isolé</span>}
+      </div>
+    </div>
+  )
+}
 
 const isLabId = (x: string): x is LabId => x in LAB_LABELS
 function labName(a: Record<string, unknown>) {
@@ -170,7 +228,7 @@ export function ToolCallView({ call, msgId }: { call: ToolCall; msgId: string })
         </div>
       )}
 
-      {call.image && <img className="tool-image" src={call.image} alt="Capture d'écran prise par l'agent" />}
+      {call.name === 'web_view' && call.image ? <PageVue call={call} /> : call.image && <img className="tool-image" src={call.image} alt="Capture d'écran prise par l'agent" />}
       {open && call.output && <pre className="tool-output">{call.output}</pre>}
     </div>
   )
