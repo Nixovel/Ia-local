@@ -29,6 +29,8 @@ from .. import noyaux
 
 GROUPE, BITS = 64, 2          # Q2_0 = affine 2 bits, groupe 64 (docs/formats.md §2.7)
 SEUIL_TRI = 64                # nombre de paires (jeton, expert) à partir duquel on trie par expert
+ADOPTES = 8                   # segment de prompt : les experts de ses ADOPTES derniers jetons restent « chauds » (comme
+                              # modele.ADOPTES pour la lecture couche par couche)
 
 
 def _silu(x: mx.array) -> mx.array:
@@ -144,13 +146,16 @@ def moe(x: mx.array, p: dict, experts, l: int) -> mx.array:
         return _routes(x, experts, mx.array(places), mx.array(w), disp) + partage[0]
     union = np.unique(idx)                                     # triée
     place = np.searchsorted(union, idx)                        # (T, k) : emplacement dans l'union
+    # Segment de prompt (plus de NT_MAX jetons, lu « à la demande » : modele.SEUIL_COUCHE) : ses experts vont au bout
+    # froid du cache, sauf ceux de ses derniers jetons (ExpertsEnCache.places_de)
+    froid = {} if generation or not en_cache else {"froid": True, "chauds": set(np.unique(idx[-ADOPTES:]).tolist())}
     if generation or (en_cache and not q2_0):
         # Génération (et peu de jetons d'un format autre que Q2_0) : calcul direct dans l'arène du cache, par paires
         # (jeton, expert) ; places = numéro de place de chaque expert choisi.
-        places = np.asarray(experts.places_de(l, union.tolist()), dtype=np.int32)[place]
+        places = np.asarray(experts.places_de(l, union.tolist(), **froid), dtype=np.int32)[place]
         y = _routes(x, experts, mx.array(places), mx.array(w), disp)
     else:
-        poids = experts.charger(l, union.tolist())
+        poids = experts.charger(l, union.tolist(), **froid)
         y = _experts(x, poids, place, w)
 
     return y + (partage[0] if partage else _partage(x, p))

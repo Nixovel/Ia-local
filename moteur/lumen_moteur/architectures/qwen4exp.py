@@ -175,6 +175,32 @@ class Qwen4Exp(Architecture):
     def experts(self):
         return self.modele.experts
 
+    # ---------- contexte long et socles sur le disque (contexte.py, generateur.py ; décembre 2026)
+
+    contexte_extensible = True                    # caches qui grandissent à la demande : --contexte auto (__main__)
+
+    def regler_contexte(self, **reglage) -> None:
+        self.modele.regler_contexte(**reglage)
+
+    def preparer_contexte(self, jetons: int, jetons_prompt: int, octets_gardes: int,
+                          budget_instantanes: int | None = None) -> dict | None:
+        preparer = getattr(self.modele, "preparer_contexte", None)          # un Modele enveloppé par les tests : rien
+        if not callable(preparer):
+            return None
+        return preparer(jetons, jetons_prompt, octets_gardes, budget_instantanes, journal=self.journal)
+
+    def budget_nominal(self, memoire: str | None = None) -> float:
+        return self.modele.budget_nominal(memoire)
+
+    def signature_etat(self) -> str:
+        return self.modele.signature_etat()
+
+    def exporter_etat(self, etat: Etat) -> tuple[dict, dict]:
+        return self.modele.exporter_etat(etat)
+
+    def importer_etat(self, tableaux: dict, meta: dict) -> Etat:
+        return self.modele.importer_etat(tableaux, meta)
+
     @property
     def meta(self) -> dict:
         return self.modele.meta

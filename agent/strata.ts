@@ -683,7 +683,8 @@ async function handler(m: Moteur, req: Connect.IncomingMessage, res: ServerRespo
         // Le vrai gabarit : Lumen y lit les niveaux de réflexion (« reasoning_effort », « xhigh ») pour choisir « medium »
         template: x.template,
         details: details(m, x),
-        model_info: { 'general.architecture': arch, [`${arch}.context_length`]: x.ctx },
+        // Comme Ollama : le contexte d'ENTRAÎNEMENT ici (src/lib/ollama.ts, ctxTrain) ; celui du moteur dans details
+        model_info: { 'general.architecture': arch, [`${arch}.context_length`]: x.ctxEntrainement || x.ctx },
         capabilities: capabilities(x),
         modified_at: x.modified,
         ...(x.params ? { parameters: parametresTexte(x.params) } : {}),

@@ -1,0 +1,103 @@
+{
+ "test": "premier-mot",
+ "heure": "2026-12-07T15:56:07",
+ "url": "http://127.0.0.1:8096",
+ "reflexion": true,
+ "requetes": [
+  {
+   "nom": "nouvelle conversation 1",
+   "premier_mot_s": 2.88,
+   "total_s": 8.73,
+   "jetons_prompt": 3377,
+   "jetons_repris": 3307,
+   "jetons_sortie": 48,
+   "texte": "Bonjour ! Je suis Lumen, ton assistant sur ton Mac : je",
+   "reflexion": "The user is asking a simple question in French: \"Can you tell me in two sentences what you can do?\" Just answer directly, no tools needed.",
+   "appels": []
+  },
+  {
+   "nom": "  suite 1",
+   "premier_mot_s": 3.25,
+   "total_s": 8.59,
+   "jetons_prompt": 3459,
+   "jetons_repris": 3372,
+   "jetons_sortie": 48,
+   "texte": "Je travaille directement sur ton Mac : je peux y lire, créer et organiser des fichiers, lancer des commandes,",
+   "reflexion": "The user is asking for a one-sentence summary of my capabilities, so I'll keep it brief and direct.",
+   "appels": []
+  },
+  {
+   "nom": "nouvelle conversation 2",
+   "premier_mot_s": 2.87,
+   "total_s": 8.46,
+   "jetons_prompt": 3376,
+   "jetons_repris": 3307,
+   "jetons_sortie": 48,
+   "texte": "## Processus vs fil d'exécution (thread)\n\n**Un processus** est un programme",
+   "reflexion": "The user is asking a general question: the difference between a process and a thread. Answer directly in French, no tools needed.",
+   "appels": []
+  },
+  {
+   "nom": "  suite 1",
+   "premier_mot_s": 3.35,
+   "total_s": 8.32,
+   "jetons_prompt": 3463,
+   "jetons_repris": 3371,
+   "jetons_sortie": 48,
+   "texte": "Un **processus** est un programme en cours d'exécution avec son propre espace mémoire (isolé des autres), tandis qu'un **fil d'exécution** est",
+   "reflexion": "The user is looking for a one-sentence explanation.",
+   "appels": []
+  },
+  {
+   "nom": "nouvelle conversation 3",
+   "premier_mot_s": 3.03,
+   "total_s": 8.55,
+   "jetons_prompt": 3377,
+   "jetons_repris": 3307,
+   "jetons_sortie": 48,
+   "texte": "Voici trois idées de dîner rapide avec des pâtes (moins",
+   "reflexion": "The user is asking for three quick pasta dinner ideas. This is a general question I can answer directly without tools. Respond in French, concisely.",
+   "appels": []
+  },
+  {
+   "nom": "  suite 1",
+   "premier_mot_s": 3.3,
+   "total_s": 8.46,
+   "jetons_prompt": 3459,
+   "jetons_repris": 3372,
+   "jetons_sortie": 48,
+   "texte": "",
+   "reflexion": "The user is asking to summarize three quick pasta dinner ideas in a single sentence. In the previous turn, I was cut off partway through (I said \"Here are three quick pasta dinner ideas (less than...\" but didn't finish).",
+   "appels": []
+  },
+  {
+   "nom": "nouvelle conversation 4",
+   "premier_mot_s": 2.77,
+   "total_s": 8.18,
+   "jetons_prompt": 3372,
+   "jetons_repris": 3307,
+   "jetons_sortie": 48,
+   "texte": "",
+   "reflexion": "The user is asking a simple conceptual question: \"Explique simplement ce qu'est une adresse IP. (Explain simply what an IP address is.)\" No tools needed. Answer in French, simply, maybe with an analogy. Keep it",
+   "appels": []
+  },
+  {
+   "nom": "  suite 1",
+   "premier_mot_s": 3.24,
+   "total_s": 8.49,
+   "jetons_prompt": 3440,
+   "jetons_repris": 3367,
+   "jetons_sortie": 48,
+   "texte": "Une adresse IP, c'est comme le numéro de rue de ton ordinateur : ça permet à Internet",
+   "reflexion": "L'utilisateur demande une explication simple d'une adresse IP, et maintenant en une seule phrase. Réponse directe, sans outil.",
+   "appels": []
+  }
+ ],
+ "moteur": {
+  "memoire": "econome",
+  "contexte": {
+   "n_ctx": 49152
+  },
+  "empreinte_gio": 13.41
+ }
+}

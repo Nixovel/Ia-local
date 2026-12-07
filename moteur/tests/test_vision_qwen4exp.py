@@ -495,10 +495,11 @@ class TestCheminMlx(_Base):
         np.testing.assert_array_equal(etat.rope[:, : len(ids)], positions_transformers(ids, images, self.pad))
 
     def test_couche_par_couche(self):
-        """Prompt de plus de SEUIL_COUCHE (64) jetons : lu couche par couche (_avancer_par_couche), attention dense
+        """Prompt de plus de SEUIL_COUCHE jetons (ramené à 64 ici) : lu couche par couche (_avancer_par_couche), attention dense
         puis avec l'indexeur (les clés de blocs y sont calculées paresseusement, d'après la table des positions).
         Budgets alignés : la miniature déclare indexer.top_k = 64 (16 blocs), que le chemin F lit dans l'en-tête,
         alors que blocs/qsa.py garde celui du vrai modèle (BLOCS_MAX = 512, top_k = 2 048 dans les deux)."""
+        from lumen_moteur import modele as M
         from lumen_moteur.blocs import qsa
         m = self.mlx()
         if getattr(m.modele.experts, "zones", 0) < 2:
@@ -510,7 +511,7 @@ class TestCheminMlx(_Base):
         self.assertGreater(len(ids), 64)
         for budget, seuil in ((qsa.BLOCS_MAX, 0.9999), (16, 0.999)):
             ref, ref_suite, _ = self.lire(self.arch(budget_blocs=budget), ids, images, n=2)
-            with mock.patch.object(qsa, "BLOCS_MAX", budget):
+            with mock.patch.object(qsa, "BLOCS_MAX", budget), mock.patch.object(M, "SEUIL_COUCHE", 64):
                 l, s, _ = self.lire(m, ids, images, n=2)
             self.comparer(l, ref, seuil)
             self.comparer(s, ref_suite, seuil)

@@ -12,6 +12,22 @@ Générateur : relie le modèle au serveur (protocole Generateur de serveur.py).
     suivante d'une même conversation commence par ces jetons : on repart du plus long état qui correspond au lieu de
     tout relire (un état récurrent ne se « rembobine » pas, d'où les instantanés, toujours copiés par
     Architecture.copier_etat).
+  - Socles (décembre 2026) : l'état juste avant la PREMIÈRE frontière d'un prompt lu depuis le début (la fin du message
+    système : consignes et liste des outils, les mêmes pour toute nouvelle conversation de Lumen) est gardé À PART des
+    instantanés de conversation, jusqu'à SOCLES jeux de consignes (LRU). Avant, il passait dans la même liste : chaque
+    requête y ajoute deux instantanés, et en mode econome (2 instantanés) celui des consignes était évincé dès le tour
+    suivant ; toute NOUVELLE conversation relisait alors ses ≈ 3 300 jetons de consignes et d'outils (Flash-Next
+    IQ3_XXS, econome : premier mot à 21 à 25 s au lieu de 3 à 4).
+    Sur le disque (si le serveur donne un dossier : ~/.lumen/moteur/instantanes ; SOCLES_DISQUE fichiers et
+    SOCLES_DISQUE_OCTETS au plus, 512 Mio : le disque est compté) : un nouveau socle y est écrit après
+    la réponse (fil de fond), si l'architecture sait exporter son état (exporter_etat / importer_etat : qwen4exp) ; au
+    démarrage suivant, une nouvelle conversation dont le début est le même le relit (≈ 0,2 s) au lieu de relire ses
+    consignes. Clé du fichier : FORMAT_SOCLE, le fichier du modèle (taille, date), les sources du moteur (taille, date
+    de chaque .py : une mise à jour du code les invalide) et les jetons eux-mêmes, revérifiés à la lecture. L'état
+    relu est celui que la lecture aurait calculé, au bit près (mêmes tableaux) : même texte ensuite.
+  - Budget des instantanés en octets (Architecture.octets_instantanes, s'il est donné) : un long document (100 000
+    jetons : ≈ 3 Gio de caches d'attention chez Flash-Next) ne doit pas rester en mémoire en quatre exemplaires. Les
+    plus anciens partent tant que la somme dépasse le budget (le plus récent reste toujours).
   - Images (lot V1) : generer(…, images=…) reçoit les images placées du prompt (vision/, ImageEncodee avec debut et
     empreinte) et les passe à CHAQUE avancer de la lecture du prompt (l'architecture saute celles déjà lues et reprend
     une image coupée entre deux morceaux). Un instantané n'est repris que si les images qui le précèdent sont les
@@ -29,7 +45,12 @@ Générateur : relie le modèle au serveur (protocole Generateur de serveur.py).
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import os
+import threading
 import time
+from pathlib import Path
 from typing import Iterator
 
 import numpy as np
@@ -43,6 +64,14 @@ MORCEAU = 16384        # jetons lus par appel pendant la lecture du prompt (le m
                        # par couche, par morceaux de 512 jetons, chaque couche d'experts lue une seule fois)
 INSTANTANES = 4        # instantanés gardés en mémoire : jusqu'à ~250 Mo chacun une fois la conversation avancée
                        # (états DeltaNet 112 Mo + caches d'attention), à garder sous contrôle sur un Mac de 32 Go
+SOCLES = 2             # instantanés « socle » gardés À PART (voir l'en-tête : consignes et outils d'une nouvelle
+                       # conversation) : deux jeux de consignes (mode Agent, sans outils…) sans s'évincer l'un l'autre
+FORMAT_SOCLE = "socle-1"   # format des socles sur le disque (changer la valeur les invalide tous)
+SOCLES_DISQUE = 4      # fichiers de socles gardés sur le disque, tous modèles confondus (les plus récents)…
+SOCLES_DISQUE_OCTETS = 512 << 20   # … et 512 Mio au plus en tout (un socle de Flash-Next : ≈ 225 Mo pour 3 300 jetons
+                       # de consignes et d'outils) ; un socle plus gros que cela n'est pas écrit
+SOCLE_MAX = 16384      # jetons au plus d'un socle : au-delà, ce n'est pas un jeu de consignes mais un long premier
+                       # message (un document sans message système) : un instantané ordinaire, jamais sur le disque
 
 
 choisir = choisir_jeton          # le jeton suivant (speculation.choisir) : le même calcul avec et sans MTP
@@ -55,9 +84,40 @@ def signature_images(images: list, n: int) -> tuple:
                  for im in images if im.debut is not None and im.debut < n)
 
 
+def octets_etat(etat) -> int:
+    """Mémoire d'un état (octets) : ses tableaux (Etat.tableaux() de modele.py), sinon les tenseurs d'un EtatCouches
+    qui disent leur taille (nbytes : F-mlx). Un tableau partagé entre deux états compte pour chacun (prudent)."""
+    tableaux = getattr(etat, "tableaux", None)
+    if callable(tableaux):
+        return sum(int(getattr(a, "nbytes", 0) or 0) for a in tableaux())
+    total = 0
+    pile = [getattr(etat, "couches", None), getattr(etat, "extra", None)]
+    while pile:
+        v = pile.pop()
+        if isinstance(v, dict):
+            pile.extend(v.values())
+        elif isinstance(v, (list, tuple)):
+            pile.extend(v)
+        elif v is not None and not isinstance(v, (bool, int, float, str, bytes)):
+            total += int(getattr(v, "nbytes", 0) or 0)
+    return total
+
+
+def _signature_sources() -> str:
+    """Taille et date de chaque source du moteur : un socle écrit par un autre code n'est jamais relu."""
+    racine = Path(__file__).resolve().parent
+    h = hashlib.sha256()
+    for f in sorted(racine.rglob("*.py")):
+        s = f.stat()
+        h.update(f"{f.relative_to(racine)}:{s.st_size}:{s.st_mtime_ns};".encode())
+    return h.hexdigest()[:16]
+
+
 class GenerateurLumen:
     def __init__(self, modele: Architecture, nom: str, contexte: int = 32768, debut_reponse: int | None = None,
-                 journal=print, mtp: str = "auto"):
+                 journal=print, mtp: str = "auto", dossier_instantanes: str | os.PathLike | None = None):
+        """dossier_instantanes : où garder les socles sur le disque (voir l'en-tête) ; None : en mémoire seulement
+        (tests, outils)."""
         self.modele, self.nom, self.contexte = modele, nom, min(contexte, modele.contexte_max)
         if mtp not in ("auto", "non"):
             raise ValueError(f"mtp = « {mtp} » : auto ou non")
@@ -71,6 +131,33 @@ class GenerateurLumen:
         # (état, images qui le précèdent : signature_images), du plus récent au plus ancien
         self._instantanes: list[tuple[Etat, tuple]] = []
         self.max_instantanes = getattr(modele, "instantanes", INSTANTANES)   # 2 en mode mémoire « econome »
+        # Socles (consignes et outils, voir l'en-tête), du plus récent au plus ancien ; toujours sans image
+        self._socles: list[Etat] = []
+        self.max_socles = SOCLES
+        self._socle_neuf: Etat | None = None            # socle créé par la requête en cours, à écrire sur le disque
+        self.dossier_instantanes = Path(dossier_instantanes).expanduser() if dossier_instantanes else None
+        self._signature: str | None = None              # clé commune des socles de ce modèle (_signature_socles)
+        self._ecriture: threading.Thread | None = None
+        self.contexte_detail: dict | None = None        # contexte automatique : pourquoi cette valeur (/props)
+
+    # ---------- contexte automatique (contexte.py, --contexte auto de __main__)
+
+    def regler_contexte_auto(self, reglage, detail: dict) -> None:
+        """Le contexte vient de contexte.py (reglage : mesures du démarrage) : il sera recalculé à chaque changement de
+        mode de mémoire à chaud. detail : ce que /props annonce (lumen_contexte)."""
+        self._reglage_contexte = reglage
+        self.contexte_detail = dict(detail)
+
+    def _recalculer_contexte(self, memoire: str) -> None:
+        reglage = getattr(self, "_reglage_contexte", None)
+        if reglage is None:
+            return
+        from . import contexte
+        detail = reglage.pour(memoire)
+        contexte.appliquer(self.modele, reglage, detail["contexte"])
+        self.contexte = min(int(detail["contexte"]), self.modele.contexte_max)
+        self.contexte_detail = detail
+        self.journal(f"contexte : {self.contexte} jetons en mode {memoire} ({detail['raison']})")
 
     # ---------- réglage de mémoire à chaud
 
@@ -79,9 +166,12 @@ class GenerateurLumen:
         (2 en « econome », 4 en « rapide ») : une conversation en cours reprend sans relire son prompt. À appeler
         entre deux générations (le serveur tient son verrou)."""
         sortie = self.modele.changer_memoire(memoire)
+        self._recalculer_contexte(memoire)
         self.max_instantanes = getattr(self.modele, "instantanes", INSTANTANES)
         del self._instantanes[self.max_instantanes:]
+        self._borner_octets()
         sortie["instantanes"] = len(self._instantanes)
+        sortie["contexte"] = self.contexte
         return sortie
 
     # ---------- décodage spéculatif (lot M1)
@@ -104,24 +194,148 @@ class GenerateurLumen:
 
     # ---------- reprise
 
+    def _premiere_frontiere(self, ids: list[int]) -> int | None:
+        """Place du socle d'un prompt : sa première frontière de message après le jeton 0 (fin des consignes), si elle
+        n'est pas au-delà de SOCLE_MAX jetons ; sinon None."""
+        if self.debut_reponse is None:
+            return None
+        return next((i for i in range(1, min(len(ids), SOCLE_MAX + 1)) if ids[i] == self.debut_reponse), None)
+
     def _reprendre(self, ids: list[int], images: list) -> Etat:
-        meilleur = None                                  # indice dans _instantanes (jamais == sur un état : tenseurs)
+        meilleur, n_max = None, 0                        # (liste, indice) ; jamais == sur un état : tenseurs
         for k, (e, sig) in enumerate(self._instantanes):
             n = e.longueur
-            if (n <= len(ids) - 1 and ids[:n] == e.ids and sig == signature_images(images, n)
-                    and (meilleur is None or n > self._instantanes[meilleur][0].longueur)):
-                meilleur = k
+            if n <= len(ids) - 1 and n > n_max and ids[:n] == e.ids and sig == signature_images(images, n):
+                meilleur, n_max = (self._instantanes, k), n
+        for k, e in enumerate(self._socles):
+            n = e.longueur
+            if n <= len(ids) - 1 and n > n_max and ids[:n] == e.ids and signature_images(images, n) == ():
+                meilleur, n_max = (self._socles, k), n
+        c = self._premiere_frontiere(ids)
+        if c is not None and n_max < c and signature_images(images, c) == ():
+            lu = self._lire_socle(ids[:c])               # sur le disque : écrit lors d'un démarrage précédent
+            if lu is not None:
+                self._socles.insert(0, lu)
+                del self._socles[self.max_socles:]
+                meilleur, n_max = (self._socles, 0), c
         if meilleur is None:
             return self.modele.etat_neuf()
-        repris = self._instantanes.pop(meilleur)
-        self._instantanes.insert(0, repris)
-        return self.modele.copier_etat(repris[0])        # on garde l'instantané intact pour la suite
+        liste, k = meilleur
+        liste.insert(0, liste.pop(k))                    # le plus récemment repris en tête (LRU)
+        repris = liste[0]
+        return self.modele.copier_etat(repris if liste is self._socles else repris[0])   # l'original reste intact
 
-    def _garder(self, etat: Etat, images: list, copier: bool = True) -> None:
+    def _garder(self, etat: Etat, images: list, copier: bool = True, socle: bool = False) -> None:
         sig = signature_images(images, etat.longueur)
+        if socle and sig == ():
+            self._socles = [e for e in self._socles if e.ids != etat.ids]
+            garde = self.modele.copier_etat(etat) if copier else etat
+            self._socles.insert(0, garde)
+            del self._socles[self.max_socles:]
+            self._socle_neuf = garde
+            return
         self._instantanes = [(e, s) for e, s in self._instantanes if (e.ids, s) != (etat.ids, sig)]
         self._instantanes.insert(0, (self.modele.copier_etat(etat) if copier else etat, sig))
         del self._instantanes[self.max_instantanes:]
+        self._borner_octets()
+
+    def _borner_octets(self) -> None:
+        """Budget des instantanés en octets (Architecture.octets_instantanes ; voir l'en-tête) : les plus anciens
+        partent tant que la somme le dépasse ; le plus récent reste."""
+        budget = getattr(self.modele, "octets_instantanes", None)
+        if not budget:
+            return
+        tailles = [octets_etat(e) for e, _ in self._instantanes]
+        while len(self._instantanes) > 1 and sum(tailles) > budget:
+            self._instantanes.pop()
+            tailles.pop()
+
+    # ---------- socles sur le disque
+
+    def _signature_socles(self) -> str | None:
+        """Ce qui doit être pareil pour relire un socle : format, architecture (signature_etat), fichier du modèle
+        (taille et date de chaque morceau), sources du moteur. None : pas de socle sur le disque pour ce modèle."""
+        if self._signature is None:
+            if self.dossier_instantanes is None or not callable(getattr(self.modele, "exporter_etat", None)):
+                self._signature = ""
+            else:
+                try:
+                    chemin = Path(self.chemin_modele)
+                    morceaux = sorted(chemin.parent.glob(chemin.name.replace("-00001-of-", "-*-of-"))) or [chemin]
+                    fichiers = ";".join(f"{p.name}:{p.stat().st_size}:{p.stat().st_mtime_ns}" for p in morceaux)
+                    sig = getattr(self.modele, "signature_etat", lambda: type(self.modele).__name__)()
+                    self._signature = f"{FORMAT_SOCLE}|{sig}|{fichiers}|{_signature_sources()}"
+                except OSError:
+                    self._signature = ""
+        return self._signature or None
+
+    def _fichier_socle(self, ids: list[int]) -> Path | None:
+        sig = self._signature_socles()
+        if sig is None:
+            return None
+        h = hashlib.sha256(sig.encode())
+        h.update(np.asarray(ids, dtype=np.int64).tobytes())
+        return self.dossier_instantanes / f"socle-{h.hexdigest()[:32]}.npz"
+
+    def _lire_socle(self, ids: list[int]) -> Etat | None:
+        """Le socle de ces jetons écrit sur le disque, s'il y est, relu (jetons et signature revérifiés) ; sinon None."""
+        f = self._fichier_socle(ids)
+        if f is None or not f.exists():
+            return None
+        t0 = time.perf_counter()
+        try:
+            with np.load(f, allow_pickle=False) as z:
+                meta = json.loads(bytes(z["__meta__"]).decode())
+                if meta.get("signature") != self._signature_socles() or meta.get("ids") != list(ids):
+                    return None
+                tableaux = {k: z[k] for k in z.files if k != "__meta__"}
+            etat = self.modele.importer_etat(tableaux, meta["etat"])
+            etat.ids = list(ids)
+            if etat.longueur != len(ids):
+                raise ValueError(f"longueur {etat.longueur} pour {len(ids)} jetons")
+        except Exception as e:                           # fichier abîmé ou d'un autre format : relu normalement
+            self.journal(f"socle illisible ({f.name}) : {e}")
+            return None
+        os.utime(f)                                      # le plus récemment servi reste sur le disque
+        self.journal(f"socle relu sur le disque : {len(ids)} jetons en {time.perf_counter() - t0:.2f} s")
+        return etat
+
+    def _ecrire_socle(self, etat: Etat) -> None:
+        """Écrit le socle sur le disque, en fond (les tableaux sont copiés ici, dans le fil du calcul)."""
+        f = self._fichier_socle(etat.ids)
+        if f is None or f.exists():
+            return
+        try:
+            tableaux, meta = self.modele.exporter_etat(etat)
+        except Exception as e:
+            self.journal(f"socle non écrit : {e}")
+            return
+        entete = json.dumps({"signature": self._signature_socles(), "ids": list(etat.ids), "etat": meta})
+        taille = sum(int(t.nbytes) for t in tableaux.values())
+        if taille > SOCLES_DISQUE_OCTETS:
+            self.journal(f"socle non écrit : {taille >> 20} Mio, plus que {SOCLES_DISQUE_OCTETS >> 20} Mio")
+            return
+
+        def ecrire() -> None:
+            try:
+                f.parent.mkdir(parents=True, exist_ok=True)
+                tmp = f.with_suffix(".tmp.npz")
+                np.savez(tmp, __meta__=np.frombuffer(entete.encode(), dtype=np.uint8), **tableaux)
+                os.replace(tmp, f)
+                # Les plus récemment écrits ou relus restent, dans la limite du nombre et des octets
+                anciens = sorted(f.parent.glob("socle-*.npz"), key=lambda p: p.stat().st_mtime, reverse=True)
+                total = 0
+                for i, p in enumerate(anciens):
+                    total += p.stat().st_size
+                    if i >= SOCLES_DISQUE or (total > SOCLES_DISQUE_OCTETS and p != f):
+                        p.unlink(missing_ok=True)
+            except OSError as e:
+                self.journal(f"socle non écrit : {e}")
+
+        if self._ecriture is not None:
+            self._ecriture.join()
+        self._ecriture = threading.Thread(target=ecrire, daemon=True, name="socle-disque")
+        self._ecriture.start()
 
     def _tronquable(self, n: int, c: int) -> bool:
         f = getattr(self.modele, "tronquable", None)
@@ -139,6 +353,12 @@ class GenerateurLumen:
         images = list(images or [])
         etat = self._reprendre(ids, images)
         self.reutilises = etat.longueur
+        # Contexte long (Flash-Next) : l'arène des experts fait de la place avant la lecture, ou la reprend
+        preparer = getattr(self.modele, "preparer_contexte", None)
+        if callable(preparer):
+            gardes = sum(octets_etat(e) for e, _ in self._instantanes) + sum(octets_etat(e) for e in self._socles)
+            preparer(min(len(ids) + max_jetons, self.contexte), len(ids), gardes,
+                     getattr(self.modele, "octets_instantanes", None))
         # Points de sauvegarde : juste avant chaque frontière de message (« <|im_start|> » chez Qwen). Le tour suivant
         # d'une conversation ne réécrit pas toujours les messages à l'identique (Lumen met la date et le dossier au
         # début du DERNIER message de l'utilisateur seulement) : garder l'état à chaque frontière permet de reprendre
@@ -149,6 +369,11 @@ class GenerateurLumen:
         if self.debut_reponse is not None:
             frontieres = [i for i in range(etat.longueur + 1, len(ids)) if ids[i] == self.debut_reponse]
             coupures = sorted(set(frontieres[:1] + frontieres[-1:]))
+        # Le point de la fin des consignes devient un socle (gardé à part, et sur le disque) s'il n'a pas été repris
+        socle = self._premiere_frontiere(ids)
+        if socle is None or socle <= etat.longueur:
+            socle = -1
+        self._socle_neuf = None
         # Un point de sauvegarde que l'état final peut donner (Architecture.tronquer : caches KV sans récurrence,
         # llama, gemma4) est pris APRÈS la lecture, sans la couper : chaque coupure ajoutait une passe, qui relit
         # toutes les matrices (créneau puce du 27/11/2026 : lecture vue du serveur 5 à 20 % sous celle d'un appel
@@ -165,11 +390,11 @@ class GenerateurLumen:
             logits = self.modele.avancer(pas, etat, images) if images else self.modele.avancer(pas, etat)
             reste = reste[len(pas) :]
             if etat.longueur in arrets and reste:
-                self._garder(etat, images)
+                self._garder(etat, images, socle=etat.longueur == socle)
             for c in [c for c in apres_coup if c <= etat.longueur]:
                 apres_coup.remove(c)
                 if c < len(ids) and self._tronquable(etat.longueur, c):
-                    self._garder(self.modele.tronquer(etat, c), images, copier=False)
+                    self._garder(self.modele.tronquer(etat, c), images, copier=False, socle=c == socle)
         if logits is None:                               # tout le prompt était déjà lu (cas rare) : relire le dernier
             raise ValueError("prompt vide après reprise")
         self.journal(f"prompt : {len(ids)} jetons dont {self.reutilises} repris, lu en {time.perf_counter() - t0:.1f} s")
@@ -223,6 +448,9 @@ class GenerateurLumen:
                     if tete is not None and not getattr(self.modele, "chauffe", False):
                         reg.noter_pas(time.perf_counter() - td)
         finally:
+            if self._socle_neuf is not None:              # après la réponse : le premier mot n'attend pas le disque
+                neuf, self._socle_neuf = self._socle_neuf, None
+                self._ecrire_socle(neuf)
             dt = time.perf_counter() - t1
             if n > 1 and dt > 0:
                 mtp = ""

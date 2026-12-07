@@ -215,7 +215,9 @@ class TestEnveloppeQwen4Exp(unittest.TestCase):
         arch = self.A.ouvrir(self.gguf, None)
         gen = GenerateurLumen(arch, "flash", debut_reponse=DEBUT, journal=lambda *a: None)
         self.assertEqual(gen.contexte, 32768)
-        self.assertEqual(_tout(gen, [1, 2, DEBUT, 30], max_jetons=3), [31, 32, 33])
+        self.assertEqual(_tout(gen, [1, 2, DEBUT, 30, DEBUT, 31], max_jetons=3), [32, 33, 34])
+        # la première frontière (fin des consignes) est un socle, gardé à part ; la dernière, un instantané
+        self.assertEqual([e.longueur for e in gen._socles], [2])
         self.assertEqual(gen.changer_memoire("econome")["instantanes"], 1)
 
 

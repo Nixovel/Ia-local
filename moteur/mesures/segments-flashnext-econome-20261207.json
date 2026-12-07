@@ -1,0 +1,107 @@
+{
+ "test": "segments",
+ "heure": "2026-12-07T15:49:08",
+ "modele": "/Users/arthur/modeles-geants/flash-next-iq3_xxs/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS-00001-of-00002.gguf",
+ "memoire": "econome",
+ "socle": 3269,
+ "mesures": [
+  {
+   "T": 48,
+   "chemin": "couche",
+   "segment_s": 6.38,
+   "experts_lus": 22848,
+   "generation_jetons_s": 9.99
+  },
+  {
+   "T": 48,
+   "chemin": "demande",
+   "segment_s": 2.21,
+   "experts_lus": 5391,
+   "generation_jetons_s": 9.14
+  },
+  {
+   "T": 65,
+   "chemin": "couche",
+   "segment_s": 6.34,
+   "experts_lus": 22859,
+   "generation_jetons_s": 10.01
+  },
+  {
+   "T": 65,
+   "chemin": "demande",
+   "segment_s": 2.79,
+   "experts_lus": 6530,
+   "generation_jetons_s": 9.1
+  },
+  {
+   "T": 96,
+   "chemin": "couche",
+   "segment_s": 6.36,
+   "experts_lus": 22819,
+   "generation_jetons_s": 8.59
+  },
+  {
+   "T": 96,
+   "chemin": "demande",
+   "segment_s": 3.19,
+   "experts_lus": 7389,
+   "generation_jetons_s": 7.73
+  },
+  {
+   "T": 128,
+   "chemin": "couche",
+   "segment_s": 6.42,
+   "experts_lus": 22839,
+   "generation_jetons_s": 7.57
+  },
+  {
+   "T": 128,
+   "chemin": "demande",
+   "segment_s": 3.79,
+   "experts_lus": 8499,
+   "generation_jetons_s": 7.34
+  },
+  {
+   "T": 192,
+   "chemin": "couche",
+   "segment_s": 6.56,
+   "experts_lus": 22678,
+   "generation_jetons_s": 8.54
+  },
+  {
+   "T": 192,
+   "chemin": "demande",
+   "segment_s": 5.01,
+   "experts_lus": 10492,
+   "generation_jetons_s": 8.23
+  },
+  {
+   "T": 256,
+   "chemin": "couche",
+   "segment_s": 6.61,
+   "experts_lus": 22821,
+   "generation_jetons_s": 7.73
+  },
+  {
+   "T": 256,
+   "chemin": "demande",
+   "segment_s": 6.08,
+   "experts_lus": 11392,
+   "generation_jetons_s": 7.41
+  },
+  {
+   "T": 384,
+   "chemin": "couche",
+   "segment_s": 6.8,
+   "experts_lus": 22787,
+   "generation_jetons_s": 7.93
+  },
+  {
+   "T": 384,
+   "chemin": "demande",
+   "segment_s": 7.88,
+   "experts_lus": 13516,
+   "generation_jetons_s": 7.28
+  }
+ ]
+}

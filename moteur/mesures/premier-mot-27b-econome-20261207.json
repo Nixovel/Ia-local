@@ -1,0 +1,81 @@
+{
+ "test": "premier-mot",
+ "heure": "2026-12-07T15:59:32",
+ "url": "http://127.0.0.1:8096",
+ "reflexion": true,
+ "requetes": [
+  {
+   "nom": "nouvelle conversation 1",
+   "premier_mot_s": 19.09,
+   "total_s": 22.45,
+   "jetons_prompt": 3377,
+   "jetons_repris": 0,
+   "jetons_sortie": 48,
+   "texte": "",
+   "reflexion": "The user is asking in French: \"Hello! Can you tell me in two sentences what you can do?\"\n\nThis is a simple question about my capabilities. I should answer directly in French, in two sentences. No tools needed.",
+   "appels": []
+  },
+  {
+   "nom": "  suite 1",
+   "premier_mot_s": 2.0,
+   "total_s": 5.6,
+   "jetons_prompt": 3445,
+   "jetons_repris": 3372,
+   "jetons_sortie": 48,
+   "texte": "Je suis Lumen, un agent qui",
+   "reflexion": "The user is asking me to summarize in one sentence what I can do. This is a simple follow-up question, no tools needed. I'll answer in French, in one sentence.",
+   "appels": []
+  },
+  {
+   "nom": "nouvelle conversation 2",
+   "premier_mot_s": 1.3,
+   "total_s": 4.51,
+   "jetons_prompt": 3376,
+   "jetons_repris": 3307,
+   "jetons_sortie": 48,
+   "texte": "",
+   "reflexion": "The user is asking a general question in French: \"What is the difference between a process and a thread?\" This is a general knowledge question that I know well. According to the instructions: \"Pour une question générale que tu connais bien,",
+   "appels": []
+  },
+  {
+   "nom": "  suite 1",
+   "premier_mot_s": 1.91,
+   "total_s": 5.16,
+   "jetons_prompt": 3444,
+   "jetons_repris": 3371,
+   "jetons_sortie": 48,
+   "texte": "Un processus est un programme en exécution",
+   "reflexion": "The user is asking for a one-sentence summary of the difference between a process and a thread. This is a general knowledge question, so I can answer directly without using any tools.",
+   "appels": []
+  },
+  {
+   "nom": "nouvelle conversation 3",
+   "premier_mot_s": 1.48,
+   "total_s": 5.54,
+   "jetons_prompt": 3377,
+   "jetons_repris": 3307,
+   "jetons_sortie": 48,
+   "texte": "Voici",
+   "reflexion": "The user is asking in French for three quick dinner ideas using pasta. This is a general question I know well, so I can answer directly without using tools. Let me give a helpful, concise answer in French.",
+   "appels": []
+  },
+  {
+   "nom": "  suite 1",
+   "premier_mot_s": 2.06,
+   "total_s": 5.59,
+   "jetons_prompt": 3447,
+   "jetons_repris": 3372,
+   "jetons_sortie": 48,
+   "texte": "",
+   "reflexion": "The user is asking for three quick pasta dinner ideas in a single sentence. Wait, looking back at the conversation, my previous reply was cut off midway (\"Voici\"). The user is saying \"Merci ! Et en une seule phrase ?",
+   "appels": []
+  }
+ ],
+ "moteur": {
+  "memoire": null,
+  "contexte": {
+   "n_ctx": 32768
+  },
+  "empreinte_gio": 20.59
+ }
+}

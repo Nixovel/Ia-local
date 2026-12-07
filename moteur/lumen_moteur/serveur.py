@@ -326,6 +326,8 @@ class Serveur:
                 "projecteur": getattr(self.projecteur, "chemin", ""),
                 "max_jetons": getattr(self.projecteur, "max_jetons", None)},
             "default_generation_settings": {"n_ctx": self.gen.contexte},
+            # Contexte choisi d'après la mémoire (contexte.py, --contexte auto) : plafond, place, raison ; None sinon
+            "lumen_contexte": getattr(self.gen, "contexte_detail", None),
             "build_info": "Lumen moteur",
             "embeddings": False,
             # Réglage de mémoire du moteur (« rapide » ou « econome ») : Lumen le compare au réglage choisi

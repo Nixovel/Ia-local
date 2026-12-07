@@ -188,6 +188,12 @@ class Architecture(abc.ABC):
                                               # génération ni cache KV ; encoder(textes) remplace etat_neuf et avancer
     calcul_interne: bool = False             # True : calcule avec son propre backend, sans F (charger reçoit F=None) ;
                                               # qwen4exp.py, enveloppe de modele.py sur MLX, jusqu'au lot A6
+    contexte_extensible: bool = False         # True : ses caches grandissent à la demande (rien n'est pré-alloué
+                                              # d'après Plan.contexte) ; sur un Mac (MLX), __main__ peut alors lui
+                                              # donner le contexte que permet la mémoire (contexte.py, --contexte auto).
+                                              # qwen4exp et qwen35 ; les autres gardent 32 768 (gemma4 pré-alloue)
+    octets_instantanes: int | None = None     # budget des instantanés de conversation en octets (generateur.py),
+                                              # donné par __main__ avec le contexte ; None : pas de budget
 
     @abc.abstractmethod
     def charger(self, gguf, F: InterfaceCalcul, plan: Plan | None = None) -> None:
