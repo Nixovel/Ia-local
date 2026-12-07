@@ -1,5 +1,7 @@
-/* Lumen — © 2026 Nixovel. Tous droits réservés. Le robot 3D de l'accueil (Robot.tsx) : un espace au-dessus de la zone
-   de saisie ; la toile déborde vers le bas sur son bord haut, où passent les doigts, et ne capte aucun clic. */
+/* Lumen — © 2026 Nixovel. Tous droits réservés. Le robot 3D (Robot.tsx).
+   Accueil : un espace au-dessus de la zone de saisie ; la toile déborde vers le bas sur son bord haut, où passent les
+   doigts. Conversation : le petit robot à droite de la zone de saisie, ou sa tête dans la barre du haut.
+   Les toiles ne captent aucun clic et apparaissent en fondu une fois leur première image dessinée (pas de cadre vide). */
 .robot-accueil {
   position: relative;
   width: 100%;
@@ -16,9 +18,64 @@
   height: 360px;
   pointer-events: none;
   z-index: 5;
+  opacity: 0;
+  transition: opacity 0.6s ease;
+}
+.robot-toile.is-pret {
+  opacity: 1;
 }
 /* Sous la zone de saisie, la phrase sur la confidentialité, plus discrète */
 .lead.lead-sous {
   margin-top: 14px;
   font-size: 13px;
+}
+
+/* ---------- Petit robot des conversations ---------- */
+.composer-wrap {
+  position: relative; /* repère du petit robot, posé à droite de la zone de saisie */
+}
+.robot-mini {
+  pointer-events: none;
+  flex: none;
+}
+/* À droite de la zone de saisie (712 px au centre), son socle au niveau de son bord bas ; la tête dépasse dans la
+   marge droite du fil, vide à cette largeur (colonne ≥ 1100 px, voir usePlaceRobot) */
+.robot-mini.is-cote {
+  position: absolute;
+  left: calc(50% + 356px + 10px);
+  bottom: 34px;
+  width: 160px;
+  height: 220px;
+  z-index: 2;
+}
+/* Fenêtre étroite : la tête seule, dans la barre du haut */
+.robot-mini.is-barre {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  margin: 0 2px;
+}
+.robot-toile-mini {
+  display: block;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  transform: translateY(8px) scale(0.96);
+  transform-origin: 50% 100%;
+  transition:
+    opacity 0.6s ease,
+    transform 0.9s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.robot-toile-mini.is-pret {
+  opacity: 1;
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .robot-toile-mini {
+    transform: none;
+  }
+  .robot-toile,
+  .robot-toile-mini {
+    transition: opacity 0.3s ease;
+  }
 }

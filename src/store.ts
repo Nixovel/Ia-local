@@ -178,6 +178,7 @@ type Persisted = {
   draft: { text: string; attachments: Attachment[] } // le texte en cours survit à un rechargement (pas les pièces jointes)
   modelStrengths: Record<string, Strength[]>
   onboarded: boolean // accueil du premier lancement déjà vu
+  robotMini: boolean // petit robot 3D pendant les conversations (components/Robot.tsx), affiché par défaut
 }
 
 export type State = Persisted & {
@@ -240,6 +241,7 @@ export type State = Persisted & {
   setNotifyDone: (on: boolean) => void
   setAutoStart: (on: boolean) => void
   setApproveAll: (on: boolean) => void
+  setRobotMini: (on: boolean) => void
   setVoicePrefs: (patch: Partial<VoicePrefs>) => void
   setModelStrengths: (model: string, list: Strength[] | null) => void
   onboardingOpen: boolean
@@ -258,6 +260,7 @@ const STORE_KEY = 'lumen'
 const REGLAGES = [
   'selectedModel', 'modelSettings', 'sidebarOpen', 'agentMode', 'agentCwd', 'suggestModels', 'handoffMode', 'modelVariant',
   'webSearch', 'labMode', 'userCity', 'autoTools', 'approveAll', 'voice', 'modelStrengths', 'onboarded', 'notifyDone', 'autoStart',
+  'robotMini',
 ] as const satisfies readonly (keyof Persisted)[]
 const donneesDe = (s: Persisted): Donnees => ({
   conversations: s.conversations,
@@ -332,6 +335,7 @@ export const useStore = create<State>()(
       voice: DEFAULT_VOICE_PREFS,
       modelStrengths: {},
       onboarded: false,
+      robotMini: true,
       onboardingOpen: false,
       lowMemory: false,
 
@@ -550,6 +554,7 @@ export const useStore = create<State>()(
       setNotifyDone: (notifyDone) => set({ notifyDone }),
       setAutoStart: (autoStart) => set({ autoStart }),
       setApproveAll: (approveAll) => set({ approveAll }),
+      setRobotMini: (robotMini) => set({ robotMini }),
       setVoicePrefs: (patch) => set((s) => ({ voice: { ...s.voice, ...patch } })),
       setModelStrengths: (model, list) =>
         set((s) => {
@@ -597,6 +602,7 @@ export const useStore = create<State>()(
         draft: { text: s.draft.text, attachments: [] },
         modelStrengths: s.modelStrengths,
         onboarded: s.onboarded,
+        robotMini: s.robotMini,
       }),
     },
   ),

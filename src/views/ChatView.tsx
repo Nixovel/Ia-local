@@ -16,7 +16,7 @@ import { Composer } from '../components/Composer'
 import { ModelPicker } from '../components/ModelPicker'
 import { MessageView } from '../components/Message'
 import { Deroule, etapesDuTour } from '../components/Deroule'
-import { RobotAccueil } from '../components/Robot'
+import { RobotAccueil, RobotMini, usePlaceRobot } from '../components/Robot'
 import { FilePanel } from '../components/FilePanel'
 import { isSvgCode } from '../components/SvgImage'
 import { VoiceDock } from '../components/VoiceDock'
@@ -46,6 +46,9 @@ export function ChatView() {
   const [dragging, setDragging] = useState(false)
   const depth = useRef(0)
   const empty = !conv || conv.messages.length === 0
+  // Petit robot des conversations : à droite de la zone de saisie s'il y a la place, sinon dans la barre du haut
+  const colonne = useRef<HTMLElement>(null)
+  const placeRobot = usePlaceRobot(colonne)
 
   // Quand une réponse (ou tout un tour d'agent) se termine avec une page web, on ouvre directement son aperçu.
   const [autoPreviewKey, setAutoPreviewKey] = useState<string | null>(null)
@@ -101,14 +104,15 @@ export function ChatView() {
         void addFiles(Array.from(e.dataTransfer.files))
       }}
     >
-      <section className="chat-col">
+      <section className="chat-col" ref={colonne}>
         {empty ? (
           <Home />
         ) : (
           <>
-            <Topbar conv={conv} files={files} images={images} />
+            <Topbar conv={conv} files={files} images={images} robot={placeRobot === 'barre'} />
             <Thread conv={conv} files={files} />
             <div className="composer-wrap">
+              {placeRobot === 'cote' && <RobotMini place="cote" />}
               {voiceOn ? <VoiceDock /> : <Composer placeholder={`Répondre à ${prettyName(selected) || 'votre modèle'}…`} />}
               <PrivacyNote />
             </div>
@@ -173,7 +177,7 @@ function OfflineBanner() {
   )
 }
 
-function Topbar({ conv, files, images }: { conv: Conversation; files: CodeFile[]; images: Attachment[] }) {
+function Topbar({ conv, files, images, robot }: { conv: Conversation; files: CodeFile[]; images: Attachment[]; robot: boolean }) {
   const sidebarOpen = useStore((s) => s.sidebarOpen)
   const panel = useStore((s) => s.panel)
   const labMode = useStore((s) => s.labMode)
@@ -234,6 +238,7 @@ function Topbar({ conv, files, images }: { conv: Conversation; files: CodeFile[]
         </button>
       )}
       <span className="spacer" />
+      {robot && <RobotMini place="barre" />}
       {last && last.tps > 0 && (
         <span className="pill" title="Vitesse de la dernière réponse">
           <Zap size={12} className="accent" />
