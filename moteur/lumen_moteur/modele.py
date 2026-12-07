@@ -16,6 +16,16 @@ Vitesse : en génération (≤ noyaux.NT_MAX jetons), les couches s'enchaînent 
 couche est celle du routeur (il faut connaître les experts pour les lire sur le SSD), et l'expert partagé part vers
 la puce pendant ce temps. Un long prompt (> SEUIL_COUCHE jetons) est lu couche par couche (_avancer_par_couche) :
 chaque couche d'experts n'est lue qu'une fois, en fond, pendant le calcul de la précédente.
+
+Images (vision de Flash-Next, lot V1 bis de docs/multiplateforme.md ; encodeur : vision/qwen35.py sur F-mlx, branché
+par architectures/qwen4exp.py) : avancer(…, images=[(debut, plongements (n, 2560), gh, gw)]) reçoit les images de TOUT
+le prompt, déjà vérifiées et triées. Les jetons debut … debut + n − 1 (des <|image_pad|>) prennent les plongements de
+l'image au lieu de token_embd, avant les 4 flux ; la PLE hache, elle, leurs ids (248056 = ple.image_token_id, comme
+transformers qui lui passe input_ids). Positions M-RoPE comme qwen35 (architectures/qwen35.positions_images : image
+commencée à r0 = place + décalage → (r0, r0 + ligne, r0 + colonne), le texte reprend à r0 + max(gh, gw)) ; elles vont
+dans Etat.rope, table (3, capacité) des positions de TOUS les jetons lus, créée à la première image (avant : texte seul,
+position = place), et Etat.decalage. Les couches QSA la lisent (blocs/qsa.py : attention, indexeur, clés de blocs) ;
+GDN, hyper-connexions et MoE ne voient pas les positions. Sans image, rien ne change (Etat.rope reste None).
 """
 from __future__ import annotations
 
@@ -57,6 +67,7 @@ MORCEAU = 1024                 # jetons calculés ensemble dans une couche (mém
 GROUPE_MOE = 4096              # experts autres que Q2_0 : jetons calculés ensemble par le MoE d'une couche
 ADOPTES = 8                    # derniers jetons du prompt dont on garde les experts en cache
 DENSE = 1 << 40                # budget de l'indexeur « illimité » : attention dense quelle que soit la longueur
+PAS_ROPE = 4096                # palier de la table des positions M-RoPE (Etat.rope), en jetons
 
 
 @dataclass
@@ -65,9 +76,13 @@ class Etat:
     ple: EtatPLE
     longueur: int = 0                # jetons déjà lus
     ids: list[int] = field(default_factory=list)
+    rope: np.ndarray | None = None   # images : (3, capacité) int32, positions (t, h, w) des jetons lus ; None : texte seul
+    decalage: int = 0                # images : position RoPE − place du prochain jeton de texte
 
     def copie(self) -> "Etat":
-        e = Etat([c.copie() for c in self.couches], self.ple.copie(), self.longueur, list(self.ids))
+        rope = None if self.rope is None else self.rope[:, : self.longueur].copy()
+        e = Etat([c.copie() for c in self.couches], self.ple.copie(), self.longueur, list(self.ids), rope,
+                 self.decalage)
         mx.eval(e.tableaux())          # copie calculée tout de suite (voir tableaux)
         return e
 
@@ -188,14 +203,49 @@ class Modele:
         couches = [EtatGDN.nouveau() if t == "gdn" else CacheQSA.nouveau() for t in self.types]
         return Etat(couches, EtatPLE.nouveau())
 
-    def avancer(self, ids: list[int], etat: Etat, tous_les_logits: bool = False) -> mx.array:
+    def _positions(self, etat: Etat, T: int, images) -> tuple[np.ndarray | None, list]:
+        """Images (voir l'en-tête) : positions M-RoPE des T jetons à lire, écrites dans etat.rope (créée à la première
+        image, agrandie par paliers de PAS_ROPE) et etat.decalage ; rend (etat.rope, segments d'image (a, b,
+        plongements) relatifs à la passe). Texte seul depuis le début (aucune image, etat.rope None) : (None, [])."""
+        if not images and etat.rope is None:
+            return None, []
+        from .architectures.qwen35 import positions_images
+        p0 = etat.longueur
+        pos, morceaux, decalage = positions_images(images or [], p0, T, etat.decalage)
+        rope = etat.rope
+        if rope is None or rope.shape[1] < p0 + T:
+            neuve = np.zeros((3, max(p0 + T, PAS_ROPE * -(-(p0 + T) // PAS_ROPE))), np.int32)
+            neuve[:, :p0] = np.arange(p0, dtype=np.int32) if rope is None else rope[:, :p0]   # avant : texte seul
+            rope = neuve
+        rope[:, p0 : p0 + T] = pos[:3]
+        etat.rope, etat.decalage = rope, int(decalage)
+        return rope, morceaux
+
+    def _entree(self, ids: list[int], morceaux: list) -> mx.array:
+        """(T, 2560) : les lignes de token_embd, et les plongements des images à la place de leurs jetons."""
+        x0 = plongements(self.gguf, ids)
+        if not morceaux:
+            return x0
+        pieces, cur = [], 0
+        for a, b, p in morceaux:
+            if a > cur:
+                pieces.append(x0[cur:a])
+            pieces.append(mx.array(np.ascontiguousarray(p, dtype=np.float32)))
+            cur = b
+        if cur < len(ids):
+            pieces.append(x0[cur:])
+        return pieces[0] if len(pieces) == 1 else mx.concatenate(pieces, axis=0)
+
+    def avancer(self, ids: list[int], etat: Etat, tous_les_logits: bool = False, images=None) -> mx.array:
         """
         Lit les jetons `ids` à la suite de ce que contient `etat` (qu'il met à jour) et rend les logits :
         (T, 248320) si tous_les_logits, sinon seulement ceux du dernier jeton (1, 248320). En float32.
+        images : celles de tout le prompt, (debut, plongements (n, 2560), gh, gw) triées (voir l'en-tête), ou None.
         """
+        rope, morceaux = self._positions(etat, len(ids), images)
         if len(ids) > SEUIL_COUCHE and getattr(self.experts, "zones", 0) >= 2:
-            return self._avancer_par_couche(ids, etat, tous_les_logits)
-        x0 = plongements(self.gguf, ids)                                   # (T, 2560)
+            return self._avancer_par_couche(ids, etat, tous_les_logits, rope, morceaux)
+        x0 = self._entree(ids, morceaux)                                   # (T, 2560)
         R = mx.broadcast_to(x0[:, None, :], (x0.shape[0], 4, x0.shape[1]))  # 4 flux identiques
         # Génération (peu de jetons) : les couches s'enchaînent sans mx.eval ; la seule attente par couche est celle
         # du routeur (il faut connaître les experts pour les lire). Prompt : une couche à la fois (mémoire bornée).
@@ -210,7 +260,7 @@ class Modele:
             if xin is None:
                 xin, inj = hc_mix_rapide(R, p["hc_attn_norm"], p["hc_attn_down"], p["hc_attn_up"], p["hc_attn_inject"])
             y = (gdn(xin, p, etat.couches[l]) if self.types[l] == "gdn"
-                 else qsa(xin, p, etat.couches[l], blocs_max=self.budgets[l]))
+                 else qsa(xin, p, etat.couches[l], blocs_max=self.budgets[l], rope=rope))
             R, xin, inj = combiner_mix(R, inj, y, p["hc_ffn_norm"], p["hc_ffn_down"], p["hc_ffn_up"], p["hc_ffn_inject"])
             ym = moe(xin, p, self.experts, l)
             if l + 1 < n and (l + 1) not in self.couches_ple:
@@ -229,16 +279,18 @@ class Modele:
         mx.async_eval(logits, *etat.tableaux())                            # état complet calculé dans ce fil
         return logits
 
-    def _avancer_par_couche(self, ids: list[int], etat: Etat, tous_les_logits: bool) -> mx.array:
+    def _avancer_par_couche(self, ids: list[int], etat: Etat, tous_les_logits: bool, rope: np.ndarray | None = None,
+                            morceaux: list = ()) -> mx.array:
         """
         Long prompt, couche par couche : tous les jetons passent la couche l (par morceaux de MORCEAU jetons, dans
         l'ordre, pour borner la mémoire) avant la couche l + 1. Chaque couche d'experts n'est donc lue qu'une fois
         sur le SSD, en fond, pendant le calcul de la couche précédente (deux zones tampon en alternance), et les
         experts déjà en cache ne sont pas relus. Même résultat que la lecture morceau par morceau.
+        rope, morceaux : ceux de _positions (images ; None et () pour du texte seul).
         """
         T, n = len(ids), self.nb_couches
         k = self.k
-        x0 = plongements(self.gguf, ids)
+        x0 = self._entree(ids, list(morceaux))
         R = mx.contiguous(mx.broadcast_to(x0[:, None, :], (T, 4, x0.shape[1])))
         bornes = [(a, min(T, a + MORCEAU)) for a in range(0, T, MORCEAU)]
         ex = self.experts
@@ -246,7 +298,7 @@ class Modele:
         ex.lancer_couche(0, 0)
         Lineaire.garder_deq = True
         try:
-            return self._couches_du_prompt(ids, etat, tous_les_logits, R, bornes, k)
+            return self._couches_du_prompt(ids, etat, tous_les_logits, R, bornes, k, rope)
         finally:
             ex.rendre_zones()
             Lineaire.garder_deq = False
@@ -255,7 +307,7 @@ class Modele:
                     if isinstance(v, Lineaire):
                         v.oublier()
 
-    def _couches_du_prompt(self, ids, etat, tous_les_logits, R, bornes, k) -> mx.array:
+    def _couches_du_prompt(self, ids, etat, tous_les_logits, R, bornes, k, rope=None) -> mx.array:
         T, n, ex = len(ids), self.nb_couches, self.experts
         for l in range(n):
             p = self.poids.couche(l)
@@ -268,7 +320,7 @@ class Modele:
                 # Experts Q2_0 (Flash-Next) : les 512 de la couche au format affine de MLX, pour tous les morceaux
                 poids = noyaux.experts_affines(ex.arene, mx.array(places), disp)
                 for a, b in bornes:
-                    Rc, xin, inj = self._avant_moe(R[a:b], ids[a:b], p, etat, l)
+                    Rc, xin, inj = self._avant_moe(R[a:b], ids[a:b], p, etat, l, rope)
                     ym, derniers = moe_couche(xin, p, poids, k)
                     Rc = combiner_rapide(Rc, inj, ym)
                     mx.eval(Rc)
@@ -280,7 +332,7 @@ class Modele:
                 for g0 in range(0, len(bornes), GROUPE_MOE // MORCEAU):
                     parts = []
                     for a, b in bornes[g0 : g0 + GROUPE_MOE // MORCEAU]:
-                        Rc, xin, inj = self._avant_moe(R[a:b], ids[a:b], p, etat, l)
+                        Rc, xin, inj = self._avant_moe(R[a:b], ids[a:b], p, etat, l, rope)
                         mx.eval(Rc, xin, inj)
                         parts.append((Rc, xin, inj))
                     Rg, Xg, Ig = (mx.concatenate([q[i] for q in parts], axis=0) if len(parts) > 1 else parts[0][i]
@@ -300,13 +352,14 @@ class Modele:
         mx.async_eval(logits, *etat.tableaux())
         return logits
 
-    def _avant_moe(self, Rc, ids_c, p, etat, l):
-        """Un morceau de prompt jusqu'à l'entrée du MoE de la couche l : (PLE), mix, attention, combine, mix."""
+    def _avant_moe(self, Rc, ids_c, p, etat, l, rope=None):
+        """Un morceau de prompt jusqu'à l'entrée du MoE de la couche l : (PLE), mix, attention, combine, mix (rope :
+        la table des positions M-RoPE de la séquence, images ; None pour du texte seul)."""
         if l in self.couches_ple:
             Rc = ple(Rc, ids_c, p, self.table, etat.ple, self.meta)
         xin, inj = hc_mix_rapide(Rc, p["hc_attn_norm"], p["hc_attn_down"], p["hc_attn_up"], p["hc_attn_inject"])
         y = (gdn(xin, p, etat.couches[l]) if self.types[l] == "gdn"
-             else qsa(xin, p, etat.couches[l], blocs_max=self.budgets[l]))
+             else qsa(xin, p, etat.couches[l], blocs_max=self.budgets[l], rope=rope))
         return combiner_mix(Rc, inj, y, p["hc_ffn_norm"], p["hc_ffn_down"], p["hc_ffn_up"], p["hc_ffn_inject"])
 
 

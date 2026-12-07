@@ -129,7 +129,8 @@ export type ModeleMoteur = {
  * Modèle qu'un moteur sait servir, même arrêté. `preset` : préréglage Strata qui le lance. Le reste vient du listeur de
  * notre moteur et de la fiche lumen.json du modèle (agent/bibliotheque.ts) :
  *  - `taille` (octets, tous morceaux), `modifie`, `architecture`, `contexte` (contexte d'entraînement), `embeddings` ;
- *  - `vision` : un fichier de vision (mmproj) ET un encodeur d'images écrit pour son architecture (architecturesImages) ;
+ *  - `vision` : un fichier de vision (mmproj) ET un encodeur d'images écrit pour son architecture (architecturesImages :
+ *    qwen35 et qwen4exp, dont Qwen3.8-Flash-Next et son mmproj-Qwen3.8-Flash-Next-BF16.gguf) ;
  *  - `identifiant` : son nom d'origine (dans Ollama, ou la source téléchargée) ; l'interface s'en sert pour qu'une
  *    ancienne conversation retrouve son modèle ;
  *  - `sha256` : l'empreinte de son fichier (l'interface y reconnaît un modèle du catalogue déjà là, sous un autre nom) ;
@@ -293,8 +294,10 @@ const nomLumen = (f: string) => `lumen-${path.basename(f).replace(/\.gguf$/, '')
 /** Nom d'un modèle d'après son identifiant (nom_lumen de lumen_moteur/catalogue.py) : « mon-ia:latest » → « lumen-mon-ia-latest ». */
 const nomDeIdentifiant = (identifiant: string) => `lumen-${identifiant.toLowerCase().replace(/[^a-z0-9._-]/g, '-')}`
 /**
- * Architectures dont le moteur lit les images : les clés de MODULES dans lumen_moteur/vision/__init__.py (qwen35
- * aujourd'hui ; gemma4 et inkling2_loop aux lots V2 et V3). Pour les autres, le fichier mmproj ne sert pas encore.
+ * Architectures dont le moteur lit les images : les clés de MODULES dans lumen_moteur/vision/__init__.py (qwen35 :
+ * Qwen3.8 27B et 9B ; qwen4exp : Qwen3.8-Flash-Next, même projecteur, sur Mac comme sur PC ; gemma4 et inkling2_loop
+ * aux lots V2 et V3). Pour les autres, le fichier mmproj ne sert pas encore. Lues à chaque liste : ajouter une
+ * architecture à MODULES suffit pour que /api/tags et /api/show l'annoncent (capacité « vision », bouton d'image).
  */
 function architecturesImages(): Set<string> | null {
   try {

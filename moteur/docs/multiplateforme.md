@@ -810,6 +810,36 @@ sur F-mlx dans un créneau, où l'on mesure aussi la vitesse.
 - *Critère* : 5 images types. Le texte écrit dans une image (OCR) est rendu **exactement** ; les descriptions sont
   jugées équivalentes à R0.
 
+**V1 bis · Vision qwen4exp (Qwen3.8-Flash-Next)** · M · Puce : créneau · Dépend de : V1, C1, P4
+- *Projecteur* : `mmproj-Qwen3.8-Flash-Next-BF16.gguf`, celui du dépôt du modèle (SC117), 907 542 944 octets. Son
+  en-tête est celui du 27B (`qwen3vl_merger`, ViT de 27 blocs de 1 152, 16 têtes, pièces de 16, fusion 2 × 2, aucune
+  couche deepstack), sauf `projection_dim = 2560`, le plongement de Flash-Next. `vision/qwen35.py` sert donc tel quel
+  (`MODULES["qwen4exp"] = "qwen35"`). `brancher` lit la largeur dans `arch.dim`, ou à défaut dans l'en-tête.
+- *Modèle de texte* : d'après `transformers` (`models/qwen4_exp`), les plongements de l'image remplacent ceux des
+  `<|image_pad|>`. La PLE hache les ids, donc 248056 (`ple.image_token_id`) à ces places. La M-RoPE est entrelacée
+  `[11, 11, 10, 0]`, avec les positions de `get_rope_index` (celles de qwen35). Les requêtes de l'indexeur prennent la
+  position 3D de leur jeton. La clé d'un bloc prend la position 3D de son **premier** jeton (`group_starts`). Pas de
+  deepstack.
+- *Fichiers* :
+  - Mac : `modele.py` (`Etat.rope`, `Etat.decalage`, plongements à la place des `<|image_pad|>`), `blocs/qsa.py`
+    (`_rope_3d`), `architectures/qwen4exp.py` ; `__main__.py` charge F-mlx pour le seul projecteur ;
+  - PC : `architectures/qwen4exp_f.py` (`_plan_rope`, `_positions`, indexeur en `multi_entrelace` quand une passe
+    contient des jetons d'image) ;
+  - commun : `qwen35.verifier_images` et `qwen35.inserer_plongements` ;
+  - tests : `tests/test_vision_qwen4exp.py`.
+- *Critère* : les deux chemins donnent les mêmes logits sur la miniature avec images (`TestCheminMlx`, créneau puce).
+  Sur le vrai modèle, il décrit juste 3 images (dont une capture d'écran) ; le texte seul ne recule pas.
+- *Mesures* (07/12/2026, Mac M5 de 32 Go, IQ3_XXS, mémoire « rapide », sans réflexion) :
+  - la capture d'écran est recopiée exactement ;
+  - le robot est bien décrit, et la fenêtre placée du bon côté sur l'image en miroir ;
+  - les formes : 7 cercles et 4 carrés sont comptés justes avec la réflexion, mais « 6, 4 » sans elle ;
+  - encodage : 12 s pour 1 024 jetons (8,0 s pour l'encodeur seul), 4,0 s pour 680, 2,7 s pour 532 ;
+  - premier mot : 12,7 à 22,7 s, dont environ 10 s de lecture du prompt (les experts lus sur le SSD) ;
+  - génération : 10,4 à 13,3 jetons/s ;
+  - texte seul : mêmes réponses qu'avant, à vitesse égale ou meilleure.
+  Sur ggml-cpu (chemin PC, essayé sur ce Mac), une image de 64 jetons est encodée en 8,2 s, le prompt est lu en
+  20,9 s, la génération va à 3 jetons/s, et la réponse est juste.
+
 **V2 · Vision gemma4** · L · Puce : créneau · Dépend de : A3. Même critère ; l'audio du 12B vient plus tard.
 
 **V3 · Vision inkling** · L · Puce : créneau · Dépend de : A5. Même critère.

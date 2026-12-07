@@ -422,7 +422,13 @@ axe est l'axe des positions).
 La M-RoPE entrelacée (`LLAMA_ROPE_TYPE_IMROPE`, `rope.dimension_sections = [11, 11, 10, 0]`) prend, pour la paire `i`,
 la position du flux `i % 3` (0 = temps, 1 = hauteur, 2 = largeur) ; les trois bornes (33, 33, 30) sont toujours
 respectées pour `i < 32`. Pour du texte, les trois flux valent `p` : la M-RoPE est **exactement** la RoPE ci-dessus.
-Elle ne diffère que pour les jetons d'image (positions 2D), hors sujet ici.
+Elle ne diffère que pour les jetons d'image (positions 2D). Ce cas est traité depuis le lot V1 bis
+(`docs/multiplateforme.md`), d'après `transformers` (`models/qwen4_exp`) :
+- une image commencée à la position `r0` met son jeton (ligne, colonne) en `(r0, r0 + ligne, r0 + colonne)`, et le
+  texte reprend ensuite à `r0 + max(gh, gw)` ;
+- les requêtes et les clés de l'attention, comme les requêtes de l'indexeur, prennent la position 3D de leur jeton ;
+- la clé d'un bloc de l'indexeur prend celle de son **premier** jeton, `4b` (`group_starts`), et non `4b` lui-même.
+Côté Mac, voir `blocs/qsa.py` (`_rope_3d`, table `modele.Etat.rope`) ; côté PC, `architectures/qwen4exp_f.py`.
 
 Précision : HF calcule `inv_freq` puis `p · inv_freq` en float32 et convertit cos/sin au type des activations (bf16) ;
 llama.cpp calcule l'angle en float32 par multiplications successives. Les deux diffèrent un peu aux grandes positions ;
@@ -591,8 +597,8 @@ float32 = 512 Mio à 262k jetons) : la traiter par sous-blocs de lignes.
   elles ; effet attendu négligeable.
 - **Inversion triangulaire sur GPU avec MLX** : disponibilité de `mx.linalg.solve_triangular`/`inv` sur le GPU non
   vérifiée ; la formule de doublement (§4.5) contourne le problème.
-- **Non couverts ici** : positions M-RoPE des jetons d'image (flux t/h/w distincts), extension de contexte au-delà de
-  262 144 (YaRN / linéaire, que Strata propose en option), bloc MTP (aussi une couche QSA, avec ses tenseurs sous des
-  noms HF dans ce GGUF), hyper-connexions, PLE, MoE.
+- **Non couverts ici** : extension de contexte au-delà de 262 144 (YaRN / linéaire, que Strata propose en option), bloc
+  MTP (aussi une couche QSA, avec ses tenseurs sous des noms HF dans ce GGUF), hyper-connexions, PLE, MoE. (Les
+  positions M-RoPE des jetons d'image le sont au § 5.4 depuis le lot V1 bis.)
 - **Précision des angles RoPE** aux très grandes positions : HF (cos/sin en bf16), llama.cpp (float32 cumulatif) et
   Strata (table float64 en option) ne donnent pas exactement les mêmes angles ; choisir float32 ou une table float64.

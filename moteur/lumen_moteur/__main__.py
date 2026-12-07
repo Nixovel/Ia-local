@@ -16,6 +16,8 @@ mmproj.gguf de son dossier ou de sa fiche lumen.json) se charge sur le même bac
 1 024 jetons par image (--vision-max-jetons, ou la variable LUMEN_VISION_MAX_JETONS : une plus grande image est réduite
 avant l'encodeur, proportions gardées) ; --mmproj aucun s'en passe. Un projecteur illisible,
 ou d'une famille sans encodeur, ne bloque pas le modèle : il est servi en texte seul, avec la raison dans le journal.
+Un modèle qui calcule sans F (qwen4exp sur un Mac : MLX et noyaux Metal, calcul_interne) a quand même son projecteur :
+l'interface F (calcul.charger(), F-mlx sur la puce) est alors chargée pour lui seul (lot V1 bis).
 
 Un modèle d'embeddings (drapeau Architecture.embeddings) se charge par embeddings.charger, sur le processeur
 (LUMEN_CALCUL_EMBEDDINGS, sinon mlx-cpu, ggml-cpu ou numpy), et se sert par serveur.ServeurEmbeddings : /v1/embeddings,
@@ -81,15 +83,17 @@ def _projecteur(option: str | None, chemin: str, architecture: str, F, modele, m
         fichier = decrire(chemin).get("vision")
     if not fichier:
         return None
-    from . import vision
+    from . import calcul, vision
     from .catalogue import ModeleNonPrisEnCharge
     try:
         if F is None:
-            raise ModeleNonPrisEnCharge("ce modèle calcule sans l'interface F : pas d'encodeur d'images")
+            # Le modèle de texte calcule sans F (qwen4exp sur un Mac : modele.py, MLX et noyaux Metal) ; l'encodeur
+            # d'images, lui, est écrit contre F : F-mlx sur la puce, chargé pour lui seul (même processus, même MLX)
+            F = calcul.charger()
         projecteur = vision.ouvrir(architecture, fichier, F, max_jetons=max_jetons)
         projecteur.brancher(modele)
         return projecteur
-    except (ModeleNonPrisEnCharge, OSError, ValueError) as e:
+    except (ModeleNonPrisEnCharge, calcul.CalculIndisponible, OSError, ValueError) as e:
         print(f"Vision désactivée ({os.path.basename(str(fichier))}) : {e}", file=sys.stderr, flush=True)
         return None
 

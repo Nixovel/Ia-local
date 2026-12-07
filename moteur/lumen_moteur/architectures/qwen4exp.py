@@ -12,7 +12,11 @@ exactement comme avant, et la route chaude (Modele.avancer) est la même. L'enve
                            « ouvrir ET charger le modèle » ; Modele.charger ne charge que la partie dense et préchauffe
                            le cache d'experts.
   etat_neuf, avancer       ceux de Modele : mêmes appels, mêmes logits (un mx.array encore en calcul : la puce travaille
-                           pendant que Python avance) ; avancer refuse des images (pas de vision).
+                           pendant que Python avance). Images (lot V1 bis, vision de Flash-Next) : une fois le
+                           projecteur branché (vision.qwen35.Projecteur.brancher met vision à True ; __main__ le calcule
+                           sur F-mlx, l'interface F chargée pour lui seul), avancer(ids, etat, images) vérifie les
+                           ImageEncodee placées (qwen35.verifier_images) et les passe à Modele.avancer (modele.py :
+                           plongements à la place des <|image_pad|>, positions M-RoPE, blocs/qsa.py).
   copier_etat              modele.Etat.copie (copie calculée tout de suite par mx.eval), par défaut d'Architecture.
   changer_memoire          Modele.changer_memoire (arène des experts redimensionnée sans recharger).
   memoire, experts, budget_experts_gio, instantanes, meta
@@ -132,9 +136,23 @@ class Qwen4Exp(Architecture):
         return self.modele.etat_neuf()
 
     def avancer(self, ids: Sequence[int], etat: Etat, images=None, *, tous_les_logits: bool = False):
-        if images is not None:
-            raise ValueError("qwen4exp : ce modèle ne lit pas d'images")
+        if images:
+            return self.modele.avancer(ids, etat, tous_les_logits, images=self._verifier_images(images))
         return self.modele.avancer(ids, etat, tous_les_logits)
+
+    def _verifier_images(self, images) -> list[tuple]:
+        """Les ImageEncodee du prompt, vérifiées (qwen35.verifier_images) ; refus clair sans projecteur branché, ou si
+        la M-RoPE de l'en-tête n'est pas celle que blocs/qsa.py calcule ([11, 11, 10, 0], 64 dimensions)."""
+        if not self.vision:
+            raise ValueError("qwen4exp : aucun projecteur de vision branché (vision.qwen35.Projecteur.brancher)")
+        from .qwen35 import verifier_images
+        meta = self.meta
+        sections = tuple(int(s) for s in (meta.get("qwen4exp.rope.dimension_sections") or ()))
+        sections += (0,) * (4 - len(sections))
+        if sections != (11, 11, 10, 0) or int(meta.get("qwen4exp.rope.dimension_count", 64)) != 64:
+            raise ValueError(f"qwen4exp : rope.dimension_sections = {list(sections)} : les images ne se lisent ici "
+                             f"qu'avec [11, 11, 10, 0] sur 64 dimensions (blocs/qsa.py)")
+        return verifier_images(images, int(meta["qwen4exp.embedding_length"]), "qwen4exp")
 
     # ---------- mémoire
 

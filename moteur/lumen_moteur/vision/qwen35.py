@@ -5,6 +5,14 @@ Le projecteur est le fichier mmproj.gguf à côté du modèle (general.architect
 clip.projector_type = « qwen3vl_merger ») : un ViT de 27 blocs, puis la fusion des pièces 2 × 2 vers le plongement du
 modèle de texte. Prétraitement en NumPy (vision/commun.py), calcul contre l'interface F seulement.
 
+Sert aussi à qwen4exp (Qwen3.8-Flash-Next, lot V1 bis) : son mmproj (mmproj-Qwen3.8-Flash-Next-BF16.gguf, celui du
+dépôt du modèle, SC117) a exactement le même en-tête et les mêmes tenseurs que celui du 27B (relevé le 07/12/2026 :
+qwen3vl_merger, 27 blocs de 1 152, 16 têtes, FFN de 4 304, pièces de 16, fusion 2 × 2, image_size 768, moyenne et
+écart 0,5, aucune couche deepstack), sauf projection_dim = 2 560 (le plongement de Flash-Next) au lieu de 5 120 ;
+transformers (Qwen4ExpVisionModel) le confirme : même ViT que Qwen3.5. Sur un Mac, Flash-Next calcule sans F
+(architectures/qwen4exp.py) : __main__ charge alors F (F-mlx) pour ce seul projecteur. brancher lit la largeur du
+modèle de texte dans arch.dim (qwen35, qwen4exp_f) ou, à défaut, dans son en-tête ({arch}.embedding_length).
+
   Projecteur(gguf, F)        charge le projecteur ; refuse un fichier illisible (ModeleNonPrisEnCharge, en français)
     .pretraiter(source)      image (data URL, base64, octets, Path, ou tableau (H, W, 3) uint8) → ImagePrete
     .encoder(source)         → ImageEncodee : plongements (n, E du modèle de texte), grille fusionnée (gh, gw)
@@ -296,6 +304,22 @@ def deplier(ids: Sequence[int], images: Sequence[ImageEncodee], pad: int) -> tup
                      f"{', '.join(str(im.jetons) for im in images) or '0'} jetons")
 
 
+def largeur_texte(arch) -> int | None:
+    """Largeur des plongements du modèle de texte chargé `arch` : arch.dim.plongement (qwen35, qwen4exp sur F), sinon
+    {general.architecture}.embedding_length de son en-tête arch.meta (qwen4exp sur un Mac, enveloppe de modele.py) ;
+    None si rien ne la donne."""
+    largeur = getattr(getattr(arch, "dim", None), "plongement", None)
+    if largeur is not None:
+        return int(largeur)
+    try:
+        meta = getattr(arch, "meta", None) or {}
+    except AttributeError:                                # enveloppe pas encore chargée
+        return None
+    nom = meta.get("general.architecture")
+    v = meta.get(f"{nom}.embedding_length") if nom else None
+    return int(v) if v is not None else None
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # Projecteur
 
@@ -443,12 +467,11 @@ class Projecteur:
     # ---------- branchement sur le modèle de texte
 
     def brancher(self, arch) -> None:
-        """Vérifie que `arch` (Qwen35 chargée) va avec ce projecteur (largeur des plongements), puis arch.vision = True :
-        avancer accepte alors des ImageEncodee."""
-        dim = getattr(arch, "dim", None)
-        largeur = getattr(dim, "plongement", None)
+        """Vérifie que `arch` (Qwen35, ou qwen4exp, chargée) va avec ce projecteur (largeur des plongements), puis
+        arch.vision = True : avancer accepte alors des ImageEncodee."""
+        largeur = largeur_texte(arch)
         if largeur is None:
-            raise ValueError("brancher : une architecture qwen35 chargée est attendue")
+            raise ValueError("brancher : une architecture qwen35 ou qwen4exp chargée est attendue")
         if largeur != self.h.projection:
             raise ModeleNonPrisEnCharge(f"projecteur de largeur {self.h.projection} pour un modèle de texte de "
                                         f"largeur {largeur} : ce n'est pas le projecteur de ce modèle")
@@ -472,4 +495,4 @@ def ouvrir(chemin, F, **reglages) -> Projecteur:
 __all__ = ["BASE_ROPE", "Hyper", "ImageEncodee", "ImagePrete", "JETONS", "MAX_JETONS", "MIN_JETONS", "OCTETS_ATTENTION",
            "Projecteur", "VARIABLE_MAX_JETONS",
            "TYPE_PROJECTEUR", "deplier", "diagnostic", "hyper", "interpolation_positions", "jetons_vision",
-           "ordre_de_fusion", "ouvrir"]
+           "largeur_texte", "ordre_de_fusion", "ouvrir"]

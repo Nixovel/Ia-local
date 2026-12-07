@@ -5,7 +5,9 @@ encodeur écrit contre l'interface de calcul F (calcul/interface.py), un module 
 
   commun.py     décodage d'une image (data URL, base64, PNG à nous ; JPEG et WebP par Pillow ou sips) et
                 redimensionnement, sans backend de calcul
-  qwen35.py     projecteur « qwen3vl_merger » de Qwen3.8 27B et 9B (lot V1)
+  qwen35.py     projecteur « qwen3vl_merger » de Qwen3.8 27B et 9B (lot V1), et de Qwen3.8-Flash-Next (qwen4exp,
+                lot V1 bis : le même ViT, projeté sur 2 560 ; sur un Mac, calculé par F-mlx à côté du modèle de texte
+                qui, lui, calcule sans F)
 
   ouvrir(architecture, chemin, F, **reglages)   le projecteur du fichier mmproj `chemin` pour un modèle de texte
                 d'architecture `architecture` (general.architecture) ; ModeleNonPrisEnCharge si cette famille n'a pas
@@ -20,8 +22,9 @@ from __future__ import annotations
 
 import importlib
 
-# general.architecture du modèle de texte → module de son encodeur
-MODULES = {"qwen35": "qwen35"}
+# general.architecture du modèle de texte → module de son encodeur (agent/moteurs.ts, architecturesImages, lit ces clés :
+# une sur une ligne, entre guillemets, suivie de « : »)
+MODULES = {"qwen35": "qwen35", "qwen4exp": "qwen35"}
 
 
 def ouvrir(architecture: str, chemin, F, **reglages):

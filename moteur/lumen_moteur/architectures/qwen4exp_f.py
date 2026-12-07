@@ -59,7 +59,24 @@ Experts (lot P4, § 5) : ExpertsCarte, ExpertsRam.
     et la carte les calcule tous ; la couche suivante se lit pendant ce temps dans un tampon en RAM.
 
 État d'une séquence (EtatCouches) : GDN {"conv", "S"} ; QSA {"K", "V" (f16), "kb" (clés brutes f32), "Kb" (clés de
-blocs f32)} par paliers de PAS positions ; extra {"ple_hist" (9, 10 240) f32, "ple_derniers" [id t−1, id t−2]}.
+blocs f32)} par paliers de PAS positions ; extra {"ple_hist" (9, 10 240) f32, "ple_derniers" [id t−1, id t−2]}, et
+avec des images {DECALAGE (entier), QUEUE_ROPE (positions des jetons du bloc incomplet)}.
+
+Images (lot V1 bis, vision de Flash-Next ; encodeur : vision/qwen35.py, le projecteur du 27B projeté sur 2 560) :
+avancer(ids, etat, images) reçoit les ImageEncodee placées de TOUT le prompt (comme qwen35). Les jetons d'une image
+prennent ses plongements au lieu de token_embd (qwen35.inserer_plongements), avant les 4 flux ; la PLE hache leurs ids
+(<|image_pad|> = ple.image_token_id), comme transformers. Positions M-RoPE entrelacées (sections [11, 11, 10, 0]) de
+qwen35.positions_images : image commencée à r0 = place + décalage → (r0, r0 + ligne, r0 + colonne) ; le texte reprend
+à r0 + max(gh, gw) (etat.extra[DECALAGE]). Où elles servent (Qwen4ExpTextQSAIndexer et Qwen4ExpTextAttention de
+transformers) :
+  - attention : q et k (entree_porte_generique, déjà en M-RoPE) ;
+  - requêtes de l'indexeur : la position 3D de chaque jeton ;
+  - clé du bloc b : la position 3D de son PREMIER jeton, 4b. Une passe recalcule les blocs qu'elle touche, dont le
+    premier peut commencer avant elle : les positions de ces 0 à 3 jetons sont gardées dans etat.extra[QUEUE_ROPE].
+Une passe sans jeton d'image (t = h = w partout, génération comprise) garde la RoPE « neox » de l'indexeur, aux
+positions décalées : seul pos["idx"] change, et le jeton rejoué reste le même graphe. Une passe avec des jetons
+d'image (pos["mrope"]) passe l'indexeur en M-RoPE (qwen35.MODE_ROPE). Texte seul depuis le début : rien de cela,
+positions = places, comme avant.
 
 Réglages : Plan.memoire « rapide » (la plus grande arène que la carte permet ; en RAM, la RAM disponible moins
 MARGE_RAM, au plus PART_RAM de la RAM) ou « econome » (moitié de chacune laissée aux autres programmes) ;
@@ -89,6 +106,9 @@ ARCH = "qwen4exp"
 GIO = 1 << 30
 EPS_HC = 1e-6                     # normes des hyper-connexions et de la PLE (blocs/hyper.py, blocs/ple.py)
 BLOC = 4                          # jetons par bloc de l'indexeur (compress_ratios)
+DECALAGE = qwen35.DECALAGE        # etat.extra, images : position RoPE − place du prochain jeton de texte
+QUEUE_ROPE = "rope_queue"         # etat.extra, images : positions (t, h, w) des jetons du bloc incomplet (0 à 3)
+_HORS_TENSEURS = ("ple_derniers", DECALAGE, QUEUE_ROPE)   # entrées de etat.extra qui ne sont pas des tenseurs
 GRAND = 1e30                      # masque additif de l'indexeur : 0 ou −GRAND
 PAS = 1024                        # palier des caches KV, en positions (multiple de BLOC)
 MORCEAU = 512                     # jetons par passe d'un prompt
@@ -130,6 +150,11 @@ _DENSES = {"hc_attn_norm.weight", "hc_ffn_norm.weight", "ffn_gate_inp.weight", "
            "indexer.q_proj.weight", "indexer.k_proj.weight", "indexer.q_norm.weight", "indexer.k_norm.weight",
            "ple_norm_key.weight", "ple_norm_query.weight", "ple_norm_conv.weight"}
 _EXPERTS = ("ffn_gate_exps", "ffn_up_exps", "ffn_down_exps")
+
+
+def _texte(pos: np.ndarray) -> bool:
+    """Positions (3, n) de jetons de texte : t = h = w pour chacun (la M-RoPE s'y réduit à la RoPE « neox »)."""
+    return bool((pos[1] == pos[0]).all() and (pos[2] == pos[0]).all())
 
 
 def _vers_qwen35(meta: dict) -> dict:
@@ -996,14 +1021,14 @@ class Qwen4ExpF(Qwen35):
             copies = []
             for c, f in list(zip(ancien.couches, self._fixes)) + [(ancien.extra, self._fixes_extra)]:
                 for k, v in list(c.items()):
-                    if k != "ple_derniers" and v is not None and v is f.get(k):
+                    if k not in _HORS_TENSEURS and v is not None and v is f.get(k):
                         c[k] = F.copier(v)
                         copies.append(c[k])
             if copies:
                 F.calculer_async(*copies)
         for c, f in list(zip(etat.couches, self._fixes)) + [(etat.extra, self._fixes_extra)]:
             for k, v in list(c.items()):
-                if k == "ple_derniers" or v is None:
+                if k in _HORS_TENSEURS or v is None:
                     continue
                 fixe = f.get(k)
                 if v is fixe:
@@ -1074,6 +1099,15 @@ class Qwen4ExpF(Qwen35):
                            porte=self.porte_gdn)
         return F.lin(y, p["ssm_out"]), conv, S
 
+    def _rope_indexeur(self, u, positions, pos: dict):
+        """RoPE de l'indexeur (requêtes ou clés de blocs, (n, têtes, 128)) : « neox » aux positions 1D (n,) d'une passe
+        sans jeton d'image, M-RoPE entrelacée aux positions (4, n) sinon (pos["mrope"] ; voir l'en-tête)."""
+        d = self.dim
+        if pos.get("mrope"):
+            return self.F.rope(u, positions, dims=d.dims_rope, mode=qwen35.MODE_ROPE, base=d.base_rope,
+                               sections=d.sections)
+        return self.F.rope(u, positions, dims=d.dims_rope, mode="neox", base=d.base_rope)
+
     def _qsa(self, l: int, xin, p: dict, c: dict, pos: dict, Tk: int | None):
         """Couche QSA : caches écrits (set_rows, sur place), clés des blocs touchés recalculées, attention dense ou
         clairsemée (indexeur). Tk : clés lues (None : toute la capacité, graphe rejoué). Rend la sortie (T, D)."""
@@ -1092,8 +1126,7 @@ class Qwen4ExpF(Qwen35):
         nbk = F.forme(blocs)[0]
         brut = F.reshape(F.get_rows(c["kb"], rangs), (nbk, BLOC, self.dim_idx))
         cles = F.rms_norm(F.mean(brut, axe=1), p["indexer.k_norm"], eps=d.eps)
-        cles = F.rope(F.reshape(cles, (nbk, 1, self.dim_idx)), pos_blocs, dims=d.dims_rope, mode="neox",
-                      base=d.base_rope)
+        cles = self._rope_indexeur(F.reshape(cles, (nbk, 1, self.dim_idx)), pos_blocs, pos)
         c["Kb"] = F.set_rows(c["Kb"], blocs, F.reshape(cles, (nbk, self.dim_idx)))
         cap = F.forme(c["K"])[0]
         clairseme = pos["clairseme"] and self.indexeur[l]
@@ -1115,8 +1148,8 @@ class Qwen4ExpF(Qwen35):
         T = F.forme(xin)[0]
         nb = Tk // BLOC
         qi = F.reshape(F.lin(xin, p["indexer.q_proj"]), (T, self.tetes_idx, self.dim_idx))
-        qi = F.rope(F.rms_norm(qi, p["indexer.q_norm"], eps=d.eps), pos["lignes"], dims=d.dims_rope, mode="neox",
-                    base=d.base_rope)
+        qi = self._rope_indexeur(F.rms_norm(qi, p["indexer.q_norm"], eps=d.eps),
+                                 pos["rope"] if pos.get("mrope") else pos["idx"], pos)
         s = F.matmul(F.reshape(qi, (T * self.tetes_idx, self.dim_idx)), F.vue(Kb, 0, 0, nb), transposer_b=True)
         s = F.scale(F.sum(F.reshape(F.relu(s), (T, self.tetes_idx, nb)), axe=1), self.dim_idx ** -0.5)   # (T, nb)
 
@@ -1206,24 +1239,66 @@ class Qwen4ExpF(Qwen35):
         x, _ = self._melange(R, self.norme_hc_sortie, *self.hc_sortie)
         return self.F.lin(x, self.sortie)
 
-    def _positions(self, p0: int, T: int) -> tuple[dict, bool]:
-        """Tenseurs de positions d'une passe de T jetons à p0, et si l'indexeur trie déjà les blocs (clairsemé)."""
+    def _plan_rope(self, etat: EtatCouches, T: int, images=None) -> tuple[np.ndarray | None, list]:
+        """Images (voir l'en-tête) : positions (3, q + T) des jetons p0 − q … p0 + T − 1 de la passe (p0 =
+        etat.longueur, q = p0 mod 4 : le début du bloc incomplet, gardé dans etat.extra[QUEUE_ROPE]) et segments
+        d'image (qwen35.positions_images) ; met à jour etat.extra[DECALAGE] et [QUEUE_ROPE] pour la passe suivante.
+        Texte seul depuis le début (ni image, ni décalage) : (None, []), rien n'est écrit."""
+        decalage = etat.extra.get(DECALAGE)
+        if not images and decalage is None:
+            return None, []
+        p0 = etat.longueur
+        rope, morceaux, apres = qwen35.positions_images(images or [], p0, T, int(decalage or 0))
+        q = p0 % BLOC
+        queue = etat.extra.get(QUEUE_ROPE)
+        if decalage is None or queue is None or len(queue) != q:     # première image : texte seul jusqu'ici
+            avant = np.tile(np.arange(p0 - q, p0, dtype=np.int64), (3, 1)) + int(decalage or 0)
+        else:
+            avant = np.array(queue, dtype=np.int64).reshape(q, 3).T
+        ext = np.concatenate([avant, rope[:3].astype(np.int64)], axis=1)
+        reste = (p0 + T) % BLOC
+        etat.extra[DECALAGE] = int(apres)
+        etat.extra[QUEUE_ROPE] = tuple(tuple(int(v) for v in ext[:, j]) for j in range(ext.shape[1] - reste,
+                                                                                         ext.shape[1]))
+        return ext, morceaux
+
+    def _positions(self, p0: int, T: int, ext: np.ndarray | None = None, base: int = 0) -> tuple[dict, bool]:
+        """Tenseurs de positions d'une passe de T jetons à p0, et si l'indexeur trie déjà les blocs (clairsemé).
+        ext : None (texte seul : position = place), ou les positions (3, n) des jetons base … base + n − 1 (_plan_rope),
+        qui couvrent 4·(p0 // 4) … p0 + T − 1. Clés : lignes (places dans les caches), rope (4, T) de l'attention,
+        idx (T,) de l'indexeur hors images, mrope (des jetons d'image : l'indexeur en M-RoPE), blocs (lignes des clés
+        brutes, blocs touchés, positions de leur premier jeton : (n,) ou (4, n) si mrope), nc."""
         F = self.F
         r = np.arange(p0, p0 + T, dtype=np.int32)
         b0, b1 = p0 // BLOC, (p0 + T - 1) // BLOC
         blocs = np.arange(b0, b1 + 1, dtype=np.int32)
         nc = ((r + 1) // BLOC).astype(np.float32).reshape(T, 1)
-        pos = {"lignes": F.entree(r), "rope": F.entree(np.stack([r, r, r, np.zeros_like(r)]).astype(np.int32)),
+        if ext is None:
+            rope, idx, debuts, mrope = np.stack([r, r, r, np.zeros_like(r)]), r, blocs * BLOC, False
+        else:
+            t = ext[:, p0 - base : p0 + T - base]                       # (3, T) : (t, h, w) des jetons de la passe
+            d = ext[:, blocs * BLOC - base]                             # (3, n) : ceux du premier jeton de chaque bloc
+            mrope = not (_texte(t) and _texte(d))
+            rope = np.concatenate([t, np.zeros((1, T), np.int64)])
+            idx = t[0]
+            debuts = np.concatenate([d, np.zeros((1, len(blocs)), np.int64)]) if mrope else d[0]
+        pos = {"lignes": F.entree(r), "rope": F.entree(np.ascontiguousarray(rope, dtype=np.int32)),
+               "idx": F.entree(np.ascontiguousarray(idx, dtype=np.int32)), "mrope": bool(mrope),
                "blocs": (F.entree(np.arange(BLOC * b0, BLOC * (b1 + 1), dtype=np.int32)), F.entree(blocs),
-                         F.entree(blocs * BLOC)),
+                         F.entree(np.ascontiguousarray(debuts, dtype=np.int32))),
                "nc": F.entree(nc)}
         return pos, (p0 + T) // BLOC > self.budget_blocs
 
     # ---------- calcul
 
+    def _verifier_images(self, images) -> list[tuple]:
+        """Les ImageEncodee du prompt vérifiées (qwen35.verifier_images), en (debut, plongements, gh, gw) triés."""
+        if not self.vision:
+            raise ValueError(f"{ARCH} : aucun projecteur de vision branché (vision.qwen35.Projecteur.brancher)")
+        return qwen35.verifier_images(images, self.dim.plongement, ARCH)
+
     def avancer(self, ids: Sequence[int], etat: EtatCouches, images=None, *, tous_les_logits: bool = False):
-        if images:
-            raise ValueError("qwen4exp : ce modèle ne lit pas d'images")
+        images = self._verifier_images(images) if images else None
         ids = [int(i) for i in ids]
         if not ids:
             raise ValueError("avancer : au moins un jeton")
@@ -1232,10 +1307,10 @@ class Qwen4ExpF(Qwen35):
         if etat.longueur + len(ids) > self.capacite_max:
             raise ValueError(f"qwen4exp : {etat.longueur + len(ids)} jetons, au-delà du contexte prévu "
                              f"({self.capacite_max})")
-        if len(ids) == 1 and not tous_les_logits and getattr(self, "rejouer", False):
+        if len(ids) == 1 and not tous_les_logits and not images and getattr(self, "rejouer", False):
             return self._un_jeton(ids[0], etat)
         if len(ids) == 1 and self.ram is not None:
-            sortie = self._passe(ids, etat, tous_les_logits, True)
+            sortie = self._passe(ids, etat, tous_les_logits, True, images)
             self._apres_jeton()
             return sortie
         par_couche = len(ids) > SEUIL_COUCHE and getattr(self, "prechargeur", None) is not None
@@ -1244,14 +1319,14 @@ class Qwen4ExpF(Qwen35):
         for a in range(0, len(ids), pas):
             dernier = a + pas >= len(ids)
             passe = self._passe_par_couche if par_couche else self._passe
-            logits = passe(ids[a:a + pas], etat, tous_les_logits, dernier)
+            logits = passe(ids[a:a + pas], etat, tous_les_logits, dernier, images)
             if logits is not None:
                 sorties.append(logits)
         if self.ram is not None:
             self.ram.verifier()
         return sorties[0] if len(sorties) == 1 else np.concatenate(sorties)
 
-    def _passe_par_couche(self, ids: list[int], etat: EtatCouches, tous: bool, dernier: bool):
+    def _passe_par_couche(self, ids: list[int], etat: EtatCouches, tous: bool, dernier: bool, images=None):
         """Long prompt, couche par couche (voir l'en-tête) : tous les jetons passent la couche l, par morceaux de
         MORCEAU dans l'ordre (états GDN, caches et historique de la PLE avancent d'un morceau au suivant), avant la
         couche l + 1 ; les experts de la couche l + 1 se lisent d'avance pendant ce temps. Mêmes logits que _passe."""
@@ -1261,13 +1336,15 @@ class Qwen4ExpF(Qwen35):
             if not couche.gdn:
                 self._reserver(c, p0, p0 + T)
         e = self._e_ple(ids, etat)
+        ext, morceaux = self._plan_rope(etat, T, images)
         bornes = [(a, min(T, a + self.morceau)) for a in range(0, T, self.morceau)]
         positions = []
         for a, b in bornes:
-            pos, clairseme = self._positions(p0 + a, b - a)
+            pos, clairseme = self._positions(p0 + a, b - a, ext, p0 - p0 % BLOC)
             pos["clairseme"] = clairseme
             positions.append(pos)
         x0 = F.get_rows(self.emb, F.entree(np.asarray(ids, dtype=np.int32)))
+        x0 = qwen35.inserer_plongements(F, x0, morceaux, T)                # images : leurs plongements
         R0 = F.repeat(F.reshape(x0, (T, 1, d.plongement)), hc, 1)
         R = [F.contigu(F.vue(R0, 0, a, b)) for a, b in bornes]
         hist = etat.extra.get("ple_hist")
@@ -1320,7 +1397,7 @@ class Qwen4ExpF(Qwen35):
         e, etat.extra["ple_derniers"] = self.table.lire(ids, etat.extra.get("ple_derniers", [None, None]))
         return self.F.entree(e)
 
-    def _passe(self, ids: list[int], etat: EtatCouches, tous: bool, dernier: bool):
+    def _passe(self, ids: list[int], etat: EtatCouches, tous: bool, dernier: bool, images=None):
         F, d, hc = self.F, self.dim, self.hc
         T, p0 = len(ids), etat.longueur
         n = p0 + T
@@ -1328,9 +1405,11 @@ class Qwen4ExpF(Qwen35):
             if not couche.gdn:
                 self._reserver(c, p0, n)
         e = self._e_ple(ids, etat)
-        pos, clairseme = self._positions(p0, T)
+        ext, morceaux = self._plan_rope(etat, T, images)
+        pos, clairseme = self._positions(p0, T, ext, p0 - p0 % BLOC)
         pos["clairseme"] = clairseme
         x0 = F.get_rows(self.emb, F.entree(np.asarray(ids, dtype=np.int32)))
+        x0 = qwen35.inserer_plongements(F, x0, morceaux, T)                # images : leurs plongements
         R = F.repeat(F.reshape(x0, (T, 1, d.plongement)), hc, 1)
         hist = etat.extra.get("ple_hist")
         for l, c in enumerate(etat.couches):
@@ -1358,7 +1437,8 @@ class Qwen4ExpF(Qwen35):
                 self._reserver(c, p0, p0 + 1)
         self._adopter(etat)
         e = self._e_ple([i], etat)
-        pos, clairseme = self._positions(p0, 1)
+        ext, _ = self._plan_rope(etat, 1)                 # après une image : positions décalées (texte, neox)
+        pos, clairseme = self._positions(p0, 1, ext, p0 - p0 % BLOC)
         cles = [("conv", "S") if couche.gdn else ("K", "V", "kb", "Kb") for couche in self.couches]
         etats = [c[a] for c, ab in zip(etat.couches, cles) for a in ab]
         logits, etats, hist = self._etape_rejouee(F.entree(np.array([i], dtype=np.int32)), e, pos, etats,

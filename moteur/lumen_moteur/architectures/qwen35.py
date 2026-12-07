@@ -385,6 +385,45 @@ def positions_images(images: Sequence[tuple], p0: int, T: int, decalage: int = 0
     return rope.astype(np.int32), morceaux, decalage
 
 
+def verifier_images(images, largeur: int, nom: str = ARCH) -> list[tuple]:
+    """Lot V1 : les ImageEncodee (vision/qwen35.py) vérifiées, en (debut, plongements float32, gh, gw) triés par place ;
+    ValueError en français (préfixé de `nom`, l'architecture) si l'une n'est pas placée, n'a pas la largeur `largeur`
+    du modèle de texte, ou en chevauche une autre. Sert aussi à qwen4exp (Flash-Next, même projecteur)."""
+    propres = []
+    for im in images:
+        p, g, debut = (getattr(im, c, None) for c in ("plongements", "grille", "debut"))
+        if p is None or g is None or debut is None:
+            raise ValueError(f"{nom} : image de type {type(im).__name__} ; une ImageEncodee placée est attendue "
+                             f"(vision.qwen35 : Projecteur.encoder puis deplier, lot V1)")
+        p = np.asarray(p, dtype=np.float32)
+        gh, gw = (int(v) for v in g)
+        if p.ndim != 2 or p.shape[1] != largeur or gh < 1 or gw < 1 or gh * gw != p.shape[0] or int(debut) < 0:
+            raise ValueError(f"{nom} : image de plongements {p.shape}, grille {tuple(g)}, début {debut} : "
+                             f"(gh·gw, {largeur}) et un début ≥ 0 attendus")
+        propres.append((int(debut), p, gh, gw))
+    propres.sort(key=lambda c: c[0])
+    for (d0, p0, _, _), (d1, _, _, _) in zip(propres, propres[1:]):
+        if d0 + len(p0) > d1:
+            raise ValueError(f"{nom} : deux images se chevauchent dans la séquence")
+    return propres
+
+
+def inserer_plongements(F, x, morceaux: list, T: int):
+    """x (T, E) : les plongements de token_embd d'une passe ; les segments d'image (a, b, plongements (b − a, E)),
+    relatifs à la passe (positions_images), prennent leur place. Rend le nouveau x (le même sans segment)."""
+    if not morceaux:
+        return x
+    pieces, cur = [], 0
+    for a, b, p in morceaux:
+        if a > cur:
+            pieces.append(F.vue(x, 0, cur, a))
+        pieces.append(F.entree(np.ascontiguousarray(p, dtype=np.float32)))
+        cur = b
+    if cur < T:
+        pieces.append(F.vue(x, 0, cur, T))
+    return pieces[0] if len(pieces) == 1 else F.concat(pieces, 0)
+
+
 @inscrire(ARCH)
 class Qwen35(Architecture):
     """qwen35 en texte, contre F (voir l'en-tête du module)."""
@@ -712,40 +751,13 @@ class Qwen35(Architecture):
         """Lot V1 : les ImageEncodee (vision/qwen35.py) vérifiées, en (debut, plongements, gh, gw) triés par place."""
         if not self.vision:
             raise ValueError("qwen35 : aucun projecteur de vision branché (vision.qwen35.Projecteur.brancher, lot V1)")
-        E, propres = self.dim.plongement, []
-        for im in images:
-            p, g, debut = (getattr(im, c, None) for c in ("plongements", "grille", "debut"))
-            if p is None or g is None or debut is None:
-                raise ValueError(f"qwen35 : image de type {type(im).__name__} ; une ImageEncodee placée est attendue "
-                                 f"(vision.qwen35 : Projecteur.encoder puis deplier, lot V1)")
-            p = np.asarray(p, dtype=np.float32)
-            gh, gw = (int(v) for v in g)
-            if p.ndim != 2 or p.shape[1] != E or gh < 1 or gw < 1 or gh * gw != p.shape[0] or int(debut) < 0:
-                raise ValueError(f"qwen35 : image de plongements {p.shape}, grille {tuple(g)}, début {debut} : "
-                                 f"(gh·gw, {E}) et un début ≥ 0 attendus")
-            propres.append((int(debut), p, gh, gw))
-        propres.sort(key=lambda c: c[0])
-        for (d0, p0, _, _), (d1, _, _, _) in zip(propres, propres[1:]):
-            if d0 + len(p0) > d1:
-                raise ValueError("qwen35 : deux images se chevauchent dans la séquence")
-        return propres
+        return verifier_images(images, self.dim.plongement, ARCH)
 
     def _inserer_images(self, x, images: list[tuple], etat: EtatCouches, p0: int, T: int):
         """Lot V1 : les plongements des images qui tombent dans [p0, p0 + T) remplacent ceux de token_embd ; rend
         (x, positions RoPE (4, T)) et met à jour le décalage de etat.extra (voir l'en-tête du module)."""
-        F = self.F
         rope, morceaux, etat.extra[DECALAGE] = positions_images(images, p0, T, int(etat.extra.get(DECALAGE, 0)))
-        if morceaux:
-            pieces, cur = [], 0
-            for a, b, p in morceaux:                      # a, b relatifs au morceau ; p : (b − a, E)
-                if a > cur:
-                    pieces.append(F.vue(x, 0, cur, a))
-                pieces.append(F.entree(np.ascontiguousarray(p)))
-                cur = b
-            if cur < T:
-                pieces.append(F.vue(x, 0, cur, T))
-            x = pieces[0] if len(pieces) == 1 else F.concat(pieces, 0)
-        return x, rope
+        return inserer_plongements(self.F, x, morceaux, T), rope
 
     def _gdn(self, h, p: dict, c: dict, residu=None):
         """Couche Gated DeltaNet (étapes 1 à 6 de l'en-tête) ; met à jour c["conv"] et c["S"]. Les projections passent
@@ -991,4 +1003,5 @@ class Qwen35(Architecture):
 
 
 __all__ = ["APPARIEMENT", "DECALAGE", "Dimensions", "MODE_ROPE", "MORCEAU", "PAS", "PORTE_GDN", "Qwen35", "diagnostic",
-           "dimensions", "entree_porte_generique", "gdn_generique", "positions_images"]
+           "dimensions", "entree_porte_generique", "gdn_generique", "inserer_plongements", "positions_images",
+           "verifier_images"]

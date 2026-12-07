@@ -27,6 +27,18 @@ Vitesse : mx.fast.rms_norm, mx.fast.rope, mx.fast.scaled_dot_product_attention (
 une fois). En génération au-delà de 2050, on rassemble (mx.take) les ≤ 2051 positions retenues au lieu de parcourir
 tout le cache ; en lecture de prompt, masque booléen par ligne, calculé par morceaux de lignes pour borner la mémoire
 des scores. La porte de sortie est un noyau compilé (mx.compile, sans forme figée).
+
+Images (vision de Flash-Next, docs/multiplateforme.md, lot V1 bis) : la RoPE est en fait la M-RoPE ENTRELACÉE de
+Qwen3-VL (rope.dimension_sections = SECTIONS = [11, 11, 10, 0], IMROPE de ggml, recomposition_frequencies de
+transformers) : la paire i tourne avec la composante i mod 3 de la position (t, h, w). Pour du texte, t = h = w : c'est
+la RoPE ci-dessus. qsa(…, rope=table) reçoit alors la table (3, ≥ n) des positions (t, h, w) de TOUS les jetons de la
+séquence (modele.Etat.rope, remplie avant la passe ; architectures/qwen35.positions_images) :
+  - requêtes et clés de l'attention, requêtes de l'indexeur : la position 3D de chaque jeton. Une passe de texte
+    (t = h = w, positions consécutives, décalées par les images d'avant) garde mx.fast.rope à sa première position ;
+    une passe qui contient des jetons d'image passe par _rope_3d (angles en float64 sur l'hôte, cos et sin en float32) ;
+  - clé du bloc b de l'indexeur : la position 3D de son PREMIER jeton, 4b (group_starts de Qwen4ExpTextQSAIndexer
+    dans transformers) ; d'où la table complète, car ces clés sont calculées paresseusement, longtemps après.
+rope=None (texte seul depuis le début de la séquence) : le calcul d'avant, inchangé.
 """
 from __future__ import annotations
 
@@ -34,6 +46,7 @@ import math
 import weakref
 
 import mlx.core as mx
+import numpy as np
 
 # Constantes du modèle (docs/attention.md §5.2)
 TETES_Q, TETES_KV, DIM_TETE = 24, 2, 256
@@ -58,6 +71,58 @@ _porte = mx.compile(lambda o, porte: o.astype(mx.float32) * mx.sigmoid(porte), s
 def _rope(u: mx.array, offset: int, scale: float = 1.0) -> mx.array:
     """RoPE NEOX sur les DIMS_ROPE premières dimensions ; positions (offset + i) · scale le long de l'avant-dernier axe."""
     return mx.fast.rope(u, DIMS_ROPE, traditional=False, base=BASE_ROPE, scale=scale, offset=offset)
+
+
+# M-RoPE entrelacée (images, voir l'en-tête)
+SECTIONS = (11, 11, 10, 0)                    # rope.dimension_sections de Flash-Next (vérifié par architectures/qwen4exp)
+
+
+def flux_des_paires(sections=SECTIONS, paires: int = DIMS_ROPE // 2) -> np.ndarray:
+    """Composante de la position qui fait tourner chaque paire i (0 = t, 1 = h, 2 = w, 3 = e), règle entrelacée de
+    ggml (IMROPE) et de transformers : h si i mod 3 = 1 et i < 3·s1, w si i mod 3 = 2 et i < 3·s2, t si i mod 3 = 0 et
+    i < 3·s0, sinon e. Avec [11, 11, 10, 0] et 32 paires : toujours i mod 3."""
+    s0, s1, s2 = (int(s) for s in tuple(sections)[:3])
+    flux = [1 if i % 3 == 1 and i < 3 * s1 else 2 if i % 3 == 2 and i < 3 * s2 else 0 if i % 3 == 0 and i < 3 * s0
+            else 3 for i in range(paires)]
+    return np.array(flux, dtype=np.int64)
+
+
+_FLUX = flux_des_paires()
+_FREQUENCES = BASE_ROPE ** (-2.0 * np.arange(DIMS_ROPE // 2, dtype=np.float64) / DIMS_ROPE)   # θ_i, en float64
+
+
+def _rope_3d(u: mx.array, pos: np.ndarray) -> mx.array:
+    """M-RoPE entrelacée sur les DIMS_ROPE premières dimensions, même appariement NEOX (i, i + 32) que _rope : pos (3, T)
+    entiers, les composantes (t, h, w) de chaque jeton, T étant l'avant-dernier axe de u ; e = 0. Rend du float32.
+    Pour t = h = w, c'est _rope (aux arrondis des angles près : ici en float64 sur l'hôte)."""
+    pos = np.asarray(pos, dtype=np.float64).reshape(3, -1)
+    p = np.concatenate([pos, np.zeros((1, pos.shape[1]))])              # composante e : toujours 0
+    angles = p[_FLUX].T * _FREQUENCES                                    # (T, 32)
+    c = mx.array(np.cos(angles).astype(np.float32))
+    s = mx.array(np.sin(angles).astype(np.float32))
+    m = DIMS_ROPE // 2
+    a, b = u[..., :m].astype(mx.float32), u[..., m:DIMS_ROPE].astype(mx.float32)
+    return mx.concatenate([a * c - b * s, b * c + a * s, u[..., DIMS_ROPE:].astype(mx.float32)], axis=-1)
+
+
+def debut_texte(pos: np.ndarray) -> int | None:
+    """Première position si les jetons pos (3, T) sont du texte (t = h = w, positions consécutives), sinon None."""
+    t = pos[0]
+    if (pos[1] == t).all() and (pos[2] == t).all() and (t.size < 2 or (np.diff(t) == 1).all()):
+        return int(t[0])
+    return None
+
+
+def _rotation(rope: np.ndarray | None, p0: int, T: int):
+    """La RoPE des T jetons aux places p0 … p0 + T − 1 (tableaux (…, T, D)) : sans table, _rope à p0 ; pour une passe
+    de texte, _rope à sa première position (décalée par les images d'avant) ; sinon _rope_3d (voir l'en-tête)."""
+    if rope is None:
+        return lambda u: _rope(u, p0)
+    pos = rope[:, p0 : p0 + T]
+    debut = debut_texte(pos)
+    if debut is not None:
+        return lambda u: _rope(u, debut)
+    return lambda u: _rope_3d(u, pos)
 
 
 def _agrandir(a: mx.array | None, utile: int, cap: int, axe: int, forme: tuple, dtype) -> mx.array:
@@ -128,14 +193,18 @@ class CacheQSA:
         self.k_brut = _agrandir(self.k_brut, n, cap, 0, (0, DIM_IDX), mx.float32)
         self.K_blocs = _agrandir(self.K_blocs, self.n_blocs, cap // BLOC, 0, (0, DIM_IDX), mx.float32)
 
-    def _maj_cles_blocs(self, gain: mx.array) -> None:
-        """Calcule les clés des blocs complets pas encore faites : moyenne → RMSNorm · gain → RoPE à la position 4b."""
+    def _maj_cles_blocs(self, gain: mx.array, rope: np.ndarray | None = None) -> None:
+        """Calcule les clés des blocs complets pas encore faites : moyenne → RMSNorm · gain → RoPE à la position de
+        leur premier jeton, 4b (rope : table (3, ≥ longueur) des positions M-RoPE de la séquence, voir l'en-tête)."""
         nb, b0 = self.longueur // BLOC, self.n_blocs
         if nb <= b0:
             return
         moyenne = self.k_brut[b0 * BLOC : nb * BLOC].reshape(nb - b0, BLOC, DIM_IDX).mean(axis=1)
         cles = mx.fast.rms_norm(moyenne, gain, EPS)
-        self.K_blocs[b0:nb] = _rope(cles[None], b0, scale=float(BLOC))[0]       # positions (b0 + i) · 4
+        if rope is None:
+            self.K_blocs[b0:nb] = _rope(cles[None], b0, scale=float(BLOC))[0]   # positions (b0 + i) · 4
+        else:
+            self.K_blocs[b0:nb] = _rope_3d(cles[None], rope[:, b0 * BLOC : nb * BLOC : BLOC])[0]
         self.n_blocs = nb
 
 
@@ -155,11 +224,13 @@ def _lin_f32(lin, x: mx.array) -> mx.array:
     return x @ W.T
 
 
-def _requetes_indexeur(x: mx.array, p: dict, p0: int) -> mx.array:
-    """Requêtes de l'indexeur des T jetons (positions p0 …) : (T, 4, 128) float32, normées et tournées."""
+def _requetes_indexeur(x: mx.array, p: dict, p0: int, tourner=None) -> mx.array:
+    """Requêtes de l'indexeur des T jetons (positions p0 …) : (T, 4, 128) float32, normées et tournées (tourner : la
+    rotation de la passe, _rotation ; None : RoPE à p0)."""
     T = x.shape[0]
     qi = mx.fast.rms_norm(_lin_f32(p["indexer.q_proj"], x).reshape(T, TETES_IDX, DIM_IDX), p["indexer.q_norm"], EPS)
-    return _rope(qi.transpose(1, 0, 2), p0).transpose(1, 0, 2)
+    tourner = tourner if tourner is not None else (lambda u: _rope(u, p0))
+    return tourner(qi.transpose(1, 0, 2)).transpose(1, 0, 2)
 
 
 def _scores(qi: mx.array, K_blocs: mx.array) -> mx.array:
@@ -227,20 +298,24 @@ def _attention_prompt_clairsemee(q, K, V, qi, K_blocs, p0: int, budget: int, tra
     return sorties[0] if len(sorties) == 1 else mx.concatenate(sorties, axis=2)
 
 
-def qsa(x: mx.array, p: dict, cache: CacheQSA, *, blocs_max: int | None = None, traces: list | None = None) -> mx.array:
+def qsa(x: mx.array, p: dict, cache: CacheQSA, *, blocs_max: int | None = None, traces: list | None = None,
+        rope: np.ndarray | None = None) -> mx.array:
     """x : (T, 2560) float32, jetons aux positions cache.longueur … cache.longueur + T − 1 ;
     p = Poids(modele).couche(l) pour l = 3, 7, …, 47 (clés : "attn_q", "attn_k", "attn_v", "attn_output",
     "indexer.q_proj", "indexer.k_proj" → Lineaire ; "attn_q_norm", "attn_k_norm", "indexer.q_norm",
     "indexer.k_norm" → mx.array float32). Met à jour le cache et renvoie (T, 2560) float32.
 
     blocs_max : budget de l'indexeur en blocs (BLOCS_MAX par défaut) ;
-    traces    : si c'est une liste, on y ajoute le masque booléen (T, n) des positions vues par chaque jeton (tests).
+    traces    : si c'est une liste, on y ajoute le masque booléen (T, n) des positions vues par chaque jeton (tests) ;
+    rope      : None (texte seul : position = place), ou la table (3, ≥ n) entière des positions M-RoPE (t, h, w) de
+                la séquence, ces T jetons compris (images : voir l'en-tête).
     """
     budget = BLOCS_MAX if blocs_max is None else blocs_max
     T = x.shape[0]
     p0 = cache.longueur
     n = p0 + T
     x = x.astype(mx.float32)
+    tourner = _rotation(rope, p0, T)
 
     # 1. Projections ; attn_q : par tête [q (256) | porte (256)]
     qg = p["attn_q"](x).reshape(T, TETES_Q, 2, DIM_TETE)
@@ -250,8 +325,8 @@ def qsa(x: mx.array, p: dict, cache: CacheQSA, *, blocs_max: int | None = None, 
     k_brut = _lin_f32(p["indexer.k_proj"], x)                                  # (T, 128), stockée dès le début
 
     # 2. RMSNorm par tête avant la RoPE ; 3. RoPE aux positions p0 … n − 1. Disposition (1, têtes, T, 256).
-    q = _rope(mx.fast.rms_norm(q, p["attn_q_norm"], EPS).transpose(1, 0, 2)[None], p0)
-    k = _rope(mx.fast.rms_norm(k, p["attn_k_norm"], EPS).transpose(1, 0, 2)[None], p0)
+    q = tourner(mx.fast.rms_norm(q, p["attn_q_norm"], EPS).transpose(1, 0, 2)[None])
+    k = tourner(mx.fast.rms_norm(k, p["attn_k_norm"], EPS).transpose(1, 0, 2)[None])
     v = v.transpose(1, 0, 2)[None]
 
     # 4. Cache (écriture par tranche dans le tableau pré-alloué)
@@ -273,8 +348,8 @@ def qsa(x: mx.array, p: dict, cache: CacheQSA, *, blocs_max: int | None = None, 
         if traces is not None:
             traces.append(mx.arange(n)[None, :] <= (p0 + mx.arange(T))[:, None])
     else:
-        cache._maj_cles_blocs(p["indexer.k_norm"])
-        qi = _requetes_indexeur(x, p, p0)
+        cache._maj_cles_blocs(p["indexer.k_norm"], rope)
+        qi = _requetes_indexeur(x, p, p0, tourner)
         K_blocs = cache.K_blocs[: n // BLOC]
         if T == 1:
             pos = _positions_generation(qi, K_blocs, n, budget)
