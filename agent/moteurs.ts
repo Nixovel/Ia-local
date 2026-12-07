@@ -1018,10 +1018,15 @@ export async function modeles(m: Moteur): Promise<{ tous: ModeleMoteur[]; actifs
     if (enrichis.some((x) => x.id === k.id)) continue
     const cle = k.alias ?? k.id
     const [file, vu] = await Promise.all([tailleDe(k), enCache(m, cle)])
-    const lu = actifs.find((x) => x.id === cle) ?? vu
+    const actif = actifs.find((x) => x.id === cle)
+    const lu = actif ?? vu
     const base = lu ?? { id: k.id, ctx: 32768, vision: k.vision === true, tools: true, thinking: true, template: '', size: 0, modified: now() }
+    // Vision : ce que dit le moteur qui tourne ; sinon le cache OU la liste. Un fichier de vision ajouté après le dernier
+    // passage du modèle (cache « sans vision ») doit faire apparaître le bouton d'image tout de suite.
+    const vision = actif ? actif.vision : base.vision || k.vision === true
     enrichis.push({
       ...base,
+      vision,
       ...(file.size || !lu ? file : {}),
       id: k.id,
       ctx: k.contexte || base.ctx,
