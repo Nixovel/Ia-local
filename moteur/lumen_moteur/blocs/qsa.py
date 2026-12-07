@@ -22,7 +22,8 @@ Indexeur, en float32 de bout en bout (poids compris) :
   score du bloc = Σ_h ReLU(q_h · K_bloc) / √128 ; égalités départagées par indice de bloc croissant (comme Strata).
 
 Vitesse : mx.fast.rms_norm, mx.fast.rope, mx.fast.scaled_dot_product_attention (GQA sans répéter K/V, masque
-« causal » ou booléen). Le cache est pré-alloué par paliers de PAS jetons et écrit par tranches : rien n'est recopié
+« causal » ou booléen ; morceaux de lignes bornés par ELEMENTS_SCORES, évalués un à un).
+Le cache est pré-alloué par paliers de PAS jetons et écrit par tranches : rien n'est recopié
 à chaque jeton. Pour un seul jeton, les 12 têtes q d'un groupe passent comme 12 requêtes de leur tête kv (K et V lus
 une fois). En génération au-delà de 2050, on rassemble (mx.take) les ≤ 2051 positions retenues au lieu de parcourir
 tout le cache ; en lecture de prompt, masque booléen par ligne, calculé par morceaux de lignes pour borner la mémoire
@@ -60,7 +61,15 @@ BLOC = 4                                      # jetons par bloc de l'indexeur (c
 BLOCS_MAX = 512                               # budget de l'indexeur : 512 blocs = 2048 jetons (indexer.top_k)
 PAS = 1024                                    # palier de pré-allocation du cache, en jetons (multiple de BLOC)
 DTYPE_KV = mx.float16                         # K et V en cache (docs/attention.md §5.9)
-ELEMENTS_SCORES = 1 << 22                     # lignes × blocs au plus par morceau de scores (lecture de prompt)
+ELEMENTS_SCORES = 1 << 22                     # lignes × blocs au plus par morceau de scores (lecture de prompt) ;
+                                              # avec un masque booléen et des têtes de 256, MLX calcule aussi les
+                                              # scores de l'attention en entier : 24 × lignes × positions, soit
+                                              # ≈ 400 M éléments (0,68 Gio mesurés) par morceau au-delà de 16 000
+                                              # positions. Les morceaux sont donc évalués UN À UN (décembre 2026 : à
+                                              # 100 000 jetons, les 6 à 7 morceaux d'un passage de 1 024 lignes,
+                                              # évalués ensemble, dépassaient la mémoire de la puce : Metal
+                                              # « Insufficient Memory », empreinte 25,5 Gio). Même découpage, mêmes
+                                              # nombres qu'avant.
 
 
 # Porte de sortie o · sigmoid(porte), fusionnée en un seul noyau (2,5× plus rapide à T = 2048) ; sans forme figée,
@@ -280,6 +289,7 @@ def _attention_prompt_clairsemee(q, K, V, qi, K_blocs, p0: int, budget: int, tra
     n_c = (pos + 1) // BLOC                     # blocs complets visibles par ligne
     colonnes, blocs = mx.arange(n), mx.arange(nb)
     pas_lignes = max(1, ELEMENTS_SCORES // nb)
+    un_a_un = pas_lignes < T                    # plusieurs morceaux : chacun évalué avant le suivant (mémoire bornée)
     sorties, masques = [], []
     for r0 in range(0, T, pas_lignes):
         r1 = min(T, r0 + pas_lignes)
@@ -293,6 +303,8 @@ def _attention_prompt_clairsemee(q, K, V, qi, K_blocs, p0: int, budget: int, tra
         if traces is not None:
             masques.append(masque)
         sorties.append(mx.fast.scaled_dot_product_attention(q[:, :, r0:r1], K, V, scale=ECHELLE, mask=masque))
+        if un_a_un:
+            mx.eval(sorties[-1])
     if traces is not None:
         traces.append(mx.concatenate(masques, axis=0))
     return sorties[0] if len(sorties) == 1 else mx.concatenate(sorties, axis=2)

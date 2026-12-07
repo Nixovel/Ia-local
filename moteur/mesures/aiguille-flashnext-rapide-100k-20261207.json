@@ -1,0 +1,21 @@
+{
+ "test": "aiguille",
+ "heure": "2026-12-07T15:46:18",
+ "jetons_document": 100477,
+ "profondeur": 0.5,
+ "premier_mot_s": 843.03,
+ "total_s": 844.13,
+ "texte": "7419-QX-58",
+ "jetons_prompt": 100528,
+ "jetons_repris": 0,
+ "trouve": true,
+ "empreinte_fin_gio": 20.7,
+ "empreinte_max_relevee_gio": 22.08,
+ "empreinte_max_depuis_lancement_gio": 22.37,
+ "echange_debut_mio": 3427,
+ "echange_max_mio": 3427,
+ "contexte_annonce": {
+  "n_ctx": 114688
+ },
+ "lecture_jetons_s": 119.2
+}

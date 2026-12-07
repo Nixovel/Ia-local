@@ -62,7 +62,14 @@ MODES_MEMOIRE = {
     "rapide": {"experts_gio": 14.0, "pool": LIMITE_POOL, "instantanes": 4},
     "econome": {"experts_gio": 6.5, "pool": 1 << 29, "instantanes": 2},
 }
-SEUIL_COUCHE = 64              # au-delà de ce nombre de jetons, lecture couche par couche (_avancer_par_couche)
+SEUIL_COUCHE = 256             # au-delà de ce nombre de jetons, lecture couche par couche (_avancer_par_couche) ;
+                               # en deçà, « à la demande » : seuls les experts choisis par le routeur sont lus.
+                               # Mesuré le 07/12/2026 (Flash-Next IQ3_XXS, econome, segment lu juste après les
+                               # consignes de Lumen, cache du démarrage ; outils/mesure_opti.py segments) : couche par
+                               # couche 6,3 à 6,8 s quelle que soit la taille (≈ 22 800 experts lus : tous les absents) ;
+                               # à la demande 2,2 s (48 jetons), 2,8 (65), 3,2 (96), 3,8 (128), 5,0 (192), 6,1 (256),
+                               # 7,9 (384). Était 64 : la question d'une nouvelle conversation (65 à 90 jetons avec ses
+                               # repères) passait par le chemin lent.
 MORCEAU = 1024                 # jetons calculés ensemble dans une couche (mémoire bornée)
 GROUPE_MOE = 4096              # experts autres que Q2_0 : jetons calculés ensemble par le MoE d'une couche
 ADOPTES = 8                    # derniers jetons du prompt dont on garde les experts en cache
@@ -191,6 +198,115 @@ class Modele:
         mx.clear_cache()
         self.memoire, self.instantanes, self.budget_experts_gio = memoire, mode["instantanes"], budget
         return {"memoire": memoire, "budget_experts_gio": budget, **sortie}
+
+    # ---------- contexte long : arène des experts élastique (contexte.py, décembre 2026)
+
+    def regler_contexte(self, *, plafonds: dict, par_jeton: int, fixes: int, base_sans_arene: int,
+                        reserve_pool: int) -> None:
+        """Appelé par __main__ une fois le modèle chargé : de quoi rendre l'arène élastique (preparer_contexte).
+        plafonds : {mode: octets} (contexte.plafond) ; base_sans_arene : empreinte du processus moins l'arène."""
+        self._elastique = {"plafonds": dict(plafonds), "par_jeton": int(par_jeton), "fixes": int(fixes),
+                           "base": int(base_sans_arene), "pool": int(reserve_pool)}
+
+    def budget_nominal(self, memoire: str | None = None) -> float:
+        """Taille de l'arène des experts d'un mode (Gio), celle d'une conversation courte."""
+        return budget_par_defaut(self.gguf, self.nb_couches, MODES_MEMOIRE[memoire or self.memoire]["experts_gio"])
+
+    def preparer_contexte(self, jetons: int, jetons_prompt: int, octets_gardes: int,
+                          budget_instantanes: int | None = None, journal=print) -> dict | None:
+        """Avant de lire un prompt (generateur.py) : l'arène des experts rend la place qu'il faut à une longue
+        conversation, ou la reprend quand la conversation redevient courte. jetons : longueur finale (prompt + réponse
+        au plus) ; octets_gardes : instantanés et socles déjà en mémoire. L'arène reste entre PLANCHER_EXPERTS et sa
+        taille nominale ; elle ne change que pour au moins 0,25 Gio de moins, ou 1 Gio de plus (ou pour revenir à sa
+        taille nominale) : on ne relit pas des experts pour si peu. Rend ce qui a été fait, ou None (rien à faire, ou
+        pas réglé par __main__)."""
+        e = getattr(self, "_elastique", None)
+        if not e:
+            return None
+        from .contexte import CONTEXTE_MIN as CONTEXTE_MIN_AUTO, PLANCHER_EXPERTS
+        nominal = self.budget_nominal()
+        plancher = nominal * PLANCHER_EXPERTS
+        kv = e["fixes"] + int(jetons) * e["par_jeton"]                       # la conversation, à la fin de la réponse
+        gardes = int(octets_gardes) + e["fixes"] + int(jetons_prompt) * e["par_jeton"]   # + l'instantané de ce prompt
+        if budget_instantanes:
+            gardes = min(gardes, int(budget_instantanes))
+        libre = (e["plafonds"][self.memoire] - e["base"] - e["pool"] - kv - gardes) / 2**30
+        if int(jetons) > CONTEXTE_MIN_AUTO:                                   # long prompt : ses transitoires aussi
+            from .contexte import LECTURE
+            libre -= LECTURE / 2**30
+        cible = min(nominal, max(plancher, int(libre * 4) / 4))
+        actuel = float(self.budget_experts_gio)
+        reduire = cible <= actuel - 0.25
+        agrandir = actuel < nominal and cible > actuel and (cible >= actuel + 1.0 or cible == nominal)
+        if not (reduire or agrandir):
+            return None
+        t0 = time.perf_counter()
+        chemin = self.chemin_profil()
+        sortie = self.experts.redimensionner(cible, np.load(chemin) if chemin.exists() else None)
+        mx.clear_cache()
+        self.budget_experts_gio = cible
+        journal(f"contexte de {jetons} jetons : arène des experts {actuel:g} → {cible:g} Gio en "
+                f"{time.perf_counter() - t0:.1f} s")
+        return {"avant_gio": actuel, "apres_gio": cible, **sortie}
+
+    # ---------- état d'une conversation sur le disque (socles de generateur.py)
+
+    def signature_etat(self) -> str:
+        """Ce qui change les nombres d'un état pour les mêmes jetons (en plus du fichier et des sources du moteur)."""
+        from .blocs import qsa as _qsa
+        return f"qwen4exp-mlx|blocs={_qsa.BLOCS_MAX}|kv={_qsa.DTYPE_KV}|budgets={self.budgets}"
+
+    def exporter_etat(self, etat: Etat) -> tuple[dict, dict]:
+        """(tableaux NumPy, description) d'un état SANS image, pour le disque : états GDN tels quels, caches QSA
+        coupés à leur longueur (K, V en float16 ; clés de l'indexeur en float32), historique PLE. Valeurs exactes."""
+        if etat.rope is not None:
+            raise ValueError("état avec images : pas de socle sur le disque")
+        tableaux, couches = {}, []
+        for l, c in enumerate(etat.couches):
+            if isinstance(c, EtatGDN):
+                tableaux[f"{l}.conv"], tableaux[f"{l}.S"] = c.conv, c.S
+                couches.append({"type": "gdn"})
+            else:
+                n = c.longueur
+                if n and c.K is not None:
+                    tableaux[f"{l}.K"], tableaux[f"{l}.V"] = c.K[:, :, :n], c.V[:, :, :n]
+                    tableaux[f"{l}.k_brut"], tableaux[f"{l}.K_blocs"] = c.k_brut[:n], c.K_blocs[: c.n_blocs]
+                couches.append({"type": "qsa", "longueur": n, "n_blocs": c.n_blocs})
+        tableaux["ple.hist"] = etat.ple.hist
+        mx.eval(list(tableaux.values()))
+        sortie = {}
+        for k, v in tableaux.items():
+            if v.dtype not in (mx.float16, mx.float32):
+                raise ValueError(f"{k} : type {v.dtype} non prévu sur le disque")
+            sortie[k] = np.array(v)
+        meta = {"longueur": etat.longueur, "couches": couches,
+                "ple": [-1 if d is None else int(d) for d in etat.ple.derniers]}
+        return sortie, meta
+
+    def importer_etat(self, tableaux: dict, meta: dict) -> Etat:
+        """L'état écrit par exporter_etat (ids remis par le générateur). Les caches QSA ont la capacité de leur
+        longueur : la prochaine écriture les agrandit par paliers (blocs/qsa.py, _reserver), comme d'habitude."""
+        if len(meta["couches"]) != self.nb_couches:
+            raise ValueError("état d'un autre modèle")
+        couches = []
+        for l, c in enumerate(meta["couches"]):
+            if c["type"] != self.types[l]:
+                raise ValueError(f"couche {l} : {self.types[l]} attendue")
+            if c["type"] == "gdn":
+                couches.append(EtatGDN(mx.array(tableaux[f"{l}.conv"]), mx.array(tableaux[f"{l}.S"])))
+                continue
+            q = CacheQSA.nouveau()
+            if c["longueur"]:
+                q.K, q.V = mx.array(tableaux[f"{l}.K"]), mx.array(tableaux[f"{l}.V"])
+                q.k_brut, q.K_blocs = mx.array(tableaux[f"{l}.k_brut"]), mx.array(tableaux[f"{l}.K_blocs"])
+            q._longueur, q.n_blocs = int(c["longueur"]), int(c["n_blocs"])
+            couches.append(q)
+        ple = EtatPLE.nouveau()
+        ple.derniers = [None if d < 0 else int(d) for d in meta["ple"]]
+        ple.hist = mx.array(tableaux["ple.hist"])
+        etat = Etat(couches, ple, int(meta["longueur"]))
+        mx.eval(etat.tableaux())
+        return etat
 
     def chemin_profil(self) -> Path:
         """Profil d'utilisation des experts de ce modèle (outils/profil.py --calibrer) : moteur/profils/<nom>.npy,

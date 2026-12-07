@@ -1,0 +1,519 @@
+# Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
+"""
+Mesures du chantier « optimiser les modèles qu'on a » (décembre 2026 : Flash-Next d'abord, puis Qwen3.8 27B) :
+
+  aiguille      un long prompt (60 000 à 100 000 jetons : la doc du moteur, coupée à --jetons) avec un fait caché
+                à --profondeur (0,5 = au milieu), envoyé à un serveur du moteur ; on relève le temps de lecture, le
+                premier mot, la réponse (le fait est-il retrouvé ?) et l'empreinte mémoire du processus du serveur
+                (--pid : actuelle et maximale, relevées toutes les 2 s, plus l'échange sur disque du système).
+  premier-mot   de VRAIES requêtes de Lumen (consignes et outils du mode Agent + Recherche Internet, extraits de
+                src/lib/agent.ts et src/lib/toolbox.ts : mesures/requete-lumen-agent-web.json ; repères de date et de
+                dossier au début du message, comme turnContext) : nouvelles conversations et tours suivants, dans
+                l'ordre où Lumen les envoie. Pour chaque requête : premier mot (réflexion comprise), jetons du prompt
+                et jetons repris d'un instantané, texte de la réponse (mode déterministe : à comparer avant / après
+                avec --comparer).
+  mtp           un serveur dont le modèle a une tête MTP (Qwen3.8 27B) : mêmes questions avec le brouillon que demande
+                Lumen (draft_num_predict 4) et sans (0), vitesses et textes comparés, /props → lumen_mtp.
+  segments      SANS serveur : un segment de T jetons après les consignes, lu « à la demande » (experts choisis
+                seulement) ou couche par couche (tous les experts absents), cache remis à neuf avant chaque essai :
+                le seuil modele.SEUIL_COUCHE entre les deux.
+  verification  SANS serveur (modèle chargé dans ce processus, qwen4exp seulement) : coût d'une passe de k jetons
+                (k = 1 à 5, chemin de génération) par rapport à k passes d'un jeton, cache d'experts compris (k
+                jetons, c'est l'union de leurs experts) : ce que coûterait la vérification d'un brouillon MTP.
+
+  .venv/bin/python outils/mesure_opti.py aiguille --url http://127.0.0.1:8096 --pid 1234 --jetons 60000
+  .venv/bin/python outils/mesure_opti.py premier-mot --url http://127.0.0.1:8096 --json mesures/premier-mot-….json
+  .venv/bin/python outils/mesure_opti.py premier-mot --comparer mesures/premier-mot-avant.json mesures/….json
+  .venv/bin/python outils/mesure_opti.py verification --modele ~/modeles-geants/flash-next-iq3_xxs/…-00001-of-00002.gguf
+
+Rien n'est téléchargé ; un seul modèle chargé à la fois (le serveur mesuré, ou ce processus pour « verification »).
+"""
+from __future__ import annotations
+
+import argparse
+import ctypes
+import json
+import struct
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+ICI = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ICI))
+
+GIO = 2 ** 30
+REQUETE_LUMEN = ICI / "mesures" / "requete-lumen-agent-web.json"
+AIGUILLE = "Le code secret du portail du jardin de Margaux Vidalenc est 7419-QX-58."
+QUESTION_AIGUILLE = ("Quel est le code secret du portail du jardin de Margaux Vidalenc, cité quelque part dans ce "
+                     "document ? Réponds seulement par le code.")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Mémoire d'un processus (macOS : proc_pid_rusage, rusage_info_v4)
+
+def empreinte(pid: int) -> tuple[int, int]:
+    """(empreinte physique actuelle, empreinte maximale depuis le lancement) du processus `pid`, en octets ; (0, 0) si
+    illisible. Même mesure que serveur.empreinte_octets (Moniteur d'activité), lue de l'extérieur."""
+    try:
+        tampon = ctypes.create_string_buffer(512)
+        if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage(pid, 4, tampon) != 0:
+            return 0, 0
+        return struct.unpack_from("<Q", tampon, 16 + 7 * 8)[0], struct.unpack_from("<Q", tampon, 16 + 28 * 8)[0]
+    except (OSError, AttributeError):
+        return 0, 0
+
+
+def echange_mio() -> float:
+    """Mémoire échangée sur le disque par le système (vm.swapusage « used »), en Mio."""
+    sortie = subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True).stdout
+    for morceau in sortie.split("  "):
+        if morceau.strip().startswith("used"):
+            v = morceau.split("=")[1].strip()
+            return float(v[:-1]) * (1024 if v.endswith("G") else 1)
+    return 0.0
+
+
+class Releve(threading.Thread):
+    """Relève toutes les `pas` secondes l'empreinte du processus `pid` (maximum observé) et l'échange du système."""
+
+    def __init__(self, pid: int | None, pas: float = 2.0):
+        super().__init__(daemon=True)
+        self.pid, self.pas, self.fin = pid, pas, threading.Event()
+        self.max_octets, self.echange_debut, self.echange_max = 0, echange_mio(), 0.0
+        self.points: list[tuple[float, int]] = []
+
+    def run(self) -> None:
+        t0 = time.perf_counter()
+        while not self.fin.wait(self.pas):
+            if self.pid:
+                e, _ = empreinte(self.pid)
+                self.max_octets = max(self.max_octets, e)
+                self.points.append((round(time.perf_counter() - t0, 1), e))
+            self.echange_max = max(self.echange_max, echange_mio())
+
+    def arreter(self) -> dict:
+        self.fin.set()
+        self.join(timeout=5)
+        actuelle, depuis_lancement = empreinte(self.pid) if self.pid else (0, 0)
+        return {"empreinte_fin_gio": round(actuelle / GIO, 2), "empreinte_max_relevee_gio": round(self.max_octets / GIO, 2),
+                "empreinte_max_depuis_lancement_gio": round(depuis_lancement / GIO, 2),
+                "echange_debut_mio": round(self.echange_debut), "echange_max_mio": round(self.echange_max)}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Client : une requête en flux, minutée
+
+def demander(url: str, corps: dict, delai: float = 3600) -> dict:
+    """POST /v1/chat/completions en flux (SSE) ; rend premier mot (secondes, réflexion comprise), texte, réflexion,
+    appels d'outils, jetons du prompt et jetons repris (usage), durée totale."""
+    corps = {**corps, "stream": True, "stream_options": {"include_usage": True}}
+    req = urllib.request.Request(f"{url}/v1/chat/completions", data=json.dumps(corps).encode(),
+                                 headers={"Content-Type": "application/json"})
+    t0 = time.perf_counter()
+    premier = None
+    texte, reflexion, appels, usage = [], [], [], {}
+    with urllib.request.urlopen(req, timeout=delai) as r:
+        for ligne in r:
+            ligne = ligne.strip()
+            if not ligne.startswith(b"data:"):
+                continue
+            donnee = ligne[5:].strip()
+            if donnee == b"[DONE]":
+                break
+            ev = json.loads(donnee)
+            if ev.get("usage"):
+                usage = ev["usage"]
+            for choix in ev.get("choices") or []:
+                d = choix.get("delta") or {}
+                morceaux = [d.get("content"), d.get("reasoning_content")]
+                if premier is None and (any(morceaux) or d.get("tool_calls")):
+                    premier = time.perf_counter() - t0
+                texte.append(d.get("content") or "")
+                reflexion.append(d.get("reasoning_content") or "")
+                appels.extend(d.get("tool_calls") or [])
+    return {"premier_mot_s": round(premier, 2) if premier is not None else None,
+            "total_s": round(time.perf_counter() - t0, 2), "texte": "".join(texte), "reflexion": "".join(reflexion),
+            "appels": appels, "jetons_prompt": usage.get("prompt_tokens"),
+            "jetons_repris": (usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
+            "jetons_sortie": usage.get("completion_tokens")}
+
+
+def props(url: str) -> dict:
+    with urllib.request.urlopen(f"{url}/props", timeout=30) as r:
+        return json.loads(r.read())
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# aiguille
+
+def document(jetons: int, profondeur: float, chemin_modele: str) -> tuple[str, int]:
+    """La doc du moteur (docs/*.md puis README.md, répétée s'il le faut) coupée par paragraphes à ≈ `jetons` jetons,
+    avec AIGUILLE insérée à `profondeur` (0 = début, 1 = fin) ; rend (texte, jetons comptés par le tokeniseur du
+    modèle)."""
+    from lumen_moteur.gguf import ouvrir
+    from lumen_moteur.tokeniseur import Tokeniseur
+    g = ouvrir(str(Path(chemin_modele).expanduser()))
+    tok = Tokeniseur(g.meta)
+    sources = sorted((ICI / "docs").glob("*.md")) + [ICI / "README.md"]
+    paragraphes = [p for f in sources for p in f.read_text().split("\n\n") if p.strip()]
+    choisis, n, i = [], 0, 0
+    while n < jetons:
+        p = paragraphes[i % len(paragraphes)]
+        choisis.append(p)
+        n += len(tok.encoder(p + "\n\n"))
+        i += 1
+    place = max(1, int(len(choisis) * profondeur))
+    choisis.insert(place, AIGUILLE)
+    texte = "\n\n".join(choisis)
+    return texte, len(tok.encoder(texte))
+
+
+def aiguille(a) -> dict:
+    texte, n = document(a.jetons, a.profondeur, a.modele)
+    print(f"document : {n} jetons, fait caché à {a.profondeur:.0%}", flush=True)
+    corps = {"model": "lumen", "temperature": 0, "max_tokens": 40, "chat_template_kwargs": {"enable_thinking": False},
+             "messages": [{"role": "user", "content": f"Voici un document.\n\n{texte}\n\nQuestion : {QUESTION_AIGUILLE}"}]}
+    releve = Releve(a.pid)
+    releve.start()
+    r = demander(a.url, corps)
+    memoire = releve.arreter()
+    trouve = "7419-QX-58" in r["texte"].replace(" ", "")
+    sortie = {"test": "aiguille", "heure": datetime.now().isoformat(timespec="seconds"), "jetons_document": n,
+              "profondeur": a.profondeur, **{k: r[k] for k in ("premier_mot_s", "total_s", "texte", "jetons_prompt",
+                                                              "jetons_repris")},
+              "trouve": trouve, **memoire, "contexte_annonce": props(a.url).get("default_generation_settings")}
+    sortie["lecture_jetons_s"] = round(n / r["premier_mot_s"], 1) if r["premier_mot_s"] else None
+    print(json.dumps(sortie, ensure_ascii=False, indent=1), flush=True)
+    return sortie
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# premier-mot
+
+QUESTIONS = [
+    "Bonjour ! Tu peux me dire en deux phrases ce que tu sais faire ?",
+    "Quelle est la différence entre un processus et un fil d'exécution ?",
+    "Donne-moi trois idées de dîner rapide avec des pâtes.",
+    "Explique simplement ce qu'est une adresse IP.",
+]
+SUITES = ["Merci ! Et en une seule phrase ?", "D'accord, et pour un enfant de dix ans ?"]
+
+
+def _repere(minute: int) -> str:
+    # turnContext de src/lib/agent.ts : repères au début du message de l'utilisateur, son heure d'envoi arrondie à
+    # l'heure (nowRounded) ; `minute` ne sert qu'à passer à l'heure suivante au bout de 60
+    h = 10 + minute // 60
+    return (f"[Repères : nous sommes le lundi 7 décembre 2026, entre {h} h et {h + 1} h (fuseau Europe/Paris) ; dossier "
+            "de travail : /Users/arthur.]")
+
+
+def premier_mot(a) -> dict:
+    req = json.loads(Path(a.requete).read_text())
+    base = {"model": "lumen", "temperature": 0, "max_tokens": a.max_jetons, "tools": req["tools"],
+            "chat_template_kwargs": {"enable_thinking": not a.sans_reflexion}}
+    systeme = {"role": "system", "content": req["system"]}
+    mesures = []
+
+    def envoyer(nom: str, messages: list) -> dict:
+        r = demander(a.url, {**base, "messages": messages})
+        ligne = {"nom": nom, **{k: r[k] for k in ("premier_mot_s", "total_s", "jetons_prompt", "jetons_repris",
+                                                   "jetons_sortie")},
+                 "texte": r["texte"], "reflexion": r["reflexion"], "appels": r["appels"]}
+        mesures.append(ligne)
+        print(f"{nom:28s} premier mot {ligne['premier_mot_s']:>6} s, prompt {ligne['jetons_prompt']} jetons dont "
+              f"{ligne['jetons_repris']} repris, total {ligne['total_s']} s", flush=True)
+        return r
+
+    # Préchauffage comme Lumen à l'ouverture (preparerALOuverture → prewarm) : consignes + un message vide, 1 jeton
+    if a.prechauffage:
+        envoyer("préchauffage (ouverture)", [systeme, {"role": "user", "content": ""}])
+    minute = 0
+    for i, q in enumerate(QUESTIONS[: a.conversations]):
+        minute += 3
+        histoire = [systeme, {"role": "user", "content": f"{_repere(minute)}\n\n{q}"}]
+        r = envoyer(f"nouvelle conversation {i + 1}", histoire)
+        for j, s in enumerate(SUITES[: a.suites]):
+            minute += 1
+            histoire = histoire + [{"role": "assistant", "content": r["texte"]},
+                                   {"role": "user", "content": f"{_repere(minute)}\n\n{s}"}]
+            r = envoyer(f"  suite {j + 1}", histoire)
+    sortie = {"test": "premier-mot", "heure": datetime.now().isoformat(timespec="seconds"), "url": a.url,
+              "reflexion": not a.sans_reflexion, "requetes": mesures}
+    try:
+        p = props(a.url)
+        sortie["moteur"] = {"memoire": p.get("lumen_memoire"), "contexte": p.get("default_generation_settings"),
+                            "empreinte_gio": round((p.get("lumen_empreinte_octets") or 0) / GIO, 2)}
+    except OSError:
+        pass
+    return sortie
+
+
+def comparer(avant: str, apres: str) -> None:
+    """Les textes de deux séries premier-mot, requête par requête (mode déterministe : ils doivent être identiques)."""
+    A, B = (json.loads(Path(f).read_text())["requetes"] for f in (avant, apres))
+    pareils = 0
+    for x, y in zip(A, B):
+        meme = (x["texte"], x["reflexion"], json.dumps(x["appels"])) == (y["texte"], y["reflexion"], json.dumps(y["appels"]))
+        pareils += meme
+        print(f"{x['nom']:28s} {'identique' if meme else 'DIFFÉRENT'}   premier mot {x['premier_mot_s']} → "
+              f"{y['premier_mot_s']} s   repris {x['jetons_repris']} → {y['jetons_repris']}")
+    print(f"{pareils}/{min(len(A), len(B))} réponses identiques")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# verification (sans serveur)
+
+def verification(a) -> dict:
+    """Charge qwen4exp dans ce processus, lit une vraie question de Lumen (consignes + outils), écrit --jetons jetons
+    en mode déterministe, puis REJOUE cette suite par passes de k jetons (k = 1 à 5) à partir de l'état d'après le
+    prompt : chaque passe lit k jetons déjà connus (le cas d'un brouillon entièrement accepté), le temps de la passe
+    compte la lecture des experts absents du cache (union des experts des k jetons). Rapport : ms par passe, ms par
+    jeton, et coût d'une passe de k jetons / une passe d'un jeton, au même endroit de la conversation."""
+    import mlx.core as mx
+    import numpy as np
+    from lumen_moteur.gabarit import Gabarit
+    from lumen_moteur.gguf import ouvrir
+    from lumen_moteur.modele import Modele
+    from lumen_moteur.tokeniseur import Tokeniseur
+
+    chemin = str(Path(a.modele).expanduser())
+    m = Modele(chemin, memoire=a.memoire)
+    m.charger(journal=lambda s: print(s, flush=True))
+    g = ouvrir(chemin)
+    tok, gab = Tokeniseur(g.meta), Gabarit(g.meta)
+    req = json.loads(Path(a.requete).read_text())
+    messages = [{"role": "system", "content": req["system"]},
+                {"role": "user", "content": f"{_repere(3)}\n\nÉcris un petit texte de présentation de Lyon : histoire, "
+                                            "quartiers, gastronomie."}]
+    ids = tok.encoder(gab.rendre(messages, outils=req["tools"], reflexion=False))
+    e0 = m.etat_neuf()
+    t0 = time.perf_counter()
+    z = m.avancer(ids, e0)
+    mx.eval(z)
+    print(f"prompt : {len(ids)} jetons lus en {time.perf_counter() - t0:.1f} s", flush=True)
+    base = e0.copie()
+    # 1. La suite de référence, jeton par jeton (déterministe)
+    suite, e = [], e0
+    t1 = time.perf_counter()
+    z = np.array(z[-1])
+    for _ in range(a.jetons + 6):
+        t = int(np.argmax(z))
+        suite.append(t)
+        z = np.array(m.avancer([t], e)[-1])
+    dt = time.perf_counter() - t1
+    print(f"référence : {len(suite)} jetons en {dt:.1f} s ({len(suite) / dt:.1f} jetons/s) : "
+          f"{tok.decoder(suite)[:160]!r}", flush=True)
+    profil = np.load(m.chemin_profil()) if m.chemin_profil().exists() else None
+
+    def cache_neuf() -> None:
+        """--cache-neuf : le cache d'experts revient à son état du démarrage (arène neuve, préchauffée par le profil),
+        pour que chaque série lise sur le SSD les experts de SES jetons, comme une vraie génération (sinon le rejeu
+        trouve en cache les experts que la référence vient de lire)."""
+        import gc
+        from lumen_moteur.cache_experts import ExpertsEnCache
+        budget = m.budget_experts_gio
+        m.experts.fermer()
+        m.experts = None
+        gc.collect()
+        mx.clear_cache()
+        m.experts = ExpertsEnCache(m.gguf, budget, nb_couches=m.nb_couches, profil=profil)
+        if profil is not None:
+            m.experts.prechauffer(profil)
+
+    resultats, lectures = {}, {}
+    for tour in range(a.tours):
+        for k in a.k:
+            if a.cache_neuf:
+                cache_neuf()
+            e = base.copie()
+            mx.eval(e.tableaux())
+            lus0 = m.experts.lus
+            temps, n = [], 0
+            while n + k <= a.jetons:
+                tp = time.perf_counter()
+                lv = m.avancer(suite[n : n + k], e, tous_les_logits=True)
+                mx.eval(lv)
+                temps.append(time.perf_counter() - tp)
+                n += k
+            # Moyenne (et non médiane) : avec un cache neuf, les lectures sur le SSD font partie du coût
+            moyenne = float(np.mean(temps)) * 1000
+            resultats.setdefault(k, []).append(moyenne)
+            lectures.setdefault(k, []).append((m.experts.lus - lus0) / len(temps))
+            print(f"tour {tour + 1}, k = {k} : {len(temps)} passes, moyenne {moyenne:.1f} ms par passe "
+                  f"(médiane {np.median(temps) * 1000:.1f}), {moyenne / k:.1f} ms par jeton, "
+                  f"{lectures[k][-1]:.0f} experts lus sur le SSD par passe", flush=True)
+    un = min(resultats[1]) if 1 in resultats else None
+    rapport = {k: {"ms_passe": round(min(v), 1), "ms_jeton": round(min(v) / k, 1),
+                   "cout_relatif": round(min(v) / un, 3) if un else None,
+                   "experts_lus_par_passe": round(float(np.mean(lectures[k])), 1)}
+               for k, v in sorted(resultats.items())}
+    sortie = {"test": "verification", "heure": datetime.now().isoformat(timespec="seconds"), "modele": chemin,
+              "memoire": a.memoire, "cache_neuf": a.cache_neuf, "jetons_prompt": len(ids),
+              "jetons_rejoues": a.jetons, "reference_jetons_s": round(len(suite) / dt, 2), "par_k": rapport,
+              "stats_cache": m.experts.stats() if hasattr(m.experts, "stats") else None}
+    print(json.dumps(sortie, ensure_ascii=False, indent=1), flush=True)
+    return sortie
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# mtp : le MTP d'un serveur (qwen35 : 27B) est-il actif, et que rapporte-t-il ?
+
+QUESTIONS_MTP = [
+    ("court", "Explique en quelques phrases pourquoi le ciel est bleu."),
+    ("histoire", "Écris une courte histoire (une dizaine de phrases) sur un phare et une mouette."),
+    ("code", "Écris une fonction Python qui trie une liste de dictionnaires par la clé « age », avec un exemple."),
+]
+
+
+def mtp(a) -> dict:
+    """Mêmes questions, mode déterministe, sans réflexion : avec le MTP tel que Lumen le demande (draft_num_predict 4,
+    src/lib/ollama.ts) puis coupé (draft_num_predict 0). Vitesse de génération ((jetons − 1) / temps après le premier
+    mot), textes comparés, état du MTP annoncé par /props (lumen_mtp)."""
+    lignes = []
+    for nom, q in QUESTIONS_MTP:
+        for brouillon in (4, 0):
+            corps = {"model": "lumen", "temperature": 0, "max_tokens": a.max_jetons, "draft_num_predict": brouillon,
+                     "chat_template_kwargs": {"enable_thinking": False}, "messages": [{"role": "user", "content": q}]}
+            r = demander(a.url, corps)
+            n, dt = r["jetons_sortie"] or 0, r["total_s"] - (r["premier_mot_s"] or 0)
+            lignes.append({"test": nom, "brouillon": brouillon, "jetons": n, "jetons_s": round((n - 1) / dt, 2),
+                           "premier_mot_s": r["premier_mot_s"], "texte": r["texte"]})
+            print(f"{nom:9s} brouillon {brouillon} : {n} jetons, {(n - 1) / dt:5.2f} jetons/s", flush=True)
+    for nom, _ in QUESTIONS_MTP:
+        avec, sans = (next(x for x in lignes if x["test"] == nom and x["brouillon"] == b) for b in (4, 0))
+        print(f"{nom:9s} ×{avec['jetons_s'] / sans['jetons_s']:.2f}, textes {'identiques' if avec['texte'] == sans['texte'] else 'DIFFÉRENTS'}")
+    return {"test": "mtp", "heure": datetime.now().isoformat(timespec="seconds"), "mesures": lignes,
+            "lumen_mtp": props(a.url).get("lumen_mtp")}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# segments (sans serveur) : seuil entre lecture « à la demande » et lecture couche par couche
+
+def segments(a) -> dict:
+    """Charge qwen4exp, lit les consignes d'une vraie requête de Lumen (le socle), puis, pour chaque longueur T de
+    --tailles, lit un segment de T jetons (texte de la doc) après ce socle par les deux chemins de modele.py : « couche »
+    (_avancer_par_couche : tous les experts absents de chaque couche lus en fond, une couche d'avance) et « demande »
+    (avancer ordinaire : seuls les experts choisis par le routeur, lus quand il les demande), en forçant
+    modele.SEUIL_COUCHE. Avant chaque essai, le cache d'experts revient à son état du démarrage. On relève le temps du
+    segment, les experts lus, et la vitesse des 16 jetons écrits ensuite (le chemin « demande » range dans le cache ce
+    qu'il lit : la génération qui suit en profite ou en pâtit)."""
+    import gc
+    import mlx.core as mx
+    import numpy as np
+    from lumen_moteur import modele as M
+    from lumen_moteur.cache_experts import ExpertsEnCache
+    from lumen_moteur.gabarit import Gabarit
+    from lumen_moteur.gguf import ouvrir
+    from lumen_moteur.tokeniseur import Tokeniseur
+
+    chemin = str(Path(a.modele).expanduser())
+    m = M.Modele(chemin, memoire=a.memoire)
+    m.charger(journal=lambda s: print(s, flush=True))
+    g = ouvrir(chemin)
+    tok, gab = Tokeniseur(g.meta), Gabarit(g.meta)
+    req = json.loads(Path(a.requete).read_text())
+    socle = tok.encoder(gab.rendre([{"role": "system", "content": req["system"]}], outils=req["tools"], reflexion=False))
+    socle = socle[: max(i for i, t in enumerate(socle) if t == tok.ids.get("<|im_start|>"))]
+    texte = tok.encoder((ICI / "docs" / "blocs.md").read_text())
+    e0 = m.etat_neuf()
+    mx.eval(m.avancer(socle, e0))
+    base = e0.copie()
+    profil = np.load(m.chemin_profil()) if m.chemin_profil().exists() else None
+    print(f"socle : {len(socle)} jetons", flush=True)
+
+    def cache_neuf() -> None:
+        m.experts.fermer()
+        m.experts = None
+        gc.collect()
+        mx.clear_cache()
+        m.experts = ExpertsEnCache(m.gguf, m.budget_experts_gio, nb_couches=m.nb_couches, profil=profil)
+        if profil is not None:
+            m.experts.prechauffer(profil)
+
+    seuil = M.SEUIL_COUCHE
+    lignes = []
+    try:
+        for T in a.tailles:
+            for chemin_lu in ("couche", "demande"):
+                M.SEUIL_COUCHE = T - 1 if chemin_lu == "couche" else T
+                cache_neuf()
+                e = base.copie()
+                mx.eval(e.tableaux())
+                lus0 = m.experts.lus
+                t0 = time.perf_counter()
+                z = np.array(m.avancer(texte[:T], e)[-1])
+                dt = time.perf_counter() - t0
+                lus = m.experts.lus - lus0
+                t1 = time.perf_counter()
+                for _ in range(16):
+                    z = np.array(m.avancer([int(np.argmax(z))], e)[-1])
+                gen = 16 / (time.perf_counter() - t1)
+                lignes.append({"T": T, "chemin": chemin_lu, "segment_s": round(dt, 2), "experts_lus": lus,
+                               "generation_jetons_s": round(gen, 2)})
+                print(f"T = {T:4d}  {chemin_lu:8s} segment {dt:6.2f} s, {lus:6d} experts lus, puis {gen:5.1f} jetons/s",
+                      flush=True)
+    finally:
+        M.SEUIL_COUCHE = seuil
+    return {"test": "segments", "heure": datetime.now().isoformat(timespec="seconds"), "modele": chemin,
+            "memoire": a.memoire, "socle": len(socle), "mesures": lignes}
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp = p.add_subparsers(dest="cmd", required=True)
+    pa = sp.add_parser("aiguille")
+    pa.add_argument("--url", default="http://127.0.0.1:8096")
+    pa.add_argument("--pid", type=int)
+    pa.add_argument("--jetons", type=int, default=60000)
+    pa.add_argument("--profondeur", type=float, default=0.5)
+    pa.add_argument("--modele", default="~/modeles-geants/flash-next-iq3_xxs/"
+                                        "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS-00001-of-00002.gguf",
+                    help="pour compter les jetons avec son tokeniseur")
+    pa.add_argument("--json")
+    pp = sp.add_parser("premier-mot")
+    pp.add_argument("--url", default="http://127.0.0.1:8096")
+    pp.add_argument("--requete", default=str(REQUETE_LUMEN))
+    pp.add_argument("--conversations", type=int, default=3)
+    pp.add_argument("--suites", type=int, default=1)
+    pp.add_argument("--max-jetons", type=int, default=48)
+    pp.add_argument("--sans-reflexion", action="store_true")
+    pp.add_argument("--prechauffage", action="store_true", help="commencer par le préchauffage de l'ouverture")
+    pp.add_argument("--comparer", nargs=2, metavar=("AVANT", "APRES"))
+    pp.add_argument("--json")
+    pv = sp.add_parser("verification")
+    pv.add_argument("--modele", required=True)
+    pv.add_argument("--memoire", default="rapide", choices=("rapide", "econome"))
+    pv.add_argument("--requete", default=str(REQUETE_LUMEN))
+    pv.add_argument("--jetons", type=int, default=60, help="jetons rejoués (multiple commun des k : 60)")
+    pv.add_argument("-k", type=int, nargs="+", default=[1, 2, 3, 4, 5])
+    pv.add_argument("--tours", type=int, default=2)
+    pv.add_argument("--cache-neuf", action="store_true",
+                    help="cache d'experts remis à son état du démarrage avant chaque série (lectures SSD réalistes)")
+    pv.add_argument("--json")
+    pm = sp.add_parser("mtp")
+    pm.add_argument("--url", default="http://127.0.0.1:8096")
+    pm.add_argument("--max-jetons", type=int, default=200)
+    pm.add_argument("--json")
+    ps = sp.add_parser("segments")
+    ps.add_argument("--modele", required=True)
+    ps.add_argument("--memoire", default="econome", choices=("rapide", "econome"))
+    ps.add_argument("--requete", default=str(REQUETE_LUMEN))
+    ps.add_argument("--tailles", type=int, nargs="+", default=[48, 65, 96, 128, 192, 256, 384])
+    ps.add_argument("--json")
+    a = p.parse_args()
+    if a.cmd == "premier-mot" and a.comparer:
+        comparer(*a.comparer)
+        return
+    sortie = {"aiguille": aiguille, "premier-mot": premier_mot, "verification": verification,
+              "segments": segments, "mtp": mtp}[a.cmd](a)
+    if a.json:
+        Path(a.json).write_text(json.dumps(sortie, ensure_ascii=False, indent=1))
+        print(f"→ {a.json}")
+
+
+if __name__ == "__main__":
+    main()

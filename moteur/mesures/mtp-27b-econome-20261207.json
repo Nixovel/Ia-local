@@ -1,0 +1,78 @@
+{
+ "test": "mtp",
+ "heure": "2026-12-07T15:58:43",
+ "mesures": [
+  {
+   "test": "court",
+   "brouillon": 4,
+   "jetons": 131,
+   "jetons_s": 12.77,
+   "premier_mot_s": 1.31,
+   "texte": "Le ciel apparaît bleu en raison de la **diffusion de Rayleigh**, un phénomène physique qui se produit lorsque la lumière du Soleil traverse l'atmosphère terrestre. Les molécules d'air diffusent davantage les courtes longueurs d'onde de la lumière (comme le bleu et le violet) que les longues longueurs d'onde (comme le rouge et l'orange).\n\nBien que le violet soit encore plus diffusé que le bleu, notre œil est moins sensible à cette couleur et le Soleil émet moins de lumière violette, ce qui fait que nous percevons le ciel comme étant majoritairement bleu."
+  },
+  {
+   "test": "court",
+   "brouillon": 0,
+   "jetons": 131,
+   "jetons_s": 6.95,
+   "premier_mot_s": 0.43,
+   "texte": "Le ciel apparaît bleu en raison de la **diffusion de Rayleigh**, un phénomène physique qui se produit lorsque la lumière du Soleil traverse l'atmosphère terrestre. Les molécules d'air diffusent davantage les courtes longueurs d'onde de la lumière (comme le bleu et le violet) que les longues longueurs d'onde (comme le rouge et l'orange).\n\nBien que le violet soit encore plus diffusé que le bleu, notre œil est moins sensible à cette couleur et le Soleil émet moins de lumière violette, ce qui fait que nous percevons le ciel comme étant majoritairement bleu."
+  },
+  {
+   "test": "histoire",
+   "brouillon": 4,
+   "jetons": 200,
+   "jetons_s": 10.02,
+   "premier_mot_s": 1.33,
+   "texte": "Le vieux phare de granit veillait silencieusement sur les eaux tumultueuses, son faisceau balayant l'horizon dans un rythme hypnotique. Chaque soir, une mouette grise au plumage ébouriffé venait se poser sur sa balustrade rouillée. Elle observait la danse des vagues avec une curiosité insatiable, semblant comprendre le langage secret de la mer. Un soir de tempête, le vent hurlait si fort que la mouette tremblait, accrochée de toutes ses forces à la pierre froide. Le phare, fidèle à son devoir, continuait de tourner, projetant sa lumière dorée à travers la pluie battante. La mouette, épuisée par le combat contre les éléments, ferma les yeux et se laissa bercer par le grondement des flots. Dans la pénombre, elle sentit une chaleur inattendue émaner de la tour, comme si la"
+  },
+  {
+   "test": "histoire",
+   "brouillon": 0,
+   "jetons": 200,
+   "jetons_s": 6.89,
+   "premier_mot_s": 0.44,
+   "texte": "Le vieux phare de granit veillait silencieusement sur les eaux tumultueuses, son faisceau balayant l'horizon dans un rythme hypnotique. Chaque soir, une mouette grise au plumage ébouriffé venait se poser sur sa balustrade rouillée. Elle observait la danse des vagues avec une curiosité insatiable, semblant comprendre le langage secret de la mer. Un soir de tempête, le vent hurlait si fort que la mouette tremblait, accrochée de toutes ses forces à la pierre froide. Le phare, fidèle à son devoir, continuait de tourner, projetant sa lumière dorée à travers la pluie battante. La mouette, épuisée par le combat contre les éléments, ferma les yeux et se laissa bercer par le grondement des flots. Dans la pénombre, elle sentit une chaleur inattendue émaner de la tour, comme si la"
+  },
+  {
+   "test": "code",
+   "brouillon": 4,
+   "jetons": 200,
+   "jetons_s": 13.79,
+   "premier_mot_s": 1.32,
+   "texte": "```python\ndef trier_par_age(liste: list[dict]) -> list[dict]:\n    \"\"\"\n    Trie une liste de dictionnaires par la clé 'age' en ordre croissant.\n    \n    Args:\n        liste: Liste de dictionnaires contenant au moins la clé 'age'.\n        \n    Returns:\n        La liste triée par la valeur de la clé 'age'.\n    \"\"\"\n    return sorted(liste, key=lambda x: x[\"age\"])\n\n\n# Exemple d'utilisation\npersonnes = [\n    {\"nom\": \"Alice\", \"age\": 30},\n    {\"nom\": \"Bob\", \"age\": 25},\n    {\"nom\": \"Charlie\", \"age\": 35},\n    {\"nom\": \"Diana\", \"age\": 28},\n]\n\npersonnes_triees = trier_par_age(personnes)\n\nfor personne in personnes_triees:"
+  },
+  {
+   "test": "code",
+   "brouillon": 0,
+   "jetons": 200,
+   "jetons_s": 7.04,
+   "premier_mot_s": 0.43,
+   "texte": "```python\ndef trier_par_age(liste: list[dict]) -> list[dict]:\n    \"\"\"\n    Trie une liste de dictionnaires par la clé 'age' en ordre croissant.\n    \n    Args:\n        liste: Liste de dictionnaires contenant au moins la clé 'age'.\n        \n    Returns:\n        La liste triée par la valeur de la clé 'age'.\n    \"\"\"\n    return sorted(liste, key=lambda x: x[\"age\"])\n\n\n# Exemple d'utilisation\npersonnes = [\n    {\"nom\": \"Alice\", \"age\": 30},\n    {\"nom\": \"Bob\", \"age\": 25},\n    {\"nom\": \"Charlie\", \"age\": 35},\n    {\"nom\": \"Diana\", \"age\": 28},\n]\n\npersonnes_triees = trier_par_age(personnes)\n\nfor personne in personnes_triees:"
+  }
+ ],
+ "lumen_mtp": {
+  "disponible": true,
+  "actif": true,
+  "couches": 1,
+  "raison": "",
+  "brouillon": "automatique, 1 à 4 jetons (0 s'il ne paie pas)",
+  "n": 2,
+  "n_min": 1,
+  "n_max": 4,
+  "tours": 224,
+  "tours_sans_brouillon": 0,
+  "proposes": 451,
+  "acceptes": 302,
+  "acceptation": 0.6696,
+  "alpha": 0.8768,
+  "ms_brouillon": 7.61,
+  "ms_verification": {
+   "1": 135.04,
+   "2": 190.13,
+   "3": 172.32,
+   "4": 245.11,
+   "5": 291.65
+  }
+ }
+}

@@ -588,6 +588,8 @@ class Qwen35(Architecture):
         self.couches, self.emb, self.sortie, self.norme_sortie = [], None, None, None
         self.mtp, self.crochet_mtp, self._retour = None, None, None      # lot M1 : la tête référence l'architecture
 
+    contexte_extensible = True    # caches KV par paliers de PAS jusqu'à capacite_max : --contexte auto (__main__)
+
     def changer_memoire(self, memoire: str) -> dict:
         """« econome » : 2 instantanés de conversation au lieu de 4 (chacun : états GDN + caches KV écrits)."""
         if memoire not in ("rapide", "econome"):

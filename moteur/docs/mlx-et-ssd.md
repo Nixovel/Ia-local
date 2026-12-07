@@ -840,3 +840,194 @@ places, cache préchauffé par le profil) :
 - Noyaux d'une couche (un jeton, vrais poids, appels enchaînés) : attn_qkv Q4_K 0,30 ms (93 Go/s), attn_gate IQ2_S 0,14
   (78 Go/s), ssm_out IQ2_S 0,15 (73 Go/s), routeur F32 0,15 (57 Go/s ; gemv_f32 : ≈ 15 % de mieux), 10 experts IQ2_S
   0,39 ms (103 Go/s).
+
+## 9. Décembre 2026 : contexte agrandi, consignes gardées, coût d'une vérification MTP (Flash-Next IQ3_XXS)
+
+Machine : M5, 32 Go (limite de mémoire câblée de la puce 24,96 Gio), SSD ≈ 6,6 Go/s. Pendant ces mesures, le Mac
+échangeait déjà 10 à 12 Go sur le disque (émulateur Android, OrbStack, navigateurs) ; un téléchargement de 249 Go
+occupait le SSD pendant une partie de la journée (signalé à chaque mesure concernée). Outil : `outils/mesure_opti.py`.
+
+### 9.1 Contexte : ce que coûte un jeton, ce que le moteur se permet (`lumen_moteur/contexte.py`)
+
+Avant : Lumen lançait le moteur sans `--contexte`, donc 32 768 jetons pour tous les modèles. Désormais `--contexte auto`
+(défaut) : sur un Mac, pour une architecture dont les caches grandissent à la demande (`contexte_extensible` : qwen4exp,
+qwen35), le moteur mesure son empreinte une fois chargé (projecteur de vision compris) et calcule le contexte que permet
+la mémoire. Un jeton coûte, dans notre implémentation :
+
+| Modèle | Ce qui grandit | Octets par jeton | Fixe |
+|---|---|---|---|
+| Flash-Next (qwen4exp) | 12 couches QSA : K, V float16 (2 têtes × 256), clé brute de l'indexeur (128 float32), clé de bloc (128 float32 pour 4 jetons) | 32 256 (31,5 Kio) | GDN 112 Mio |
+| Qwen3.8 27B (qwen35) | 16 couches d'attention + la couche MTP : K, V float16 (4 têtes × 256) | 69 632 (68 Kio) | GDN 150 Mio |
+
+`compress_ratios = 4` ne compresse PAS K et V (c'est la taille des blocs de l'indexeur, `attention.md` § 0) : à 262 144
+jetons, Flash-Next garderait 7,9 Gio de caches, le 27B 17 Gio. Règle : un long contexte doit tenir DEUX fois (la
+conversation en cours et l'instantané qui la reprend au tour suivant), sous le plafond du mode (rapide 68 % de la RAM,
+econome 40 %), ou sous ce que prenait déjà l'ancien moteur à 32 768 jetons si c'est plus (aucune régression), et sous la
+mémoire disponible au démarrage, en gardant LECTURE = 1,5 Gio pour les transitoires de la lecture d'un long prompt
+(activations d'un passage de 16 384 jetons, un morceau d'attention masquée) ; arrondi par 16 384 ; jamais moins de
+32 768, jamais plus que l'entraînement (262 144).
+
+Flash-Next a en plus une arène d'experts ÉLASTIQUE (`Modele.preparer_contexte`) : une conversation de plus de
+32 768 jetons fait de la place en réduisant l'arène (jusqu'à la moitié de sa taille nominale, 1,2 s pour la
+redimensionner), une conversation courte la retrouve entière. Le contexte se calcule donc avec l'arène à ce plancher.
+Le générateur borne aussi les instantanés en OCTETS (`Architecture.octets_instantanes` = une conversation pleine) :
+avant, 4 instantanés d'un long document pouvaient rester en mémoire.
+
+| Modèle, mode | Empreinte au départ | Contexte retenu |
+|---|---|---|
+| Flash-Next IQ3_XXS, econome | 12,3 Gio (arène 6,5 Gio, vision comprise) | **49 152** (plafond effectif 14,9 Gio) |
+| Flash-Next IQ3_XXS, rapide | 19,5 Gio (arène 14 Gio) | **114 688** (plafond effectif 22,6 Gio) |
+| Qwen3.8 27B UD-Q4_K_XL, econome | 18,6 Gio (poids 16,2 Gio, vision, tête MTP) | **32 768** (place pour ≈ 21 000 jetons doublés seulement : gardé à l'ancien défaut) |
+
+### 9.2 Long prompt et « aiguille » (Flash-Next)
+
+Test : la doc du moteur coupée à 100 477 jetons, avec un fait caché au milieu (« Le code secret du portail du jardin de
+Margaux Vidalenc est 7419-QX-58. »), puis la question ; mode déterministe, sans réflexion (`outils/mesure_opti.py
+aiguille`). L'indexeur top-2048 de l'attention QSA sert dès 2 052 jetons : c'est sa première validation sur de vraies
+longueurs.
+
+Premier essai (rapide, contexte 114 688, `mesures/aiguille-flashnext-rapide-100k-echec-memoire-20261207.json`) :
+**échec après 678 s**, Metal « Insufficient Memory » (empreinte 25,5 Gio, limite de la puce 24,96 Gio ; 2 → 4 Go
+échangés sur le disque). L'arène avait pourtant rendu sa place (14 → 9,75 Gio en 2,5 s). Cause : dans la lecture du
+prompt au-delà de 2 051 jetons, l'attention masquée (masque booléen, têtes de 256) n'a pas de noyau fusionné dans MLX :
+elle calcule ses scores en entier, ≈ 400 M éléments (0,68 Gio mesurés) par morceau de lignes, et les 6 à 7 morceaux d'un
+passage de 1 024 jetons étaient évalués ensemble (≈ 4,5 Gio de transitoires à 100 000 jetons). Correction
+(`blocs/qsa.py`) : chaque morceau est évalué avant le suivant (même découpage, mêmes nombres) ; et le calcul du
+contexte garde 1,5 Gio pour ces transitoires (`contexte.LECTURE`), ce qui ramène econome de 81 920 à 49 152 jetons.
+
+Second essai, corrigé (rapide, SSD libre, `mesures/aiguille-flashnext-rapide-100k-20261207.json`) :
+
+| | Mesure |
+|---|---|
+| Prompt | 100 528 jetons, lu en **843 s** (119 jetons/s ; arène 14 → 8,25 Gio en 1,8 s avant la lecture) |
+| Réponse | « 7419-QX-58 » : **le fait caché au milieu est retrouvé**, mot pour mot ; puis 8,2 jetons/s à 100 000 jetons |
+| Mémoire | empreinte max **22,4 Gio** (plafond effectif 22,6, limite de la puce 24,96), 20,7 à la fin ; aucun échange de plus sur le disque (3,4 Go avant et après) |
+
+La lecture reste longue : 7 passages de 16 384 jetons relisent chacun les experts absents de chaque couche (≈ 35 s de
+SSD en tout), le reste est du calcul, dont l'attention masquée (quadratique : chaque ligne parcourt tout le cache, le
+masque ne fait qu'écarter les positions non retenues par l'indexeur).
+
+### 9.3 Premier mot : socles des consignes (`generateur.py`)
+
+Vraie requête de Lumen (mode Agent + Recherche Internet : consignes de `src/lib/agent.ts` et `src/lib/toolbox.ts`,
+18 outils, repères de date et de dossier au début du message ; `mesures/requete-lumen-agent-web.json`) : 3 307 jetons
+de consignes et d'outils, plus 65 à 70 jetons de question. Où partait le temps (econome, code d'avant,
+`mesures/premier-mot-avant-econome-20261207.json`) : chaque NOUVELLE conversation relisait tout (0 jeton repris),
+premier mot à 21,3 à 25,1 s ; les consignes et outils, identiques d'une conversation à l'autre, en font 98 %. Cause :
+l'instantané des consignes était rangé avec ceux des conversations ; chaque requête en ajoute deux, et en econome (2
+instantanés) il était évincé dès le tour suivant (même chose en rapide après deux tours). Les consignes de Lumen sont
+bien stables (date et dossier sont dans le message de l'utilisateur, `turnContext`, arrondis à l'heure).
+
+Ce qui a changé : l'état à la fin du PREMIER message (consignes + outils) est un « socle », gardé à part (2 jeux de
+consignes, LRU), et écrit sur le disque après la réponse (`~/.lumen/moteur/instantanes`, 225 Mo pour Flash-Next,
+4 fichiers et 512 Mio au plus en tout ; clé : fichier du modèle, sources du moteur, jetons) : au démarrage suivant, une
+nouvelle conversation le relit (0,04 à 0,19 s) au lieu de relire ses consignes. Et la question elle-même (60 à 90
+jetons) est lue « à la demande » (seuil relevé de 64 à 256 jetons, voir plus bas). Premier mot, econome, mêmes
+requêtes, même machine, SSD libre, code d'origine (`git archive HEAD`) puis nouveau code
+(`mesures/premier-mot-{avant,apres,apres-redemarrage}-econome-ssd-libre-20261207.json`) :
+
+| Requête | Avant | Après | Après un redémarrage |
+|---|---|---|---|
+| Nouvelle conversation 1 (moteur qui vient de démarrer) | 24,4 s (0 repris) | 20,2 s (0 repris) | **2,9 s** (3 307 repris, socle relu du disque) |
+| Nouvelles conversations 2 à 4 | 20,9 / 24,0 / 21,3 s (0 repris) | **2,9 / 2,9 / 2,8 s** (3 307 repris) | 2,9 / 3,0 / 2,8 s |
+| Tours suivants (≈ 87 jetons nouveaux) | 3,6 à 3,9 s | 3,2 à 3,4 s | 3,2 à 3,4 s |
+| Réponse complète (48 jetons) d'une nouvelle conversation | 26,2 à 29,6 s | 8,0 à 8,6 s | 8,2 à 8,7 s |
+
+Première série, faite plus tôt pendant un gros téléchargement sur le SSD et avec le seuil à 64 (mêmes fichiers sans
+« -ssd-libre ») : nouvelles conversations 21,3 à 25,1 s avant, 3,0 à 6,6 s après (les questions de 65 jetons et plus
+passaient encore par le chemin lent), 7,1 s au premier message après un redémarrage.
+
+Textes : 8 réponses sur 8 IDENTIQUES à celles du code d'origine, dans chaque série (mode déterministe, réflexion
+comprise ; `outils/mesure_opti.py premier-mot --comparer`), y compris avec la question lue « à la demande » au lieu de
+couche par couche (deux calculs du MoE différents, qui donnent ici les mêmes mots ; une quasi-égalité pourrait un jour
+basculer, comme entre deux découpages du prompt). Le socle relu est l'état que la lecture aurait calculé, au bit près
+(`tests/test_contexte.py`, créneau puce : miniature, logits identiques au-delà du budget de l'indexeur).
+
+Petits segments (la question elle-même, 60 à 90 jetons avec ses repères) : au-delà de `modele.SEUIL_COUCHE` jetons, le
+prompt est lu couche par couche, et chaque couche lit TOUS ses experts absents du cache, en fond ; en deçà, « à la
+demande », seuls les experts choisis par le routeur. Mesure (`outils/mesure_opti.py segments`, econome, segment lu juste
+après les consignes, cache remis à son état du démarrage avant chaque essai, SSD libre ;
+`mesures/segments-flashnext-econome-20261207.json`) :
+
+| Jetons du segment | 48 | 65 | 96 | 128 | 192 | 256 | 384 |
+|---|---|---|---|---|---|---|---|
+| couche par couche | 6,38 s | 6,34 s | 6,36 s | 6,42 s | 6,56 s | 6,61 s | 6,80 s |
+| à la demande | **2,21 s** | **2,79 s** | **3,19 s** | **3,79 s** | **5,01 s** | 6,08 s | 7,88 s |
+| experts lus (couche / demande) | 22 848 / 5 391 | 22 859 / 6 530 | 22 819 / 7 389 | 22 839 / 8 499 | 22 678 / 10 492 | 22 821 / 11 392 | 22 787 / 13 516 |
+
+Le seuil était à 64 : la question d'une nouvelle conversation (65 jetons et plus) passait par le chemin lent. Il passe
+à 256. Mais la lecture à la demande rangeait ses experts en tête du cache et en chassait ceux de la génération (16
+jetons écrits ensuite : 3 à 9 % plus lents qu'après la lecture couche par couche) : ses experts vont désormais au bout
+froid du LRU, sauf ceux des 8 derniers jetons (comme `adopter`) (`ExpertsEnCache.places_de(…, froid=True)`).
+
+### 9.4 MTP pour Flash-Next : coût d'une vérification de k jetons (sans tête MTP)
+
+Mesure sans rien télécharger (`outils/mesure_opti.py verification`, rapide, arène 14 Gio) : après une vraie requête de
+Lumen (3 344 jetons), le modèle écrit 126 jetons (référence : 11,05 jetons/s), puis on REJOUE ces jetons par passes de
+k jetons (le cas d'un brouillon entièrement accepté), en remettant avant chaque série le cache d'experts à son état du
+démarrage (arène neuve, préchauffée par le profil) : chaque série lit sur le SSD les experts de ses propres jetons, comme
+une vraie génération (`mesures/verification-flashnext-rapide-cache-neuf-20261207.json`).
+
+| k jetons par passe | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|
+| ms par passe | 91,3 | 123,1 | 150,9 | 187,6 | 215,2 |
+| coût relatif | 1 | **1,35** | **1,65** | 2,06 | 2,36 |
+| ms par jeton gardé | 91,3 | 61,5 | 50,3 | 46,9 | 43,0 |
+
+Même mesure sans remettre le cache à neuf (les experts des jetons rejoués déjà en cache) : 1 / 1,20 / 1,47 / 1,73 / 1,96
+(`mesures/verification-flashnext-rapide-20261207.json`) ; c'est le plancher si toutes les lectures étaient évitées. Les
+lectures sur le SSD sont l'union des experts des k jetons : rejetés, les jetons d'un brouillon coûtent leurs lectures
+pour rien.
+
+Ce que le MTP rapporterait (estimation à partir de ces coûts) : une passe de vérification de n + 1 jetons, plus n jetons
+de brouillon par la tête MTP (une couche QSA, un MoE de 512 experts et la tête de sortie : ≈ 6 ms par jeton, ≈ 7 % d'un
+jeton du modèle), plus les lectures perdues des jetons refusés. Avec p la probabilité d'accepter chaque jeton du
+brouillon (les têtes MTP de Qwen : ≈ 0,7 à 0,85 sur du texte, plus sur du code ou des appels d'outils) :
+
+| Brouillon | p = 0,6 | p = 0,7 | p = 0,8 | p = 0,9 |
+|---|---|---|---|---|
+| n = 1 (passe de 2) | × 1,13 | × 1,20 | × 1,27 | × 1,34 |
+| n = 2 (passe de 3) | × 1,10 | × 1,23 | × 1,37 | × 1,52 |
+| n = 3 (passe de 4) | × 0,97 | × 1,12 | × 1,31 | × 1,53 |
+
+(gain = (1 + p + … + pⁿ) / (coût de la passe de n + 1 + n × 0,066) ; avant les lectures perdues des refus, qui
+retirent encore ≈ 0,03 à 0,05.) Le MTP rapporterait donc **≈ 15 à 30 % sur Flash-Next**, pas × 1,5 à 2 comme sur le
+27B dense (où vérifier 2 jetons coûte 1,04 fois un seul, § lot O3a de `multiplateforme.md`) : ici chaque jeton de plus
+lit ses propres experts (10 par couche, 52 lus sur le SSD par jeton en rapide). Le réglage automatique de
+`speculation.py` choisirait n = 1 ou 2. Fichier à télécharger si on le fait (dépôt
+`SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF`, rien n'a été téléchargé) : `mtp-q2_0.gguf`, 889 Mo (couche MTP
+au format de Strata : noms HF, normes brutes, experts Q2_0 ; `blocs.md` § 5.3) ; il existe aussi en Q4_0 (2,2 Go) et
+Q8_0 (4,1 Go), trop gros pour le gain attendu. Coût en mémoire : ≈ 0,85 Gio de plus (ses 512 experts gardés en
+mémoire), à prendre sur l'arène des experts (≈ − 6 % de places en rapide, − 13 % en econome), ce qui mange une partie du
+gain en econome. Écrire la tête (attention QSA et MoE de la couche MTP, vérification et retour d'état des états GDN et
+QSA comme `qwen35.verifier` / `retenir`) est un lot à part entière.
+
+### 9.5 Qwen3.8 27B (qwen35) : contexte, MTP, consignes
+
+Lancé comme Lumen le lance (`--memoire econome`, le réglage de l'utilisateur ; `--contexte auto`, sans `--mtp`).
+
+- Contexte : 32 768. Le modèle dense occupe déjà 18,6 Gio au départ ; à 68 Kio par jeton, la place restante ne tient
+  que ≈ 21 000 jetons doublés : le moteur garde l'ancien défaut. Pour aller plus loin il faudrait un cache K/V en q8_0
+  (34 Kio par jeton, même vitesse mesurée au lot O3a, mais des nombres un peu différents : textes non garantis
+  identiques), non activé. Le budget des instantanés en octets (une conversation pleine, ≈ 2,3 Gio) évite désormais
+  que 4 instantanés d'une longue conversation restent en mémoire (avant : jusqu'à ≈ 9 Gio, et le Mac échangeait).
+- Long prompt (`mesures/aiguille-27b-econome-30k-20261207.json`) : 30 147 jetons lus en 201 s (150 jetons/s), le
+  fait caché retrouvé (« 7419-QX-58 »). Mais l'empreinte monte à 24,45 Gio (limite de la puce 24,96) et le Mac a
+  échangé 4,5 Go de plus sur le disque : à 32 768 jetons, le 27B est au bord de la mémoire d'un Mac de 32 Go, comme
+  avec l'ancien moteur. À garder en tête (cache K/V en q8_0, ou moins de contexte en econome).
+- MTP : actif dans Lumen (/props → `lumen_mtp` : disponible, actif, 1 couche, brouillon automatique de 1 à 4 jetons).
+  Mêmes questions, mode déterministe, avec le brouillon que demande Lumen puis sans (`draft_num_predict` 0) ;
+  `mesures/mtp-27b-econome-20261207.json` :
+
+  | Test | Sans MTP | Avec MTP | Gain | Textes |
+  |---|---|---|---|---|
+  | court (131 jetons) | 6,95 jetons/s | 12,77 | × 1,84 | identiques |
+  | histoire (200) | 6,89 | 10,02 | × 1,45 | identiques |
+  | code (200) | 7,04 | 13,79 | × 1,96 | identiques |
+
+  Acceptation du brouillon : 51 à 88 % sur ces tests, 65 à 94 % sur les réponses courtes aux requêtes de Lumen.
+
+- Consignes de Lumen (mêmes 3 307 jetons) : le socle en mémoire marche aussi pour qwen35 ; nouvelle conversation
+  **19,1 s → 1,3 à 1,5 s**, tours suivants 1,9 à 2,1 s (`mesures/premier-mot-27b-econome-20261207.json`). Pas encore de
+  socle sur le disque pour qwen35 (exporter_etat n'est écrit que pour qwen4exp) : après un redémarrage, la première
+  nouvelle conversation relit ses consignes.

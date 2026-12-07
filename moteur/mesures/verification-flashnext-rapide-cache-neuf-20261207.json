@@ -1,0 +1,61 @@
+{
+ "test": "verification",
+ "heure": "2026-12-07T11:26:44",
+ "modele": "/Users/arthur/modeles-geants/flash-next-iq3_xxs/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS-00001-of-00002.gguf",
+ "memoire": "rapide",
+ "cache_neuf": true,
+ "jetons_prompt": 3344,
+ "jetons_rejoues": 120,
+ "reference_jetons_s": 11.05,
+ "par_k": {
+  "1": {
+   "ms_passe": 91.3,
+   "ms_jeton": 91.3,
+   "cout_relatif": 1.0,
+   "experts_lus_par_passe": 52.4
+  },
+  "2": {
+   "ms_passe": 123.1,
+   "ms_jeton": 61.5,
+   "cout_relatif": 1.348,
+   "experts_lus_par_passe": 104.1
+  },
+  "3": {
+   "ms_passe": 150.9,
+   "ms_jeton": 50.3,
+   "cout_relatif": 1.653,
+   "experts_lus_par_passe": 156.3
+  },
+  "4": {
+   "ms_passe": 187.6,
+   "ms_jeton": 46.9,
+   "cout_relatif": 2.055,
+   "experts_lus_par_passe": 208.3
+  },
+  "5": {
+   "ms_passe": 215.2,
+   "ms_jeton": 43.0,
+   "cout_relatif": 2.358,
+   "experts_lus_par_passe": 259.8
+  }
+ },
+ "stats_cache": {
+  "places": 7330,
+  "occupees": 8714,
+  "trouves": 30467,
+  "lus": 6234,
+  "taux": 0.8301408680962371,
+  "classes": 9,
+  "places_par_classe": [
+   1575,
+   1191,
+   1118,
+   443,
+   159,
+   2188,
+   595,
+   388,
+   1057
+  ]
+ }
+}

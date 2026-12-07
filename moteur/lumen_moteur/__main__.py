@@ -36,6 +36,18 @@ import threading
 import time
 
 
+CONTEXTE_DEFAUT = 32768        # --contexte auto ailleurs que pour un modèle extensible sur un Mac (l'ancien défaut)
+
+
+def dossier_instantanes() -> str | None:
+    """Où le générateur garde les socles (consignes et outils déjà lus) d'un démarrage à l'autre : LUMEN_ETAT_DIR
+    (sinon ~/.lumen)/moteur/instantanes ; LUMEN_SOCLES_DISQUE=0 : en mémoire seulement."""
+    if os.environ.get("LUMEN_SOCLES_DISQUE", "").strip().lower() in ("0", "non", "faux", "false", "no"):
+        return None
+    base = os.environ.get("LUMEN_ETAT_DIR") or os.path.expanduser("~/.lumen")
+    return os.path.join(base, "moteur", "instantanes")
+
+
 def preparer_arret(posix: bool | None = None):
     """À appeler juste avant de lancer les fils du serveur ; rend la fonction qui attend l'ordre d'arrêt.
       Mac, Linux : SIGINT (Ctrl-C) et SIGTERM (arrêt par Lumen) sont bloqués dans ce fil et dans les fils lancés
@@ -105,7 +117,10 @@ def main() -> None:
                    help="lister les modèles de ces dossiers et de ~/.lumen/modeles (JSON)")
     p.add_argument("--hote", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8081)
-    p.add_argument("--contexte", type=int, default=32768)
+    p.add_argument("--contexte", default="auto",
+                   help="jetons de contexte, ou « auto » (défaut) : sur un Mac, ce que permet la mémoire pour un modèle "
+                        "extensible (qwen4exp, qwen35 : contexte.py ; jamais moins de 32 768 ni plus que celui de "
+                        "l'entraînement) ; ailleurs 32 768")
     p.add_argument("--nom", help="nom annoncé dans /v1/models (par défaut : tiré du nom du fichier)")
     p.add_argument("--memoire", choices=("rapide", "econome"), default=None,
                    help="rapide (défaut : grand cache d'experts, ≈ 20 Go) ou econome (≈ 11 à 14 Go, un peu plus lent) ;"
@@ -137,8 +152,16 @@ def main() -> None:
         p.error(f"LUMEN_MTP = « {mtp} » : valeurs possibles auto, oui ou non")
     mtp_force = mtp == "oui"
     mtp = "non" if mtp == "non" else "auto"           # le générateur ne connaît que auto (tête utilisée) et non
+    contexte_auto = str(a.contexte).strip().lower() == "auto"
+    if not contexte_auto:
+        try:
+            a.contexte = int(a.contexte)
+        except ValueError:
+            p.error(f"--contexte « {a.contexte} » : un nombre de jetons, ou auto")
+        if a.contexte < 1:
+            p.error("--contexte : au moins 1 jeton")
 
-    from . import architectures, calcul, embeddings, outils_appel
+    from . import architectures, calcul, contexte, embeddings, outils_appel
     from .catalogue import ModeleNonPrisEnCharge, nom_modele
     from .gabarit import Gabarit
     from .generateur import GenerateurLumen
@@ -159,7 +182,8 @@ def main() -> None:
             raise ModeleNonPrisEnCharge(raison)
         if cls.embeddings:
             # Modèle d'embeddings : sur le processeur (LUMEN_CALCUL_EMBEDDINGS), sans générateur ni gabarit
-            encodeur = embeddings.charger(chemin, plan=architectures.Plan(contexte=a.contexte))
+            encodeur = embeddings.charger(chemin, plan=architectures.Plan(
+                contexte=CONTEXTE_DEFAUT if contexte_auto else a.contexte))
         else:
             # Le backend de calcul (LUMEN_CALCUL) ; qwen4exp calcule lui-même avec MLX (architectures/qwen4exp.py)
             F = None if cls.calcul_interne else calcul.charger()
@@ -167,7 +191,13 @@ def main() -> None:
             if callable(regler_memoire):
                 regler_memoire(memoire)
             tok, gabarit = Tokeniseur(g.meta), Gabarit(g.meta)
-            modele = architectures.ouvrir(g, F, architectures.Plan(contexte=a.contexte, memoire=memoire,
+            # --contexte auto : un modèle extensible sur un Mac est chargé pour son contexte d'entraînement (ses caches
+            # grandissent à la demande), puis borné après le chargement à ce que permet la mémoire (contexte.py)
+            extensible = (contexte_auto and getattr(cls, "contexte_extensible", False)
+                          and (F is None or getattr(F, "nom", "") == "mlx"))
+            contexte_plan = (int(g.meta.get(f"{nom_arch}.context_length") or CONTEXTE_DEFAUT) if extensible
+                             else CONTEXTE_DEFAUT if contexte_auto else a.contexte)
+            modele = architectures.ouvrir(g, F, architectures.Plan(contexte=contexte_plan, memoire=memoire,
                                                                    mtp=mtp == "auto", mtp_force=mtp_force))
     except (ModeleNonPrisEnCharge, calcul.CalculIndisponible, FileNotFoundError) as e:
         # Message clair (Lumen le montre tel quel, depuis la fin du journal) au lieu d'une trace Python
@@ -183,14 +213,25 @@ def main() -> None:
         http.shutdown()
         return
     projecteur = _projecteur(a.mmproj, chemin, str(nom_arch), F, modele, a.vision_max_jetons)
+    # Contexte (décembre 2026) : mesuré une fois le modèle et son projecteur chargés
+    reglage, detail_contexte = None, None
+    if extensible:
+        reglage = contexte.mesurer(modele, g.meta, memoire)
+        detail_contexte = reglage.pour(memoire)
+        contexte_plan = detail_contexte["contexte"]
+        contexte.appliquer(modele, reglage, contexte_plan)
     # Famille du modèle (outils_appel) : découpage de la sortie, arrêts, frontière de message des instantanés
     analyseur = outils_appel.analyseur(g.meta, tok)
-    gen = GenerateurLumen(modele, nom, a.contexte, debut_reponse=analyseur.debut_reponse, mtp=mtp)
+    gen = GenerateurLumen(modele, nom, contexte_plan, debut_reponse=analyseur.debut_reponse, mtp=mtp,
+                          dossier_instantanes=dossier_instantanes())
+    if reglage is not None:
+        gen.regler_contexte_auto(reglage, detail_contexte)
     # Ctrl-C et arrêt : bloqués avant de lancer les fils du serveur, puis attendus ici
     attendre_arret = preparer_arret()
     http = servir(Serveur(gen, tok, gabarit, g.meta, analyseur, projecteur=projecteur), a.hote, a.port)
     budget = getattr(modele, "budget_experts_gio", None)
     detail = f"mémoire {memoire} : {budget:g} Gio d'experts" if budget is not None else f"mémoire {memoire}"
+    detail += f", contexte {gen.contexte} jetons" + (f" ({detail_contexte['raison']})" if detail_contexte else "")
     if projecteur is not None:
         detail += f", vision : {os.path.basename(projecteur.chemin)} ({projecteur.max_jetons} jetons par image au plus)"
     if getattr(modele, "mtp", None) is not None:

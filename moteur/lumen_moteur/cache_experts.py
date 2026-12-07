@@ -265,23 +265,32 @@ class ExpertsEnCache:
         j = self._ou.get(cle)
         return None if j is None else self.classes[j].lru[cle]
 
-    def places_de(self, l: int, ids: list[int]) -> list[int]:
-        """Les places des experts demandés, après avoir lu sur le SSD ceux qui manquent."""
+    def places_de(self, l: int, ids: list[int], froid: bool = False, chauds=()) -> list[int]:
+        """Les places des experts demandés, après avoir lu sur le SSD ceux qui manquent.
+        froid : segment de prompt lu « à la demande » (modele.SEUIL_COUCHE) ; ses experts ne chassent pas ceux de la
+        génération : ceux qu'il lit vont au bout FROID du LRU (évincés les premiers) et ceux qu'il trouve ne remontent
+        pas, sauf `chauds` (les experts des derniers jetons du prompt, qui serviront aux premiers mots de la réponse ;
+        comme adopter pour la lecture couche par couche). Sans cela, un segment de 65 à 256 jetons (5 000 à 11 000
+        experts lus) vidait le cache d'econome de ses experts chauds : génération suivante 3 à 9 % plus lente."""
         with self._verrou:
             places, travaux = [], []
             demandes = {(l, e) for e in ids}
             self.usage[l, ids] += 1
             for e in ids:
                 cle = (l, e)
+                chaud = not froid or e in chauds
                 j = self._ou.get(cle)
                 if j is not None:
                     lru = self.classes[j].lru
-                    lru.move_to_end(cle)
+                    if chaud:
+                        lru.move_to_end(cle)
                     place = lru[cle]
                     self.trouves += 1
                 else:
                     j, place = self._place_libre(l, demandes)
                     self._ranger(cle, j, place)
+                    if not chaud:
+                        self.classes[j].lru.move_to_end(cle, last=False)
                     travaux += [(place, l, e, k) for k in range(3)]
                     self.lus += 1
                 places.append(place)
@@ -289,11 +298,12 @@ class ExpertsEnCache:
                 list(self._fils.map(self._lire, travaux))
             return places
 
-    def charger(self, l: int, ids: list[int]) -> dict[str, tuple[mx.array, mx.array, mx.array]]:
+    def charger(self, l: int, ids: list[int], froid: bool = False, chauds=()) -> dict[str, tuple[mx.array, mx.array, mx.array]]:
         """Même résultat que Experts.charger : {"gate"|"up"|"down": (codes, échelles, biais)} dans l'ordre de `ids`.
-        Experts Q2_0 seulement (format affine 2 bits de MLX) ; les autres formats passent par noyaux.moe_experts."""
-        return noyaux.experts_affines(self.arene, mx.array(np.asarray(self.places_de(l, ids), dtype=np.int32)),
-                                      self.dispositions[l])
+        Experts Q2_0 seulement (format affine 2 bits de MLX) ; les autres formats passent par noyaux.moe_experts.
+        froid, chauds : voir places_de."""
+        places = self.places_de(l, ids, froid, chauds) if froid else self.places_de(l, ids)
+        return noyaux.experts_affines(self.arene, mx.array(np.asarray(places, dtype=np.int32)), self.dispositions[l])
 
     # ---------- état du cache (tests, mesures)
 

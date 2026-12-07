@@ -11,7 +11,11 @@
  *    LUMEN_MODELES_DIRS (« python -m lumen_moteur --lister », qui ne lit que leurs en-têtes ; liste gardée 30 s). Ceux
  *    qu'il ne sait pas encore lire sont gardés à part (« bientôt avec ton moteur ») : jamais proposés à la discussion ;
  *  - démarrer le processus du modèle qu'une discussion ou un chargement vise, attendre qu'il réponde (3 min au plus) et
- *    donner son adresse à la requête ;
+ *    donner son adresse à la requête ; avec « --contexte auto » (LUMEN_CONTEXTE) : le moteur choisit le contexte que
+ *    permet la mémoire (Flash-Next sur un Mac de 32 Go : 49 152 jetons en econome, 114 688 en rapide, moins si la
+ *    mémoire libre au démarrage est faible ; 32 768 au moins), et l'annonce (/v1/models) ; Lumen le reprend dans
+ *    /api/show, /api/tags et /api/ps (ctx, jamais le contexte d'entraînement du listeur, gardé à part dans
+ *    model_info) ;
  *  - tenir la mémoire :
  *      · un modèle géant tourne seul : Strata, ou l'un des nôtres plus gros que tout le budget, ou dont le plan de
  *        placement lit les experts sur le SSD. Le démarrer arrête tous les autres processus, et inversement ;
@@ -65,6 +69,8 @@
  *                        « 20 Gio »… (à la place du budget du mode)
  *   LUMEN_PLACEMENT_CMD  commande (shell) à la place de « python -m lumen_moteur.placement » (Lumen ajoute « FICHIER
  *                        --memoire MODE --json », et --sans-ggml sous macOS) ; vide : pas de plan, l'estimation seule
+ *   LUMEN_CONTEXTE       contexte de notre moteur : « auto » (défaut : ce que permet la mémoire, voir
+ *                        moteur/lumen_moteur/contexte.py) ou un nombre de jetons ; donné au démarrage (--contexte)
  *   LUMEN_MODELES_DIRS   dossiers où notre moteur cherche ses modèles en plus de ~/.lumen/modeles, séparés par « : »
  *                        (~/modeles-geants:~/modeles-ia)
  *   LUMEN_MOTEUR_LISTER_CMD   commande (shell) à la place du listeur ; elle imprime le même JSON
@@ -116,7 +122,15 @@ type Obj = Record<string, unknown>
  */
 export type ModeleMoteur = {
   id: string
+  /**
+   * Contexte (jetons) avec lequel le moteur sert ce modèle : celui qu'il annonce (/v1/models, context_length), choisi
+   * d'après la mémoire (moteur/lumen_moteur/contexte.py, « --contexte auto ») ; arrêté, celui de son dernier passage
+   * (moteurs.json), sinon 32 768. Jamais le contexte d'entraînement : l'interface s'en sert pour borner sa mémoire de
+   * conversation (src/chat.ts, « lumen-memoire-reelle »).
+   */
   ctx: number
+  /** Contexte d'entraînement (en-tête GGUF, listeur) : model_info.<arch>.context_length de /api/show, comme Ollama. */
+  ctxEntrainement?: number
   vision: boolean
   tools: boolean
   thinking: boolean
@@ -317,6 +331,21 @@ const moteurConnaitMemoire = () => {
   }
 }
 /**
+ * Contexte demandé au moteur à son démarrage : « auto » (ce que permet la mémoire, voir moteur/lumen_moteur/contexte.py ;
+ * jamais moins de 32 768), ou LUMEN_CONTEXTE (un nombre de jetons, ou « auto »). Un moteur qui ne connaît pas
+ * « --contexte auto » (version d'avant décembre 2026) n'en reçoit pas : il garde son défaut (32 768).
+ */
+function argsContexte(): string[] {
+  const voulu = (process.env.LUMEN_CONTEXTE ?? '').trim().toLowerCase() || 'auto'
+  if (voulu !== 'auto' && !(Number(voulu) > 0)) return []
+  try {
+    const texte = readFileSync(path.join(MOTEUR_DIR, 'lumen_moteur', '__main__.py'), 'utf8')
+    return texte.includes('contexte_auto') ? ['--contexte', voulu === 'auto' ? 'auto' : String(Math.floor(Number(voulu)))] : []
+  } catch {
+    return []
+  }
+}
+/**
  * Notre moteur sur un port libre par modèle, plusieurs à la fois ; pas si LUMEN_MOTEUR_CMD fixe lui-même son port (sans
  * « {port} »), ni si son adresse est sur une autre machine : alors un seul processus, sur LUMEN_MOTEUR_URL.
  */
@@ -375,6 +404,7 @@ export const MOTEURS: Moteur[] = [
         args: [
           ...['-m', 'lumen_moteur', '--modele', k.fichier, '--nom', k.id, '--hote', hoteDe(LUMEN_URL), '--port', String(port)],
           ...(moteurConnaitMemoire() ? ['--memoire', memoire] : []),
+          ...argsContexte(),
         ],
         cwd: MOTEUR_DIR,
         env: choisi,
@@ -1029,7 +1059,9 @@ export async function modeles(m: Moteur): Promise<{ tous: ModeleMoteur[]; actifs
       vision,
       ...(file.size || !lu ? file : {}),
       id: k.id,
-      ctx: k.contexte || base.ctx,
+      // Celui du moteur (qui tourne, sinon son dernier passage) ; le contexte d'entraînement reste à part
+      ctx: base.ctx,
+      ...(k.contexte ? { ctxEntrainement: k.contexte } : {}),
       ...(k.embeddings ? { vision: false, tools: false, thinking: false, embeddings: true } : {}),
       ...(k.architecture ? { architecture: k.architecture } : {}),
       ...(k.identifiant ? { identifiant: k.identifiant } : {}),

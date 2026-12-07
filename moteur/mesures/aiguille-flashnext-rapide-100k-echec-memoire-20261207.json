@@ -1,0 +1,21 @@
+{
+ "test": "aiguille",
+ "heure": "2026-12-07T15:29:53",
+ "jetons_document": 100477,
+ "profondeur": 0.5,
+ "premier_mot_s": null,
+ "total_s": 677.65,
+ "texte": "",
+ "jetons_prompt": null,
+ "jetons_repris": null,
+ "trouve": false,
+ "empreinte_fin_gio": 23.77,
+ "empreinte_max_relevee_gio": 25.35,
+ "empreinte_max_depuis_lancement_gio": 25.49,
+ "echange_debut_mio": 2125,
+ "echange_max_mio": 3972,
+ "contexte_annonce": {
+  "n_ctx": 114688
+ },
+ "lecture_jetons_s": null
+}

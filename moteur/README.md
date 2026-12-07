@@ -106,6 +106,24 @@ sans brouillon, experts lus sur le SSD) :
    econome → rapide en 1,8 s (12,4 → 19,4 Gio) ; la conversation de 9 766 jetons reprend ensuite sans relire son
    prompt (9 759 jetons repris, premier mot en 0,5 à 0,9 s). Le moteur attend la fin d'une réponse en cours.
 
+8. **Contexte agrandi, consignes gardées, MTP mesuré** — décembre 2026 (détails et mesures : `docs/mlx-et-ssd.md` § 9,
+   outil `outils/mesure_opti.py`).
+   - **Contexte** : `--contexte auto` (défaut, Lumen le passe) calcule sur un Mac ce que permet la mémoire, pour qwen4exp
+     et qwen35 (`lumen_moteur/contexte.py`) : un long contexte doit tenir deux fois (conversation + son instantané) ;
+     jamais moins de 32 768 (l'ancien défaut), jamais plus que l'entraînement. Flash-Next : 31,5 Kio par jeton, arène
+     d'experts élastique au-delà de 32 768 jetons → **49 152 jetons en econome, 114 688 en rapide** (moins si la mémoire
+     disponible au démarrage est faible). Validé sur un long document (voir `docs/mlx-et-ssd.md` § 9.2), qui a
+     révélé un dépassement de mémoire de l'attention masquée à 100 000 jetons, corrigé (`blocs/qsa.py`). Le moteur l'annonce (`/v1/models`, `/props` → `lumen_contexte`) ; Lumen le
+     reprend dans `/api/show`, `/api/tags` et `/api/ps`. Les instantanés sont bornés en octets.
+   - **Premier mot** : l'état des consignes et des outils (fin du premier message) est un « socle » gardé à part, et
+     sur le disque (≤ 512 Mio) ; un segment de 65 à 256 jetons (la question) est lu « à la demande » (seuil
+     `SEUIL_COUCHE` 64 → 256), ses experts rangés au bout froid du cache. Vraie requête de Lumen (mode Agent + Web,
+     3 307 jetons de consignes), econome, SSD libre : nouvelle conversation **20,9 à 24,4 s → 2,8 à 3,0 s**, y compris
+     au premier message après un redémarrage (socle relu en 0,04 s) ; tours suivants 3,6-3,9 → 3,2-3,4 s ; textes
+     identiques (8/8).
+   - **MTP de Flash-Next (faisabilité, rien téléchargé)** : vérifier 2 / 3 / 4 jetons coûte 1,35 / 1,65 / 2,06 fois un
+     jeton (cache d'experts compris).
+
 ## Lancer le moteur
 
 ```bash
@@ -115,6 +133,7 @@ cd moteur
 
 Avec CYBER-FROST : `--modele ~/modeles-ia/cyber-frost-3.8/CYBER-FROST-3.8-Q2_K_S.gguf` ; avec Flash-Next en 3 bits :
 `--modele ~/modeles-geants/flash-next-iq3_xxs/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS-00001-of-00002.gguf`.
+Contexte : `--contexte auto` (défaut : voir l'étape 8) ou un nombre de jetons ; Lumen le règle par `LUMEN_CONTEXTE`.
 Réglage de mémoire : `--memoire rapide` (défaut, ≈ 20 Go, cache d'experts de 14 Gio pour Flash-Next) ou
 `--memoire econome` (≈ 11 à 14 Go : cache de 6,5 Gio, 2 instantanés de conversation ; Flash-Next 12,3 jetons/s au lieu
 de 15, empreinte 11,5 Gio, pic 12,9 Gio), ou variable `LUMEN_MEMOIRE` ; changeable à chaud, moteur lancé
@@ -140,10 +159,12 @@ cache froid et chaud, prompt de 2 300 jetons, mémoire) : `.venv/bin/python outi
     formats ; MoE Q2_0 historique), `catalogue.py` (ce que le moteur sait lire : diagnostic et liste des modèles) ;
   - `blocs/` : `gdn.py` (Gated DeltaNet), `qsa.py` (attention complète + indexeur), `hyper.py` (4 flux),
     `ple.py` (table n-gram), `moe.py` (experts), `entree_sortie.py` ;
-  - `modele.py` (passe avant), `generateur.py` (génération, reprise des conversations), `tokeniseur.py`,
+  - `modele.py` (passe avant, arène d'experts élastique), `generateur.py` (génération, reprise des conversations,
+    socles des consignes sur le disque), `contexte.py` (contexte que permet la mémoire), `tokeniseur.py`,
     `gabarit.py`, `serveur.py` (API compatible OpenAI, comme Strata), `__main__.py`.
 - `outils/` : `banc.py` (vitesse et réponses d'un serveur), `verifier.py` (mêmes mots que Strata ?), `profil.py`
-  (vitesse du moteur seul, et profil d'usage des experts).
+  (vitesse du moteur seul, et profil d'usage des experts), `mesure_opti.py` (long prompt et « aiguille », premier mot
+  sur de vraies requêtes de Lumen, coût d'une vérification MTP).
 - `profils/` : usage des experts par modèle (préchauffage du cache au chargement) : Flash-Next et CYBER-FROST.
 - `mesures/` : résultats du banc (dont la référence de Strata).
 - `docs/` : la carte du modèle et les spécifications (formats de poids, attention, blocs, MLX et SSD).
