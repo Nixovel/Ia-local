@@ -476,7 +476,9 @@ def _lister_dossier(dossier: Path, noms: list[str], vus: set) -> list[dict]:
             visions.append(p)
             continue
         trouves.append((p, entree))
-    seul = len(trouves) <= 1
+    # Un fichier annexe (tête MTP « …-mtp », rangée à côté du modèle) n'est pas un second modèle : sans cela, le mmproj
+    # n'était plus rattaché à Flash-Next dès que mtp-q2_0.gguf était dans son dossier
+    seul = sum(1 for _, e in trouves if not str(e.get("architecture") or "").endswith("-mtp")) <= 1
     fiches = []
     for p, entree in trouves:
         fiche = prep.lire_fiche(p)
