@@ -9,6 +9,7 @@ import { conversationFiles } from '../lib/codeblocks'
 import { IconButton, Kbd, Logo, Meter, StackMeter, StatusDot, Tag, useArmed } from './ui'
 import { GiB, useLiveUsage } from '../lib/hardware'
 import { MemoireBadge } from './MemoireMoteur'
+import { situationMoteur } from '../lib/etatMoteur'
 import { flag, useVpn } from '../lib/vpn'
 import { IconeVenue } from './Synchro'
 
@@ -279,12 +280,15 @@ function RuntimeCard() {
   const live = useLiveUsage(3000)
   const models = GiB(ici.reduce((n, r) => n + r.size, 0))
   const other = live ? Math.max(0, live.ramUsedGB - models) : 0
-  const state = runtime.connected === null ? 'Connexion…' : runtime.connected ? 'Moteur local actif' : 'Moteur injoignable'
+  // Démarrage, veille (arrêt après inactivité), arrêt inattendu : dits tels quels, le moteur redémarre au prochain message
+  const situation = runtime.connected ? situationMoteur(runtime.etat, !!loaded) : null
+  // « injoignable » : c'est le serveur de Lumen qui ne répond pas (le moteur, lui, se relance tout seul)
+  const state = runtime.connected === null ? 'Connexion…' : runtime.connected ? (situation?.etiquette ?? 'Moteur local actif') : 'Lumen ne répond pas'
 
   return (
     <button type="button" className="runtime" onClick={() => setView('models')} title="Gérer les modèles locaux">
       <div className="row">
-        <StatusDot tone={runtime.connected ? 'success' : runtime.connected === null ? 'neutral' : 'danger'} />
+        <StatusDot tone={runtime.connected ? (situation?.ton ?? 'success') : runtime.connected === null ? 'neutral' : 'danger'} pulse={situation?.pulse} />
         <span className="label-sm">{state}</span>
         <span className="spacer" />
         <span className="mono-sm muted" title={runtime.moteur?.calcul ? `Version de Lumen et de son moteur · calcul ${runtime.moteur.calcul}` : 'Version de Lumen et de son moteur'}>
@@ -322,7 +326,7 @@ function RuntimeCard() {
           </div>
         </>
       ) : (
-        <div className="caption muted">{runtime.connected ? 'Aucun modèle en mémoire' : 'Relancez Lumen : « lumen » ou « npm run dev »'}</div>
+        <div className="caption muted">{situation?.detail ?? (runtime.connected ? 'Aucun modèle en mémoire' : 'Relancez Lumen : « lumen » ou « npm run dev »')}</div>
       )}
     </button>
   )

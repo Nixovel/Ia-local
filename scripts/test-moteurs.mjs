@@ -22,6 +22,11 @@
  * moteur/.venv/Scripts, faux python dans .venv/bin) et de faux cmd.exe et taskkill, dans des chemins à espaces.
  *
  *   node scripts/test-moteurs.mjs
+ *   LUMEN_TEST_PY=…/moteur/.venv/bin/python LUMEN_MODELE=…/un-modele.gguf node scripts/test-moteurs.mjs
+ *
+ * LUMEN_TEST_PY : le Python d'un autre environnement du moteur, pour une copie de travail sans moteur/.venv (les sections
+ * 16 à 18 sont alors ignorées). LUMEN_MODELE : le GGUF dont le faux moteur lit l'en-tête (jamais les poids).
+ * Le cycle de vie seul (veille, relance, mort inattendue, préréglage périmé) : scripts/test-cycle-moteur.mjs.
  */
 import { spawn, execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -33,13 +38,19 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const RACINE = fileURLToPath(new URL('..', import.meta.url))
-const PY = path.join(RACINE, 'moteur', '.venv', 'bin', 'python')
+// LUMEN_TEST_PY : le Python d'un autre environnement du moteur (une copie de travail sans moteur/.venv à elle)
+const PY = process.env.LUMEN_TEST_PY || path.join(RACINE, 'moteur', '.venv', 'bin', 'python')
 const FAUX = path.join(RACINE, 'moteur', 'tests', 'faux_moteur.py')
 const MODELE = (process.env.LUMEN_MODELE || '~/modeles-geants/flash-next-q2_0/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-Q2_0-00001-of-00002.gguf').replace(/^~/, os.homedir())
-const ID_LUMEN = 'lumen-qwen3.8-flash-next-gsq-rco-abliterated-q2_0'
+// Le nom que le moteur annonce pour ce fichier (nomLumen d'agent/moteurs.ts) : la section 13 l'attend pour LUMEN_MOTEUR_MODELE
+const ID_LUMEN = `lumen-${path.basename(MODELE).replace(/\.gguf$/, '').replace(/-\d{5}-of-\d{5}$/, '').toLowerCase()}`
 const ID_STRATA = 'qwen3.8-flash-next-q2_0'
 const LUMEN = `lumen/${ID_LUMEN}`
 const STRATA = `strata/${ID_STRATA}`
+
+/** Sections 16 à 18 (bibliothèque, téléchargements, calibration) : le vrai moteur/.venv de cette copie (lumenInstalle). */
+const MOTEUR_INSTALLE = existsSync(path.join(RACINE, 'moteur', '.venv'))
+const SANS_VENV = '  ignoré : cette section demande moteur/.venv dans cette copie (le serveur de test y lance le vrai module de préparation)'
 
 if (!existsSync(PY) || !existsSync(MODELE)) {
   console.log(`Ignoré : il faut ${PY} et ${MODELE} (le faux moteur lit l'en-tête du GGUF pour ses jetons).`)
@@ -526,7 +537,7 @@ try {
   const { base, vite } = await lancerVite(env)
   console.log(`Vite de test : ${base}`)
   const journalLumen = () => (existsSync(path.join(etat, 'moteur', 'lumen.log')) ? readFileSync(path.join(etat, 'moteur', 'lumen.log'), 'utf8') : '')
-  const demarrages = () => journalLumen().split('\n').filter((l) => l.startsWith('=== ')).length
+  const demarrages = () => journalLumen().split('\n').filter((l) => /^=== .* : Lumen démarre /.test(l)).length
 
   console.log('\n1. Moteurs arrêtés : modèles visibles')
   {
@@ -739,7 +750,7 @@ try {
   {
     const { base: b3, vite: v3 } = await lancerVite(env2)
     const journal2 = () => (existsSync(path.join(etat2, 'moteur', 'lumen.log')) ? readFileSync(path.join(etat2, 'moteur', 'lumen.log'), 'utf8') : '')
-    const demarrages2 = () => journal2().split('\n').filter((l) => l.startsWith('=== ')).length
+    const demarrages2 = () => journal2().split('\n').filter((l) => /^=== .* : Lumen démarre /.test(l)).length
     const annonce = () => annonceSur(pL2)
 
     const t = await getJson(`${b3}/lumen/api/tags`)
@@ -926,7 +937,8 @@ try {
   const BIB = (home) => path.join(home, '.lumen', 'modeles')
 
   console.log('\n16. Reprise des modèles d’Ollama (faux ~/.ollama dans un dossier personnel temporaire)')
-  {
+  if (!MOTEUR_INSTALLE) console.log(SANS_VENV)
+  else {
     const home = path.join(tmp, 'home16')
     const ollama = path.join(home, '.ollama', 'models')
     const blobs = path.join(ollama, 'blobs')
@@ -1053,7 +1065,8 @@ try {
   }
 
   console.log('\n17. Téléchargements depuis un faux Hugging Face : coupure, annulation, reprise, suppression')
-  {
+  if (!MOTEUR_INSTALLE) console.log(SANS_VENV)
+  else {
     const home = path.join(tmp, 'home17')
     mkdirSync(home, { recursive: true })
     const hf = await fauxHF()
@@ -1141,7 +1154,8 @@ try {
   }
 
   console.log('\n18. Calibration automatique : jamais pendant qu’un moteur tourne, jamais de moteur pendant une calibration')
-  {
+  if (!MOTEUR_INSTALLE) console.log(SANS_VENV)
+  else {
     const home = path.join(tmp, 'home18')
     const fichier = path.join(BIB(home), 'faux-flash', 'Faux-Flash-Q2_0.gguf')
     ecrireGguf([['flash', fichier, 100_000]])
@@ -1270,7 +1284,7 @@ try {
     const charges19 = async () => Object.fromEntries(((await getJson(`${b19}/lumen/api/ps`)).body.models ?? []).map((m) => [m.name.replace(/^lumen\//, ''), m]))
     const noms19 = async () => Object.keys(await charges19()).sort().join()
     const journal19 = () => (existsSync(path.join(etat19, 'moteur', 'lumen.log')) ? readFileSync(path.join(etat19, 'moteur', 'lumen.log'), 'utf8') : '')
-    const demarrages19 = () => journal19().split('\n').filter((l) => l.startsWith('=== ')).length
+    const demarrages19 = () => journal19().split('\n').filter((l) => /^=== .* : Lumen démarre /.test(l)).length
     const appels = () => (existsSync(appelsPlacement) ? readFileSync(appelsPlacement, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [])
     /** Faux moteurs vivants qui servent ce modèle, quel que soit leur port (un port libéré peut resservir aussitôt). */
     const fauxPour = (nom) => {
