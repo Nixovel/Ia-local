@@ -274,11 +274,13 @@ class Qwen4Exp(Architecture):
         self.modele.regler_contexte(**reglage)
 
     def preparer_contexte(self, jetons: int, jetons_prompt: int, octets_gardes: int,
-                          budget_instantanes: int | None = None) -> dict | None:
+                          budget_instantanes: int | None = None, a_lire: int | None = None,
+                          agrandir: bool = True, jetons_repris_max: int = 0) -> dict | None:
         preparer = getattr(self.modele, "preparer_contexte", None)          # un Modele enveloppé par les tests : rien
         if not callable(preparer):
             return None
-        return preparer(jetons, jetons_prompt, octets_gardes, budget_instantanes, journal=self.journal)
+        return preparer(jetons, jetons_prompt, octets_gardes, budget_instantanes, journal=self.journal,
+                        a_lire=a_lire, agrandir=agrandir, jetons_repris_max=jetons_repris_max)
 
     def budget_nominal(self, memoire: str | None = None) -> float:
         return self.modele.budget_nominal(memoire)

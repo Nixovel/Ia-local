@@ -241,6 +241,65 @@ class TestCacheVariable(unittest.TestCase):
         finally:
             ex.fermer()
 
+    def test_zones_dans_une_petite_arene(self):
+        """Arène d'econome réduite pour un long contexte (plancher 2,836 Gio) : elle garde ses deux zones tampon (il
+        fallait 4,44 Gio avant le 08/12/2026 ; sans elles, un long prompt se lisait 2 fois plus lentement)."""
+        ex = ExpertsEnCache(self.m, budget_gio=2.836)
+        try:
+            self.assertEqual(ex.zones, 2)
+            self.assertAlmostEqual(ex.budget_min_zones_gio(), 2.5 * 512 * ex.taille / 2**30, places=6)
+            l = 7
+            ex.places_de(l, [3, 4])
+            ex.liberer_zones()
+            ex.lancer_couche(l, 0)
+            places = ex.places_couche(l, 0)
+            d = ex.dispositions[l]
+            for e in (3, 300, 511):                                            # cache (3) et zone tampon (300, 511)
+                b = self.brut(l, "down", e)
+                self.assertEqual(bytes(ex.tranche(int(places[e]), d.debuts[2], len(b))), b)
+            ex.adopter(l, 0, [300], places)
+            ex.rendre_zones()
+            self.assertTrue(ex.en_cache(l, 300))
+            self.assertEqual(self.abimes(ex), [])
+        finally:
+            ex.fermer()
+        petite = ExpertsEnCache(self.m, budget_gio=2.7)
+        try:
+            self.assertEqual(petite.zones, 0)
+        finally:
+            petite.fermer()
+
+    def test_redimensionner_rend_les_oublies(self):
+        """Une réduction de l'arène retient les experts qu'elle fait sortir ; quand l'arène regrandit, ils reviennent
+        (en fond) avant ceux du profil : le cache retrouve son contenu d'avant la réduction."""
+        ex = ExpertsEnCache(self.m, budget_gio=3.0)
+        try:
+            recents = [(l, e) for e in range(8) for l in range(48)]            # ≈ 0,7 Gio : tiennent dans 3 Gio
+            for l, e in recents:
+                ex.places_de(l, [e])
+            r = ex.redimensionner(0.5)
+            self.assertGreater(r["experts_oublies"], 0)
+            sortis = [k for k in recents if not ex.en_cache(*k)]
+            self.assertTrue(sortis)
+            self.assertTrue(all(ex.en_cache(*k) for k in recents[-5:]))        # les plus récents sont restés
+            u = np.zeros_like(ex.usage)
+            u[:, 400:] = 1000                                                  # profil : d'autres experts
+            ex.redimensionner(6.5, u)
+            # les plus récents sont dans les places du cache lui-même, pas dans les zones qu'un long prompt reprend
+            limite = ex.debut_zones // ex.unite
+            self.assertTrue(all(ex._place_en_cache(k) < limite for k in recents[-5:]))
+            for _ in range(400):
+                if ex._fond is None or not ex._fond.is_alive():
+                    break
+                time.sleep(0.05)
+            self.assertEqual([k for k in recents if not ex.en_cache(*k)], [])  # tous revenus
+            ex.liberer_zones()                                                 # un long prompt : rien de perdu
+            self.assertEqual([k for k in recents if not ex.en_cache(*k)], [])
+            ex.rendre_zones()
+            self.assertEqual(self.abimes(ex), [])
+        finally:
+            ex.fermer()
+
 
 class _FauxGen:
     """Générateur minimal avec un réglage de mémoire à chaud (la route POST /lumen/memoire du serveur)."""

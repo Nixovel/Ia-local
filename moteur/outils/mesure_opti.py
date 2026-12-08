@@ -23,6 +23,12 @@ Mesures du chantier « optimiser les modèles qu'on a » (décembre 2026 : Flash
                 de tous les réglages comparés (identiques attendus).
   exactitude    SANS serveur : la vérification d'un brouillon (Modele.verifier, retenir) rend-elle AU BIT PRÈS les
                 logits de la lecture jeton par jeton (contexte court, puis long : indexeur clairsemé) ?
+  seance        lance le serveur du code à mesurer comme Lumen le lance (--contexte auto, --memoire) et rejoue une
+                séance de Lumen telle qu'il l'envoie : préchauffage à l'ouverture et pendant la frappe (max_tokens 1),
+                requêtes SANS max_tokens, étapes de l'agent après un appel d'outil (résultats fixes), deux
+                conversations, puis un redémarrage (socle relu sur le disque ?) ; relève lectures de prompt,
+                redimensionnements de l'arène, jetons/s, empreinte ; --comparer : textes identiques d'une séance à
+                l'autre. S'arrête si le moteur de l'utilisateur démarre (jamais deux gros modèles en mémoire).
   verification  SANS serveur (modèle chargé dans ce processus, qwen4exp seulement) : coût d'une passe de k jetons
                 (k = 1 à 5, chemin de génération) par rapport à k passes d'un jeton, cache d'experts compris (k
                 jetons, c'est l'union de leurs experts) : ce que coûterait la vérification d'un brouillon MTP.
@@ -31,6 +37,9 @@ Mesures du chantier « optimiser les modèles qu'on a » (décembre 2026 : Flash
   .venv/bin/python outils/mesure_opti.py premier-mot --url http://127.0.0.1:8096 --json mesures/premier-mot-….json
   .venv/bin/python outils/mesure_opti.py premier-mot --comparer mesures/premier-mot-avant.json mesures/….json
   .venv/bin/python outils/mesure_opti.py verification --modele ~/modeles-geants/flash-next-iq3_xxs/…-00001-of-00002.gguf
+  .venv/bin/python outils/mesure_opti.py seance --memoire econome --moteur /chemin/du/code/moteur --etat-dir /tmp/etat \
+      --redemarrer --json mesures/seance-….json
+  .venv/bin/python outils/mesure_opti.py seance --comparer mesures/seance-avant.json mesures/seance-apres.json
 
 Rien n'est téléchargé ; un seul modèle chargé à la fois (le serveur mesuré, ou ce processus pour « verification »).
 """
@@ -684,6 +693,331 @@ def exactitude(a) -> dict:
             "resultats": rapport}
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# seance : une vraie séance de Lumen rejouée contre un serveur du moteur lancé ici (décembre 2026)
+
+# Ce que Lumen envoie vraiment (src/chat.ts, src/lib/ollama.ts, agent/strata.ts) : à l'ouverture, un préchauffage
+# (consignes + un message vide, num_predict 1 → max_tokens 1, sans flux) ; pendant la frappe d'un message, le même
+# préchauffage avec l'historique de la conversation ; puis la vraie requête, en flux, SANS max_tokens (Lumen ne borne
+# pas la réponse) ; après un appel d'outil, l'étape suivante de l'agent (sans préchauffage). Réflexion : « medium »
+# (Qwen3.8, tuned de ollama.ts) ; aucune pour une salutation (réflexion automatique de src/lib/reflexion.ts).
+# (conversation, question, réflexion) ; « A » revient à la fin (une conversation reprise après une autre).
+SEANCE = [
+    ("A", "Bonjour ! Tu peux me dire en deux phrases ce que tu sais faire ?", False),
+    ("A", "Quelle est la différence entre un processus et un fil d'exécution ? Réponds en quelques lignes.", True),
+    ("A", "Cherche sur le web ce qu'est l'attention clairsemée dans les grands modèles de langage, lis la meilleure "
+          "page, et résume-la-moi en cinq points.", True),
+    ("A", "D'accord. Et concrètement, qu'est-ce que ça change pour la mémoire de mon Mac ? En quelques phrases.", True),
+    ("B", "Donne-moi trois idées de dîner rapide avec des pâtes.", True),
+    ("B", "Et une version végétarienne de la deuxième ?", True),
+    ("A", "Merci ! Résume toute notre discussion en trois phrases.", True),
+]
+RESULTATS_RECHERCHE = (
+    "1. Sparse attention — Wikipédia : l'attention clairsemée ne calcule les scores que pour une partie des paires de "
+    "jetons. https://fr.wikipedia.org/wiki/Attention_clairsemee\n"
+    "2. Notes techniques du moteur Lumen : attention QSA, indexeur et blocs de 4 jetons. "
+    "https://exemple.org/lumen/attention\n"
+    "3. Longformer, BigBird : fenêtres glissantes et jetons globaux. https://exemple.org/longformer\n"
+    "4. DeepSeek Sparse Attention : un indexeur choisit les 2 048 positions utiles. https://exemple.org/dsa\n"
+    "5. Forum : faut-il plus de RAM pour un long contexte ? https://exemple.org/forum/ram")
+
+
+def _resultat_outil(appel: dict, page: str) -> str:
+    """Résultat d'outil fixe (déterministe) : liste de résultats pour web_search, la « page » pour web_fetch /
+    web_view / read_file, un accusé de réception sinon."""
+    nom = (appel.get("function") or {}).get("name", "")
+    if nom == "web_search":
+        return RESULTATS_RECHERCHE
+    if nom in ("web_fetch", "web_view", "read_file"):
+        return page
+    return "OK."
+
+
+def _flux_borne(url: str, corps: dict, plafond: int, delai: float = 3600) -> dict:
+    """Comme demander, mais coupe la connexion après `plafond` morceaux de réponse (le moteur s'arrête alors, comme
+    au bouton « Arrêter » de Lumen) : une réponse qui ne finirait pas ne bloque pas la séance."""
+    corps = {**corps, "stream": True, "stream_options": {"include_usage": True}}
+    req = urllib.request.Request(f"{url}/v1/chat/completions", data=json.dumps(corps).encode(),
+                                 headers={"Content-Type": "application/json"})
+    t0 = time.perf_counter()
+    premier, n, coupee = None, 0, False
+    texte, reflexion, appels, usage = [], [], {}, {}
+    with urllib.request.urlopen(req, timeout=delai) as r:
+        for ligne in r:
+            ligne = ligne.strip()
+            if not ligne.startswith(b"data:"):
+                continue
+            donnee = ligne[5:].strip()
+            if donnee == b"[DONE]":
+                break
+            ev = json.loads(donnee)
+            if ev.get("usage"):
+                usage = ev["usage"]
+            for choix in ev.get("choices") or []:
+                d = choix.get("delta") or {}
+                if premier is None and (d.get("content") or d.get("reasoning_content") or d.get("tool_calls")):
+                    premier = time.perf_counter() - t0
+                texte.append(d.get("content") or "")
+                reflexion.append(d.get("reasoning_content") or "")
+                for c in d.get("tool_calls") or []:
+                    appels[c.get("index", len(appels))] = c
+                n += 1
+            if n >= plafond:
+                coupee = True
+                break
+    return {"premier_mot_s": round(premier, 2) if premier is not None else None,
+            "total_s": round(time.perf_counter() - t0, 2), "texte": "".join(texte), "reflexion": "".join(reflexion),
+            "appels": [appels[k] for k in sorted(appels)], "coupee": coupee, "jetons_prompt": usage.get("prompt_tokens"),
+            "jetons_repris": (usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
+            "jetons_sortie": usage.get("completion_tokens")}
+
+
+def _unique(url: str, corps: dict, delai: float = 3600) -> dict:
+    """Requête sans flux (le préchauffage de Lumen)."""
+    req = urllib.request.Request(f"{url}/v1/chat/completions", data=json.dumps({**corps, "stream": False}).encode(),
+                                 headers={"Content-Type": "application/json"})
+    t0 = time.perf_counter()
+    with urllib.request.urlopen(req, timeout=delai) as r:
+        j = json.loads(r.read())
+    u = j.get("usage") or {}
+    return {"total_s": round(time.perf_counter() - t0, 2), "jetons_prompt": u.get("prompt_tokens"),
+            "jetons_repris": (u.get("prompt_tokens_details") or {}).get("cached_tokens")}
+
+
+class _Gardien(threading.Thread):
+    """Arrête NOTRE serveur si le moteur de l'utilisateur démarre (port 8081, ou un autre « lumen_moteur » qui n'est
+    pas le nôtre ni un simple --lister) : jamais deux gros modèles en mémoire à la fois."""
+
+    def __init__(self, proc: subprocess.Popen):
+        super().__init__(daemon=True)
+        self.proc, self.fin, self.alerte = proc, threading.Event(), ""
+
+    def autre_moteur(self) -> str:
+        sortie = subprocess.run(["pgrep", "-fl", "lumen_moteur"], capture_output=True, text=True).stdout
+        for ligne in sortie.splitlines():
+            pid, _, cmd = ligne.partition(" ")
+            # un processus Python « -m lumen_moteur » (pas un shell dont la commande cite ce nom, pas un --lister)
+            if ("python" in cmd.split(" ", 1)[0].lower() and "-m lumen_moteur" in cmd and "--lister" not in cmd
+                    and int(pid) != self.proc.pid):
+                return ligne
+        ecoute = subprocess.run(["lsof", "-nP", "-iTCP:8081", "-sTCP:LISTEN"], capture_output=True, text=True).stdout
+        return ecoute.strip()
+
+    def run(self) -> None:
+        while not self.fin.wait(1.0):
+            autre = self.autre_moteur()
+            if autre:
+                self.alerte = autre
+                print(f"\n!!! autre moteur détecté, arrêt de la mesure : {autre}", flush=True)
+                self.proc.terminate()
+                try:
+                    self.proc.wait(10)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                return
+
+
+def _lancer_serveur(a, journal: Path) -> subprocess.Popen:
+    """Le serveur du code à mesurer, lancé comme Lumen le lance (agent/moteurs.ts), sur un autre port."""
+    import os
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", "LUMEN_ETAT_DIR": str(Path(a.etat_dir).expanduser())}
+    cmd = [a.python, "-m", "lumen_moteur", "--modele", str(Path(a.modele).expanduser()), "--nom", "lumen-mesure",
+           "--hote", "127.0.0.1", "--port", str(a.port), "--memoire", a.memoire, "--contexte", "auto"]
+    f = open(journal, "a")
+    f.write(f"=== {datetime.now().isoformat(timespec='seconds')} {' '.join(cmd)} (dans {a.moteur})\n")
+    f.flush()
+    proc = subprocess.Popen(cmd, cwd=str(Path(a.moteur).expanduser()), env=env, stdout=f, stderr=subprocess.STDOUT)
+    t0 = time.time()
+    while time.time() - t0 < 300:
+        if proc.poll() is not None:
+            raise RuntimeError(f"le serveur s'est arrêté (code {proc.returncode}) : voir {journal}")
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{a.port}/health", timeout=2) as r:
+                if r.status == 200:
+                    return proc
+        except OSError:
+            pass
+        time.sleep(1)
+    proc.kill()
+    raise RuntimeError("le serveur n'a pas démarré en 5 min")
+
+
+def _lignes_journal(journal: Path, depuis: int) -> tuple[list[str], int]:
+    with open(journal) as f:
+        f.seek(depuis)
+        texte = f.read()
+        return texte.splitlines(), f.tell()
+
+
+def _analyser(lignes: list[str]) -> dict:
+    """Ce que le moteur a écrit pendant une requête : redimensionnements de l'arène, lecture du prompt, vitesse."""
+    import re
+    d: dict = {"arene": [], "socle_disque": None}
+    for l in lignes:
+        if m := re.search(r"arène des experts ([\d.]+) → ([\d.]+) Gio en ([\d.]+) s", l):
+            d["arene"].append({"avant": float(m[1]), "apres": float(m[2]), "s": float(m[3])})
+        elif m := re.search(r"prompt : (\d+) jetons dont (\d+) repris, lu en ([\d.]+) s", l):
+            d["prompt"], d["repris"], d["lecture_s"] = int(m[1]), int(m[2]), float(m[3])
+        elif m := re.search(r"réponse : (\d+) jetons, ([\d.]+) jetons/s(?: \(MTP : (\d+)/(\d+))?", l):
+            d["reponse"], d["jetons_s"] = int(m[1]), float(m[2])
+            if m[3]:
+                d["mtp"] = [int(m[3]), int(m[4])]
+        elif m := re.search(r"socle relu sur le disque : (\d+) jetons en ([\d.]+) s", l):
+            d["socle_disque"] = {"jetons": int(m[1]), "s": float(m[2])}
+    return d
+
+
+def seance(a) -> dict:
+    """Lance le moteur à mesurer (--moteur : son dossier, comme Lumen le lance : --contexte auto, --memoire), puis
+    rejoue SEANCE comme Lumen l'envoie (voir plus haut), en mode déterministe ; relève pour chaque requête la lecture
+    du prompt, les redimensionnements de l'arène, la vitesse d'écriture (journal du moteur), le premier mot et
+    l'empreinte du processus. --redemarrer : arrête le serveur et le relance, puis une nouvelle conversation (socle
+    relu sur le disque ?). Le serveur est toujours arrêté à la fin."""
+    req = json.loads(Path(a.requete).read_text())
+    systeme = {"role": "system", "content": req["system"]}
+    page = Path(a.page).read_text()[: a.page_caracteres]
+    base = {"model": "lumen", "temperature": 0, "tools": req["tools"]}
+    journal = Path(a.journal_moteur or f"/tmp/seance-{a.memoire}.log")
+    url = f"http://127.0.0.1:{a.port}"
+    mesures: list[dict] = []
+    resume: dict = {"interrompue": ""}
+
+    def kw(reflexion: bool) -> dict:
+        return {"enable_thinking": True, "reasoning_effort": "medium"} if reflexion else {"enable_thinking": False}
+
+    def noter(genre: str, conv: str, r: dict, lignes: list[str], extra: dict | None = None) -> dict:
+        ligne = {"genre": genre, "conversation": conv, **_analyser(lignes), **r, **(extra or {})}
+        mesures.append(ligne)
+        ar = " ".join(f"arène {x['avant']:g}→{x['apres']:g} ({x['s']} s)" for x in ligne["arene"])
+        print(f"{genre:17s} {conv} prompt {ligne.get('prompt')} (repris {ligne.get('repris')}) lu en "
+              f"{ligne.get('lecture_s')} s ; réponse {ligne.get('reponse')} jetons à {ligne.get('jetons_s')} j/s ; "
+              f"total {r.get('total_s')} s {ar}" + (" COUPÉE" if r.get("coupee") else ""), flush=True)
+        return ligne
+
+    proc = _lancer_serveur(a, journal)
+    gardien = _Gardien(proc)
+    gardien.start()
+    releve = Releve(proc.pid)
+    releve.start()
+    try:
+        lignes, pos = _lignes_journal(journal, 0)
+        prets = [l for l in lignes if "Prêt en" in l]
+        resume["demarrage"] = prets[-1] if prets else ""
+        historiques: dict[str, list] = {}
+        minute = 0
+        # Ouverture : préchauffage des consignes (aucune conversation ouverte)
+        r = _unique(url, {**base, "messages": [systeme, {"role": "user", "content": ""}], "max_tokens": 1,
+                          "chat_template_kwargs": kw(True)})
+        lignes, pos = _lignes_journal(journal, pos)
+        noter("ouverture", "-", r, lignes)
+        for conv, question, reflexion in SEANCE:
+            if gardien.alerte:
+                break
+            minute += 2
+            h = historiques.setdefault(conv, [])
+            # Pendant la frappe : préchauffage avec l'historique et un message vide (pour une nouvelle conversation, il
+            # serait identique à celui de l'ouverture : sauté, comme warmedKey de src/chat.ts)
+            if h:
+                r = _unique(url, {**base, "messages": [systeme, *h, {"role": "user", "content": ""}], "max_tokens": 1,
+                                  "chat_template_kwargs": kw(reflexion)})
+                lignes, pos = _lignes_journal(journal, pos)
+                noter("prechauffage", conv, r, lignes)
+            h.append({"role": "user", "content": f"{_repere(minute)}\n\n{question}"})
+            for etape in range(a.etapes):
+                if gardien.alerte:
+                    break
+                r = _flux_borne(url, {**base, "messages": [systeme, *h], "chat_template_kwargs": kw(reflexion)},
+                                a.plafond)
+                lignes, pos = _lignes_journal(journal, pos)
+                noter("envoi" if etape == 0 else "etape-agent", conv, r, lignes, {"question": question})
+                assistant = {"role": "assistant", "content": r["texte"]}
+                if r["reflexion"]:
+                    assistant["reasoning_content"] = r["reflexion"]
+                if not r["appels"] or r["coupee"]:
+                    h.append(assistant)
+                    break
+                assistant["tool_calls"] = [{"id": c.get("id") or f"call_{i}", "type": "function",
+                                            "function": c["function"]} for i, c in enumerate(r["appels"])]
+                h.append(assistant)
+                for c in assistant["tool_calls"]:
+                    h.append({"role": "tool", "tool_call_id": c["id"], "content": _resultat_outil(c, page)})
+        if a.redemarrer and not gardien.alerte:
+            gardien.fin.set()
+            proc.terminate()
+            proc.wait(60)
+            proc = _lancer_serveur(a, journal)
+            gardien = _Gardien(proc)
+            gardien.start()
+            releve.pid = proc.pid
+            _, pos = _lignes_journal(journal, 0)
+            q = SEANCE[0][1]
+            r = _flux_borne(url, {**base, "messages": [systeme, {"role": "user", "content": f"{_repere(minute + 2)}\n\n{q}"}],
+                                  "chat_template_kwargs": kw(False)}, a.plafond)
+            lignes, pos = _lignes_journal(journal, pos)
+            noter("apres-redemarrage", "C", r, lignes, {"question": q})
+        try:
+            resume["props"] = {k: v for k, v in props(url).items()
+                               if k in ("lumen_cache", "lumen_mtp", "lumen_contexte", "lumen_memoire")}
+        except OSError:
+            pass
+    finally:
+        resume["interrompue"] = gardien.alerte
+        gardien.fin.set()
+        memoire = releve.arreter()
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(60)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+    envois = [m for m in mesures if m.get("jetons_s")]
+    resume.update({
+        "jetons_s_moyenne": round(sum(m["jetons_s"] for m in envois) / len(envois), 2) if envois else None,
+        "jetons_s_ponderee": (round(sum(m["jetons_s"] * m["reponse"] for m in envois)
+                                    / max(1, sum(m["reponse"] for m in envois)), 2) if envois else None),
+        "lecture_prompt_s": round(sum(m.get("lecture_s") or 0 for m in mesures), 1),
+        "redimensionnements": sum(len(m["arene"]) for m in mesures),
+        "redimensionnement_s": round(sum(x["s"] for m in mesures for x in m["arene"]), 1),
+        **memoire})
+    print(json.dumps(resume, ensure_ascii=False, indent=1), flush=True)
+    return {"test": "seance", "heure": datetime.now().isoformat(timespec="seconds"), "memoire": a.memoire,
+            "moteur": str(a.moteur), "requetes": mesures, "resume": resume}
+
+
+def comparer_seances(fichiers: list[str]) -> None:
+    """Textes (réponse, réflexion, appels d'outils) de plusieurs séances, requête par requête : identiques attendus en
+    mode déterministe ; et les chiffres côte à côte."""
+    series = [json.loads(Path(f).read_text()) for f in fichiers]
+
+    def par_cle(s: dict) -> dict:
+        """Réponses rangées par (conversation, question, étape de l'agent) : deux séances dont une réponse diffère
+        (un appel d'outil de plus ou de moins) restent comparables question par question."""
+        sortie, etape = {}, {}
+        for m in s["requetes"]:
+            if m["genre"] in ("ouverture", "prechauffage"):
+                continue
+            k = (m["conversation"], m.get("question", ""))
+            etape[k] = 0 if m["genre"] != "etape-agent" else etape.get(k, 0) + 1
+            sortie[(*k, etape[k])] = m
+        return sortie
+
+    def cle(m: dict) -> tuple:
+        return m["texte"], m["reflexion"], json.dumps([c.get("function") for c in m["appels"]], ensure_ascii=False)
+
+    tables = [par_cle(s) for s in series]
+    pareils = total = 0
+    for k, ref in tables[0].items():
+        autres = [t.get(k) for t in tables[1:]]
+        meme = all(x is not None and cle(x) == cle(ref) for x in autres)
+        pareils += meme
+        total += 1
+        chiffres = " | ".join("absente" if m is None else
+                              f"{m.get('prompt')} jetons (repris {m.get('repris')}), lu {m.get('lecture_s')} s, "
+                              f"{m.get('reponse')} jetons à {m.get('jetons_s')} j/s" for m in [ref, *autres])
+        print(f"{k[0]} {k[1][:38]:38s} étape {k[2]} {'identique' if meme else 'DIFFÉRENT'}   {chiffres}")
+    print(f"{pareils}/{total} réponses identiques")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = p.add_subparsers(dest="cmd", required=True)
@@ -746,7 +1080,29 @@ def main() -> None:
     pe.add_argument("--requete", default=str(REQUETE_LUMEN))
     pe.add_argument("--jetons", type=int, default=40)
     pe.add_argument("--json")
+    pq = sp.add_parser("seance")
+    pq.add_argument("--modele", default="~/modeles-geants/flash-next-iq3_xxs/"
+                                        "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS-00001-of-00002.gguf")
+    pq.add_argument("--memoire", default="econome", choices=("rapide", "econome"))
+    pq.add_argument("--moteur", default=str(ICI), help="dossier « moteur » du code à mesurer (lancé tel quel)")
+    pq.add_argument("--python", default=sys.executable)
+    pq.add_argument("--port", type=int, default=8097)
+    pq.add_argument("--etat-dir", help="LUMEN_ETAT_DIR du serveur (jamais celui de l'utilisateur)")
+    pq.add_argument("--journal-moteur", help="sortie du serveur (défaut : /tmp/seance-<memoire>.log)")
+    pq.add_argument("--requete", default=str(REQUETE_LUMEN))
+    pq.add_argument("--page", default=str(ICI / "docs" / "attention.md"), help="« page web » lue par web_fetch")
+    pq.add_argument("--page-caracteres", type=int, default=14000)
+    pq.add_argument("--plafond", type=int, default=1500, help="morceaux de réponse au plus (puis « Arrêter »)")
+    pq.add_argument("--etapes", type=int, default=4, help="étapes de l'agent au plus par message")
+    pq.add_argument("--redemarrer", action="store_true", help="relancer le serveur puis une nouvelle conversation")
+    pq.add_argument("--comparer", nargs="+", metavar="JSON", help="comparer les textes de séances déjà faites")
+    pq.add_argument("--json")
     a = p.parse_args()
+    if a.cmd == "seance" and a.comparer:
+        comparer_seances(a.comparer)
+        return
+    if a.cmd == "seance" and not a.etat_dir:
+        p.error("seance : --etat-dir obligatoire (un dossier à part, jamais ~/.lumen)")
     if a.cmd == "premier-mot" and a.comparer:
         comparer(*a.comparer)
         return
@@ -754,7 +1110,7 @@ def main() -> None:
         comparer_vitesse(a.comparer)
         return
     sortie = {"aiguille": aiguille, "premier-mot": premier_mot, "verification": verification,
-              "segments": segments, "mtp": mtp, "vitesse": vitesse, "exactitude": exactitude}[a.cmd](a)
+              "segments": segments, "mtp": mtp, "vitesse": vitesse, "exactitude": exactitude, "seance": seance}[a.cmd](a)
     if a.json:
         Path(a.json).write_text(json.dumps(sortie, ensure_ascii=False, indent=1))
         print(f"→ {a.json}")

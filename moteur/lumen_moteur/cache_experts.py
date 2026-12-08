@@ -27,7 +27,12 @@ Cache des experts en mémoire, lus sur le SSD à la demande (docs/mlx-et-ssd.md)
     lancer_couche(l, zone) lit EN FOND tous les experts de la couche l absents du cache pendant que la puce calcule la
     couche précédente ; places_couche(l, zone) donne ensuite la place de chacun des 512 experts (cache ou zone
     tampon). Ces lectures n'évincent rien du cache : les experts « chauds » de la génération restent en place.
-    Hors long prompt, la mémoire des zones est prêtée au cache, découpée en places de chaque classe.
+    Hors long prompt, la mémoire des zones est prêtée au cache, découpée en places de chaque classe. Une arène a ses
+    zones dès qu'elle tient les zones et la moitié d'une zone en plus (_octets_min_zones : 2,78 Gio pour Flash-Next
+    IQ3_XXS ; 4,44 Gio avant le 08/12/2026, ce qui les faisait perdre à l'arène d'econome réduite).
+  - Changement de taille à chaud (redimensionner : réglage de mémoire, arène élastique d'un long contexte) : les plus
+    récents sont relus dans la nouvelle arène ; ceux qui n'y tiennent pas sont retenus et reviennent en premier, en
+    fond, quand elle regrandit.
 
   - Lecture d'avance (décembre 2026, lecture_avance.py) : anticiper(l, ids, limite) lit EN FOND (FILS_AVANCE fils à
     part) des experts que la couche l demandera probablement, dans des places RÉSERVÉES de leur classe (AVANCE_PAR_CLASSE,
@@ -67,6 +72,8 @@ MARGE = 16                # la plus grande classe : au moins `nombre` (512) + MA
 AVANCE_PAR_CLASSE = 24    # lecture d'avance (lecture_avance.py) : places réservées par classe, hors du LRU (un expert lu
                           # d'avance et jamais demandé n'évince donc rien du cache) ; au plus 1/16 des places de la classe
 FILS_AVANCE = 4           # fils des lectures d'avance (le SSD sature dès 4 ; les demandes ont leurs 16 fils à elles)
+RESTE_ZONES = 0.5         # arène avec zones tampon : au moins les zones et la moitié d'une zone pour le cache
+                          # (_octets_min_zones : 2,8 Gio pour Flash-Next IQ3_XXS, sous le plancher d'econome)
 
 
 def _aligner(n: int) -> int:
@@ -168,6 +175,8 @@ class ExpertsEnCache:
         self.usage = np.zeros((1 + max(l for l, _ in self._debut), self.nombre), dtype=np.int64)  # demandes par expert
         self._en_fond: dict[int, tuple[int, dict]] = {}                       # zone → (couche, {expert: lectures})
         self._profil = profil if profil is not None and profil.shape == self.usage.shape else None
+        self._oublies: list[list[tuple[int, int]]] = []                       # redimensionner : par classe, experts
+                                                                               # qu'une réduction a fait sortir
         self.arene = None
         self._construire(budget_gio)
 
@@ -176,13 +185,25 @@ class ExpertsEnCache:
         du cache de chaque classe (selon _parts) ; la mémoire des zones est ensuite prêtée au cache."""
         total = int(budget_gio * 2**30)
         self.budget_gio = budget_gio
-        self.zones = self._nb_zones if total >= 2 * self._nb_zones * self.octets_zone else 0   # arène petite : pas de zone
+        # Arène trop petite : pas de zone (un long prompt est alors lu « à la demande », sans lecture en fond)
+        self.zones = self._nb_zones if total >= self._octets_min_zones() else 0
         self._poids = self._parts(total)
         # Garantie d'emprunt (voir _place_libre) : sans zones, elle doit tenir dans le cache lui-même ; avec des zones,
         # leur mémoire, prêtée au cache pendant la génération, la complète (rendre_zones).
         quotas = self._decouper(total - self.zones * self.octets_zone, garantie=0 if self.zones else self._besoin())
+        quotas = [max(MIN_PLACES, q) for q in quotas]
+        if self.zones:
+            # Petit cache à côté des zones (arène réduite) : les MIN_PLACES de chaque classe ne doivent pas faire
+            # dépasser le budget ; on les reprend aux classes qui ont le plus de places
+            exces = sum(q * c.taille for q, c in zip(quotas, self.classes)) - (total - self.zones * self.octets_zone)
+            for i in sorted(range(len(quotas)), key=lambda i: -quotas[i] * self.classes[i].taille):
+                if exces <= 0:
+                    break
+                n = min(quotas[i] - MIN_PLACES, -(-exces // self.classes[i].taille))
+                quotas[i] -= n
+                exces -= n * self.classes[i].taille
         for c, q in zip(self.classes, quotas):
-            c.quota, c.libres, c.lru = max(MIN_PLACES, q), [], OrderedDict()
+            c.quota, c.libres, c.lru = q, [], OrderedDict()
         self._ou.clear()
         self._en_fond.clear()
         self.places = sum(c.quota for c in self.classes)                       # places du cache (hors zones)
@@ -210,6 +231,18 @@ class ExpertsEnCache:
             c.avance = [p for p in c.libres if p < limite][:n_av]
             for p in c.avance:
                 c.libres.remove(p)
+
+    def _octets_min_zones(self) -> int:
+        """Arène la plus petite qui garde ses zones tampon : les zones, plus RESTE_ZONES d'une zone pour le cache
+        pendant un long prompt (ses experts ne servent alors qu'à éviter quelques lectures ; hors long prompt, les
+        zones lui sont prêtées et il retrouve toute l'arène). Avant le 08/12/2026 : deux fois les zones (4,4 Gio pour
+        Flash-Next IQ3_XXS) ; l'arène d'econome réduite pour un long contexte (jusqu'à 2,8 Gio) les perdait, et un
+        prompt de 7 218 jetons se lisait en 108 s au lieu d'≈ 50 (journal de Lumen)."""
+        return self._nb_zones * self.octets_zone + int(RESTE_ZONES * self.octets_zone) if self._nb_zones else 0
+
+    def budget_min_zones_gio(self) -> float:
+        """_octets_min_zones en Gio (modele.Modele.plancher_arene : l'arène élastique ne descend pas en dessous)."""
+        return self._octets_min_zones() / 2**30
 
     def _besoin(self) -> int:
         """Places qu'il faut à la plus grande classe pour qu'une demande (jusqu'aux 512 experts d'une couche) trouve
@@ -555,9 +588,11 @@ class ExpertsEnCache:
         """Nouvelle taille d'arène sans arrêter le moteur. L'ancienne arène est rendue AVANT d'allouer la nouvelle
         (jamais les deux en mémoire : 14 + 6,5 Gio ne tiendraient pas à côté du reste sur 32 Go) ; les experts qui y
         étaient, du plus au moins récemment utilisé, sont relus sur le SSD (~6,7 Go/s) dans la nouvelle autant qu'il
-        en tient. Si elle est plus grande, ses places restantes se remplissent EN FOND (_remplir_en_fond) avec les plus
-        demandés (usage relevé depuis le démarrage, plus `profil`). Aucun calcul ne doit lire l'arène pendant l'appel
-        (le serveur attend la fin de la génération en cours). Rend les durées et les nombres d'experts."""
+        en tient. Ceux qui n'y tiennent pas sont retenus (_oublies, du moins au plus récent) : quand l'arène regrandit,
+        ses places restantes se remplissent EN FOND (_remplir_en_fond) d'abord avec eux, du plus récent au plus ancien
+        (le contenu d'avant la réduction revient), puis avec les plus demandés (usage relevé depuis le démarrage, plus
+        `profil`). Aucun calcul ne doit lire l'arène pendant l'appel (le serveur attend la fin de la génération en
+        cours, ou le générateur l'appelle entre deux jetons). Rend les durées et les nombres d'experts."""
         t0 = time.perf_counter()
         self.arreter_fond()
         self.finir_anticipations()
@@ -574,36 +609,57 @@ class ExpertsEnCache:
             mx.clear_cache()                                                   # l'ancienne arène rendue au système
         self._construire(budget_gio)
         t1 = time.perf_counter()
+        anciens = self._oublies if len(self._oublies) == len(self.classes) else [[] for _ in self.classes]
+        limite = self.debut_zones // self.unite
         with self._verrou:
             travaux, gardes = [], 0
+            self._oublies = []
             for j, c in enumerate(self.classes):
-                garder = chauds[j][-len(c.libres):] if c.libres else []        # les plus récents qui tiennent
+                n = len(c.libres)
+                garder = chauds[j][-n:] if n else []                           # les plus récents qui tiennent
+                evinces = chauds[j][:-n] if n else chauds[j]
+                en_cache = set(chauds[j])
+                # Oubliés par cette réduction ou une précédente, du moins au plus récent ; au plus 2 fois les places
+                oublies = [k for k in anciens[j] if k not in en_cache] + evinces
+                self._oublies.append(oublies[-2 * max(1, c.quota + n):])
+                # Les plus récents d'abord dans les places du cache lui-même, puis dans celles des zones prêtées (un
+                # long prompt les reprend : avant, les plus récents y allaient en premier et en sortaient au suivant)
+                preferees = [p for p in c.libres if p < limite] + [p for p in c.libres if p >= limite]
+                place_de = dict(zip(reversed(garder), preferees))
+                prises = set(place_de.values())
+                c.libres = [p for p in c.libres if p not in prises]
                 for l, e in garder:                                            # dans l'ordre : le plus récent en dernier
-                    place = c.libres.pop()
+                    place = place_de[(l, e)]
                     self._ranger((l, e), j, place)
                     travaux += [(place, l, e, k) for k in range(3)]
                 gardes += len(garder)
             list(self._fils.map(self._lire, travaux))
         t2 = time.perf_counter()
         score = self.usage + (profil if profil is not None and profil.shape == self.usage.shape else 0)
+        restaurer = [list(reversed(o)) for o in self._oublies]                # le plus récent d'abord
         if self.nb_libres():
-            self._fond = threading.Thread(target=self._remplir_en_fond, args=(score,), daemon=True,
+            self._fond = threading.Thread(target=self._remplir_en_fond, args=(score, restaurer), daemon=True,
                                           name="experts-prechauffage")
             self._fond.start()
         return {"experts_avant": avant, "experts_gardes": gardes, "places": self.places,
+                "experts_oublies": sum(len(o) for o in self._oublies),
                 "allocation_s": round(t1 - t0, 3), "relecture_s": round(t2 - t1, 3)}
 
-    def _remplir_en_fond(self, score: np.ndarray, lot: int = 64) -> None:
-        """Remplit les places LIBRES du cache (pas celles des zones tampon, reprises par les longs prompts) avec les
-        experts les mieux classés par `score`, par lots : place réservée sous le verrou, lecture hors du verrou,
-        expert inscrit seulement une fois lu (jamais visible à moitié lu), en tête du LRU (évincé avant les experts
-        vraiment utilisés). S'arrête dès que arreter_fond() le demande."""
+    def _remplir_en_fond(self, score: np.ndarray, restaurer: list | None = None, lot: int = 64) -> None:
+        """Remplit les places LIBRES du cache (pas celles des zones tampon, reprises par les longs prompts) d'abord
+        avec `restaurer` (par classe : experts oubliés par une réduction de l'arène, le plus récent d'abord), puis avec
+        les experts les mieux classés par `score`, par lots : place réservée sous le verrou, lecture hors du verrou,
+        expert inscrit seulement une fois lu (jamais visible à moitié lu), au bout froid du LRU (évincé avant les
+        experts vraiment utilisés ; les restaurés gardent leur ordre entre eux). S'arrête dès que arreter_fond() le
+        demande."""
         limite = self.debut_zones // self.unite
         candidats = []
         for j, c in enumerate(self.classes):
             sous = score[c.couches]
             rang = np.argsort(-sous.reshape(-1), kind="stable")
-            candidats.append([(c.couches[i // self.nombre], i % self.nombre) for i in rang if sous.reshape(-1)[i] > 0])
+            d_abord = list(restaurer[j]) if restaurer and j < len(restaurer) else []
+            suite = [(c.couches[i // self.nombre], i % self.nombre) for i in rang if sous.reshape(-1)[i] > 0]
+            candidats.append(list(dict.fromkeys(d_abord + suite)))             # chacun une fois (jamais deux places)
         for j, c in enumerate(self.classes):
             liste, i = candidats[j], 0
             while i < len(liste) and not self._stop_fond.is_set():
