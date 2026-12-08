@@ -8,6 +8,7 @@ import { accesDistant } from './agent/distant'
 import { pcDistant } from './agent/pc-distant'
 import { apiEnLigne } from './agent/api-en-ligne'
 import { synchro } from './agent/synchro'
+import { reconstruction } from './agent/reconstruction'
 
 const BANNER = '/*! Lumen — © 2026 Nixovel — https://github.com/Nixovel/Ia-local — Tous droits réservés (voir LICENSE). */'
 
@@ -16,6 +17,10 @@ const BANNER = '/*! Lumen — © 2026 Nixovel — https://github.com/Nixovel/Ia-
 const headers = { 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'credentialless' }
 
 export default defineConfig({
+  // reconstruction : Lumen à jour après un simple « git pull ». Au démarrage de `vite preview` (Lumen installé, même
+  // avec un ancien lanceur), refait avant de servir ce qui ne correspond plus : node_modules (npm ci), dist/ (vite
+  // build), paquets du moteur ; l'ancien dist/ reste servi si ça échoue. Chaque `vite build` marque dist/ (empreinte).
+  // Rien en développement (`vite`). Détails : scripts/reconstruction.mjs.
   // agentBridge : exécute les outils de l'agent (commandes, fichiers, apps) pour l'interface, en local uniquement.
   // voiceAssets : fichiers des moteurs vocaux (onnxruntime, détection de parole, phonémiseur) servis en local.
   // localEngines : tous les modèles passent par le moteur de Lumen, sous /lumen (et Strata, s'il est installé, sous
@@ -29,7 +34,7 @@ export default defineConfig({
   // /api-en-ligne (agent/api-en-ligne.ts). Rien sans clé ; les messages partent alors chez le fournisseur choisi.
   // synchro : conversations, projets et fichiers joints synchronisés avec le PC jumelé, dans les deux sens, si
   // l'utilisateur l'active (Réglages → PC distant) et que le PC le permet (agent/synchro.ts). Coupée par défaut.
-  plugins: [react(), agentBridge(), voiceAssets(), localEngines(), accesDistant(), pcDistant(), apiEnLigne(), synchro()],
+  plugins: [reconstruction(), react(), agentBridge(), voiceAssets(), localEngines(), accesDistant(), pcDistant(), apiEnLigne(), synchro()],
   // Seule la page de Lumen : l'appli du téléphone (mobile/index.html) a ses propres dépendances, hors de l'optimiseur
   optimizeDeps: { entries: ['index.html'] },
   // Cache des dépendances : node_modules/.vite, sauf pour les serveurs de scripts/test-moteurs.mjs (LUMEN_VITE_CACHE),

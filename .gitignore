@@ -4,3 +4,5 @@ dist
 *.log
 *.tsbuildinfo
 .claude/
+# mise à jour au lancement (scripts/reconstruction.mjs) : installation, construction et corbeille en cours
+/.lumen-*

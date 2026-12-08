@@ -726,6 +726,7 @@ construire() {
   step "Dépendances de Lumen"
   if [ "$DRY" = 1 ]; then
     would "npm ci (dépendances de l'interface) puis npm run build (construction), dans $APP_DIR"
+    would "noterait les repères de la mise à jour au lancement (scripts/reconstruction.mjs : dépendances, moteur, ggml)"
     return 0
   fi
   cd "$APP_DIR"
@@ -736,6 +737,11 @@ construire() {
   mkdir -p "$LUMEN_HOME"
   npm run build --silent >"$LUMEN_HOME/build.log" 2>&1 || die "La construction a échoué : voir $LUMEN_HOME/build.log"
   ok "Application construite"
+  # Mise à jour au lancement (scripts/reconstruction.mjs) : après un simple « git pull », Lumen refait tout seul, avant
+  # de servir, ce qui ne correspond plus (npm ci, construction, paquets du moteur). dist/ vient d'être marqué par la
+  # construction ; ici, les dépendances, le moteur et les bibliothèques ggml sont notés comme vérifiés, pour que le
+  # premier lancement n'ait rien à refaire. Sans effet sur l'installation si cela échoue.
+  if [ -f scripts/reconstruction.mjs ]; then node scripts/reconstruction.mjs --sans-attente >/dev/null 2>&1 || true; fi
 }
 
 # ── 7. Téléchargement du modèle (seulement après un « oui ») ───────────────────
@@ -794,6 +800,7 @@ raccourcis() {
 #!/usr/bin/env bash
 # Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 # Lance Lumen : le serveur local, puis le navigateur. Le moteur de Lumen démarre tout seul quand vous choisissez un modèle.
+# Après un simple « git pull », Lumen se remet d'abord à jour (scripts/reconstruction.mjs).
 #   lumen          lancer                 lumen modele   choisir et télécharger un modèle
 #   lumen doctor   tout vérifier          lumen update   mettre à jour
 export PATH="$NODE_BIN:\$PATH"
@@ -812,12 +819,18 @@ if [ "$OS" = darwin ] && grep -q LumenAdresse "\$HOME/Applications/Lumen.app/Con
 up() { curl -fsS --max-time 2 "\$1" >/dev/null 2>&1; }
 openurl() { if [ "$OS" = darwin ]; then open "\$1"; else (xdg-open "\$1" >/dev/null 2>&1 &); fi; }
 if up "\$URL"; then openurl "\$URL"; exit 0; fi # déjà lancé
-node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port 4173 --strictPort >"$LUMEN_HOME/lumen.log" 2>&1 &
+: >"$LUMEN_HOME/lumen.log"
+# Navigateur ouvert dès que le port répond : la page « Lumen se met à jour » s'il y a une mise à jour, puis Lumen
+( for _ in \$(seq 1 240); do up "\$URL" && break; sleep 0.5; done; openurl "\$URL" ) &
+ouvreur=\$!
+trap 'kill \$ouvreur 2>/dev/null; exit 130' INT TERM HUP
+# Après un « git pull » : dépendances (npm ci), interface (vite build) et paquets du moteur remis à jour AVANT de servir
+# (scripts/reconstruction.mjs ; détails dans $LUMEN_HOME/build.log). Rien à faire : quelques millisecondes.
+if [ -f scripts/reconstruction.mjs ]; then node scripts/reconstruction.mjs --port 4173 >>"$LUMEN_HOME/lumen.log" 2>&1 || true; fi
+node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port 4173 --strictPort >>"$LUMEN_HOME/lumen.log" 2>&1 &
 pid=\$!
 # Ctrl-C ou fenêtre fermée : Lumen reçoit SIGINT et arrête aussi le moteur qu'il a démarré (sa mémoire est rendue)
 trap 'kill -INT \$pid 2>/dev/null' INT TERM HUP EXIT
-for _ in \$(seq 1 60); do up "\$URL" && break; sleep 0.5; done
-openurl "\$URL"
 echo "Lumen tourne sur \$URL — fermez cette fenêtre (ou Ctrl+C) pour l'arrêter."
 wait \$pid
 LAUNCHER

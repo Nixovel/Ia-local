@@ -15,6 +15,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { BIBLIOTHEQUE, conseiller, placeLibre } from './conseil-modele.mjs'
+import { diagnostiquer } from './reconstruction.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const MOTEUR = path.join(ROOT, 'moteur')
@@ -49,10 +50,22 @@ else fail(`Node.js ${process.version} trop ancien (20.19+ ou 22.12+ requis)`, 'R
 // 2. Dépendances et build
 const need = ['vite', 'react', '@huggingface/transformers', 'onnxruntime-web', '@ricky0123/vad-web', '@diffusionstudio/piper-wasm']
 const missing = need.filter((p) => !existsSync(path.join(ROOT, 'node_modules', p, 'package.json')))
+// Après un « git pull » : ce que Lumen refera tout seul à son prochain lancement (scripts/reconstruction.mjs)
+let version = null
+try {
+  version = diagnostiquer(ROOT)
+} catch {
+  /* vérification impossible : les contrôles simples suffisent */
+}
 if (missing.length) fail(`Dépendances manquantes : ${missing.join(', ')}`, 'npm ci (dans le dossier de Lumen)')
+else if (version && !version.dependances.aJour) warn(`Dépendances installées, mais pas celles de package-lock.json (${version.dependances.raison})`, 'Lumen les réinstalle tout seul à son prochain lancement (npm ci), ou : lumen update')
 else ok('Dépendances installées')
-if (existsSync(path.join(ROOT, 'dist', 'index.html'))) ok('Application construite', 'dist/')
-else fail('Application pas encore construite', 'npm run build')
+if (!existsSync(path.join(ROOT, 'dist', 'index.html'))) fail('Application pas encore construite', 'npm run build')
+else if (version?.interface.aConstruire) warn(`Application construite, mais pas à jour (${version.interface.raison})`, 'Lumen la reconstruit tout seul à son prochain lancement, ou : npm run build')
+else {
+  const commit = typeof version?.interface.marque?.commit === 'string' ? version.interface.marque.commit.slice(0, 7) : null
+  ok('Application construite et à jour', commit ? `dist/, commit ${commit}` : 'dist/')
+}
 
 // 3. Moteurs vocaux servis en local (la voix fonctionne ensuite hors ligne)
 const voiceFiles = [
