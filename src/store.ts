@@ -2,7 +2,7 @@
 import { create } from 'zustand'
 import { persist, type PersistStorage, type StorageValue } from 'zustand/middleware'
 import { del as idbDel, get as idbGet, set as idbSet } from 'idb-keyval'
-import { ollama, type ModelInfo, type RunningModel, type Versions } from './lib/ollama'
+import { ollama, type EtatMoteurs, type ModelInfo, type RunningModel, type Versions } from './lib/ollama'
 import { isChatModel, resolveModel, retenirModeles } from './lib/models'
 import type { Strength } from './lib/strengths'
 import type { Variant } from './lib/hardware'
@@ -158,6 +158,8 @@ type Runtime = {
   moteur?: Versions['moteur']
   models: ModelInfo[]
   running: RunningModel[]
+  /** Démarrages en cours et derniers arrêts des moteurs (veille, mort inattendue…) : l'interface dit ce qui se passe. */
+  etat?: EtatMoteurs
   error?: string
 }
 
@@ -328,6 +330,9 @@ const mapConv = (s: State, id: string, fn: (c: Conversation) => Conversation) =>
   const c = s.conversations[id]
   return c ? { conversations: { ...s.conversations, [id]: fn(c) } } : {}
 }
+
+/** Relectures de l'état des moteurs en cours (refreshRuntime). */
+let relectures = 0
 
 export const useStore = create<State>()(
   persist(
@@ -532,12 +537,16 @@ export const useStore = create<State>()(
       pushTps: (tps) => set((s) => ({ tpsHistory: [...s.tpsHistory, Math.round(tps * 10) / 10].slice(-40) })),
 
       refreshRuntime: async (full = false) => {
+        // Une relecture à la fois (sauf la liste complète) : relancées toutes les 4 s, des relectures lentes
+        // s'empilaient et prenaient toutes les connexions du navigateur vers Lumen
+        if (relectures > 0 && !full) return
+        relectures++
         try {
-          const [v, running] = await Promise.all([ollama.version(), ollama.ps()])
+          const [v, running, etat] = await Promise.all([ollama.version(), ollama.ps(), ollama.etat()])
           let models = get().runtime.models
           if (full || !models.length) models = await ollama.tags()
           retenirModeles(models)
-          set({ runtime: { connected: true, version: v.version, moteur: v.moteur, models, running } })
+          set({ runtime: { connected: true, version: v.version, moteur: v.moteur, models, running, etat } })
           if (get().hydrated) {
             const chat = models.filter(isChatModel)
             const choisi = get().selectedModel
@@ -550,6 +559,8 @@ export const useStore = create<State>()(
           }
         } catch (e) {
           set((s) => ({ runtime: { ...s.runtime, connected: false, running: [], error: (e as Error).message } }))
+        } finally {
+          relectures--
         }
       },
 

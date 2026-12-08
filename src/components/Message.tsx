@@ -5,6 +5,7 @@ import { useStore, type Message } from '../store'
 import { answerWithoutThinking, regenerate, resolveOverflow } from '../chat'
 import { formatBytes, formatSeconds, formatTime, fr, compact } from '../lib/format'
 import { formatCtx, prettyName } from '../lib/models'
+import { attenteModele } from '../lib/etatMoteur'
 import { langLabel } from '../lib/highlight'
 import { basename, downloadText } from '../lib/files'
 import type { CodeFile } from '../lib/codeblocks'
@@ -82,6 +83,7 @@ function RestartButton({ convId }: { convId: string }) {
 function AssistantMessage({ msg, convId, files, isLast }: Props) {
   const busy = useStore((s) => !!s.streaming[convId])
   const running = useStore((s) => s.runtime.running)
+  const etatMoteurs = useStore((s) => s.runtime.etat)
   const panel = useStore((s) => s.panel)
   const openPanel = useStore((s) => s.openPanel)
   const [copied, copy] = useCopy()
@@ -133,8 +135,11 @@ function AssistantMessage({ msg, convId, files, isLast }: Props) {
             {msg.phase === 'summarizing'
               ? `${prettyName(model)} lit et résume la conversation…`
               : loaded
-                ? 'Génération…'
-                : `Chargement de ${prettyName(model)} en mémoire…`}
+                ? // Aucun mot après 10 s : il lit la conversation (longue après un redémarrage, son cache étant vide)
+                  elapsed < 10
+                  ? 'Génération…'
+                  : `${prettyName(model)} lit la conversation…`
+                : attenteModele(etatMoteurs, model)}
           </span>
           <span className="mono-sm muted loading-time" title="Temps écoulé depuis le début de la réponse">
             {formatSeconds(elapsed)}

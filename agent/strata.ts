@@ -38,7 +38,19 @@
  * moteur, lumen_carte_octets de /props, 0 sur le processeur seul ; sinon d'après le plan de placement s'il y en a un,
  * sinon tout, comme la mémoire unifiée du Mac), expires_at, context_length ; plus, pour notre moteur, lumen_port (son
  * processus), lumen_attente (requêtes qui attendent leur tour) et lumen_plan (plan de placement, si le moteur le donne
- * dans /props).
+ * dans /props) ; lumen_epingle (les deux moteurs) : chargé par l'utilisateur, gardé jusqu'à « Décharger ».
+ *
+ * POST <chemin>/api/generate {"model", "keep_alive"} : charger (keep_alive 0 : décharger), comme Ollama ; avec
+ * "epingle": true (bouton « Charger » de Lumen), le modèle reste chargé quel que soit le keep_alive des messages
+ * suivants, jusqu'à « Décharger » ou l'arrêt de Lumen (agent/moteurs.ts, epingler).
+ *
+ * GET <chemin>/api/etat → {"demarrages": [{name, depuis, apres?}], "arrets": [{name, raison, texte, quand, code?,
+ * signal?}]} : ce que l'interface dit du moteur (src/lib/etatMoteur.ts) ; « apres » et « raison » : inactivite (sa
+ * veille : arrêté après son keep_alive), decharge, place, memoire, echec, mort (inattendue : code, signal), suppression.
+ * Chaque arrêt est aussi écrit, avec sa raison, dans ~/.lumen/moteur/<moteur>.log.
+ *
+ * La génération est demandée au processus du modèle SANS délai (posterAuMoteur) : fetch abandonnait une réponse restée
+ * muette 300 s, le temps d'une longue lecture de prompt.
  *
  * En plus de l'API d'Ollama, pour notre moteur seulement, son réglage de mémoire (« rapide » ou « econome ») :
  *   GET  /lumen/api/reglages                       → 200 {"memoire": "rapide"|"econome"}
@@ -69,9 +81,11 @@
  * Tout reste sur cet ordinateur (127.0.0.1) : aucun compte, aucune clé, rien de payant (sauf Hugging Face, pour télécharger).
  */
 import type { Connect, Plugin } from 'vite'
-import type { IncomingMessage, ServerResponse } from 'node:http'
+import http, { type IncomingMessage, type ServerResponse } from 'node:http'
+import https from 'node:https'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import { Readable } from 'node:stream'
 import { BIBLIOTHEQUE, demarrerReprises, enClair, ErreurBibliotheque, etatReprise, lumenInstalle, MOTEUR_DIR, reprendreOllama, supprimer, type Entree } from './bibliotheque'
 import {
   assurer,
@@ -81,9 +95,11 @@ import {
   debut,
   decharger,
   enCache,
+  epingler,
   ErreurMoteur,
   estModeMemoire,
   etatCalibration,
+  etatMoteur,
   fin,
   invaliderListe,
   modeles,
@@ -92,6 +108,7 @@ import {
   reglageMemoire,
   resoudre,
   sertMaintenant,
+  SUPPRESSION,
   surveillerCalibration,
   surveillerSortie,
   tour,
@@ -126,6 +143,8 @@ type RequeteApi = {
   stream?: boolean
   keep_alive?: string | number
   prompt?: string
+  /** /api/generate (charger) : chargé par l'utilisateur (« Charger »), gardé jusqu'à « Décharger » (agent/moteurs.ts, epingler). */
+  epingle?: boolean
 }
 
 type OpenAIToolCall = { index?: number; id?: string; function?: { name?: string; arguments?: string } }
@@ -365,8 +384,11 @@ function parseArgs(raw: string): Record<string, unknown> {
 
 const errorText = (e: OpenAIReply['error']) => (typeof e === 'string' ? e : e?.message) ?? 'erreur inconnue'
 
-/** Lit un flux SSE d'OpenAI (« data: {…} » par ligne, « data: [DONE] » à la fin). */
-async function* sse(res: Response): AsyncGenerator<OpenAIReply> {
+/**
+ * Lit un flux SSE d'OpenAI (« data: {…} » par ligne, « data: [DONE] » à la fin). `lu.fini` : « [DONE] » reçu. Le moteur
+ * de Lumen termine son flux en fermant la connexion : sans « [DONE] » (ni raison de fin), le flux a été coupé.
+ */
+async function* sse(res: Response, lu: { fini: boolean } = { fini: false }): AsyncGenerator<OpenAIReply> {
   if (!res.body) return
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
@@ -381,7 +403,10 @@ async function* sse(res: Response): AsyncGenerator<OpenAIReply> {
       buffer = buffer.slice(nl + 1)
       if (!line.startsWith('data:')) continue
       const data = line.slice(5).trim()
-      if (data === '[DONE]') return
+      if (data === '[DONE]') {
+        lu.fini = true
+        return
+      }
       try {
         yield JSON.parse(data) as OpenAIReply
       } catch {
@@ -389,6 +414,46 @@ async function* sse(res: Response): AsyncGenerator<OpenAIReply> {
       }
     }
   }
+}
+
+/**
+ * POST JSON au processus d'un moteur, SANS délai, et sa réponse (corps en flux) ; `signal` coupe la connexion. fetch
+ * (undici) abandonne une réponse restée muette 300 s (headersTimeout, bodyTimeout ; vérifié : « terminated »,
+ * UND_ERR_BODY_TIMEOUT après 301 s). Or le moteur se tait pendant qu'il lit le prompt : 226 s mesurées sur Flash-Next
+ * (~/.lumen/moteur/lumen.log), davantage après un redémarrage (cache vide : toute la conversation à relire) ou derrière
+ * la lecture d'un préchauffage abandonné, que le moteur finit d'abord. La réponse s'arrêtait alors en « Le moteur de
+ * Lumen : terminated », comme si le moteur était mort, alors qu'il travaillait.
+ */
+function posterAuMoteur(url: string, corps: unknown, signal: AbortSignal): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const donnees = Buffer.from(JSON.stringify(corps))
+    const envoi = (url.startsWith('https:') ? https : http).request(
+      url,
+      // agent: false : une connexion par requête, jamais une connexion gardée vers un processus arrêté entre-temps
+      { method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': donnees.length }, signal, agent: false },
+      (r) => {
+        const entetes = new Headers()
+        for (const [k, v] of Object.entries(r.headers)) if (v !== undefined) entetes.set(k, Array.isArray(v) ? v.join(', ') : v)
+        const statut = r.statusCode && r.statusCode >= 200 && r.statusCode <= 599 ? r.statusCode : 502
+        resolve(new Response(Readable.toWeb(r) as unknown as ReadableStream<Uint8Array>, { status: statut, statusText: r.statusMessage ?? '', headers: entetes }))
+      },
+    )
+    envoi.on('error', reject)
+    envoi.end(donnees)
+  })
+}
+
+/**
+ * Message d'une réponse coupée : si le processus du modèle n'est plus là (mort pendant la réponse : noté dans son journal
+ * par agent/moteurs.ts, et oublié), on le dit, et qu'il redémarrera au prochain message ; sinon `detail` tel quel.
+ */
+async function perdu(m: Moteur, id: string, detail: string): Promise<string> {
+  // Le temps que la fin du processus soit constatée (son code et son signal vont au journal)
+  await new Promise((r) => setTimeout(r, 300))
+  const parti = !(await sertMaintenant(m, id).catch(() => true))
+  return parti
+    ? `${m.nom} s'est arrêté pendant la réponse${detail.startsWith(':') ? ` (${detail.slice(1).trim()})` : ''} : il redémarrera tout seul au prochain message.`
+    : `${m.nom} ${detail}`
 }
 
 // ---------- routes
@@ -432,14 +497,10 @@ async function chat(m: Moteur, req: IncomingMessage, res: ServerResponse, body: 
     if (ctl.signal.aborted) return
     let upstream: Response
     try {
-      upstream = await fetch(`${adresse}/v1/chat/completions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(toOpenAI(id, body, r.connu)),
-        signal: ctl.signal,
-      })
+      // Sans délai : une longue lecture de prompt (plusieurs minutes) n'est pas une panne (voir posterAuMoteur)
+      upstream = await posterAuMoteur(`${adresse}/v1/chat/completions`, toOpenAI(id, body, r.connu), ctl.signal)
     } catch {
-      if (!ctl.signal.aborted) send(res, 502, { error: `${m.nom} ne répond pas (${adresse}).` })
+      if (!ctl.signal.aborted) send(res, 502, { error: await perdu(m, id, `ne répond pas (${adresse})`) })
       return
     }
     if (!upstream.ok) {
@@ -488,8 +549,11 @@ async function chat(m: Moteur, req: IncomingMessage, res: ServerResponse, body: 
     let usage: OpenAIReply['usage'] | null = null
     let finish = 'stop'
     let pieces = 0
+    // Fin annoncée (« [DONE] », ou une raison de fin) : sans elle, le moteur a fermé la connexion au milieu (il est mort)
+    const lu = { fini: false }
+    let raisonVue = false
     try {
-      for await (const ev of sse(upstream)) {
+      for await (const ev of sse(upstream, lu)) {
         if (ev.error) throw new Error(errorText(ev.error))
         if (ev.usage) usage = ev.usage
         for (const choice of ev.choices ?? []) {
@@ -509,12 +573,16 @@ async function chat(m: Moteur, req: IncomingMessage, res: ServerResponse, body: 
             if (tc.function?.arguments) cur.args += tc.function.arguments
             calls.set(i, cur)
           }
-          if (choice.finish_reason) finish = choice.finish_reason
+          if (choice.finish_reason) {
+            finish = choice.finish_reason
+            raisonVue = true
+          }
         }
       }
+      if (!lu.fini && !raisonVue && !ctl.signal.aborted) throw new Error('réponse coupée avant la fin')
     } catch (e) {
       if (ctl.signal.aborted) return
-      write({ error: `${m.nom} : ${(e as Error).message}`, done: true })
+      write({ error: await perdu(m, id, `: ${(e as Error).message}`), done: true })
       return res.end()
     }
     if (ctl.signal.aborted) return
@@ -619,6 +687,16 @@ async function handler(m: Moteur, req: Connect.IncomingMessage, res: ServerRespo
       }
     }
 
+    // Ce que fait le moteur au-delà des modèles chargés : démarrages en cours, dernier arrêt de chaque modèle et sa
+    // raison (veille après inactivité, mort inattendue…), pour que l'interface le dise (src/lib/etatMoteur.ts)
+    if (req.method === 'GET' && url === '/api/etat') {
+      const e = etatMoteur(m)
+      return send(res, 200, {
+        demarrages: e.demarrages.map((d) => ({ name: nameOf(m, d.modele), depuis: d.depuis, ...(d.apres ? { apres: d.apres } : {}) })),
+        arrets: e.arrets.map(({ modele, ...a }) => ({ name: nameOf(m, modele), ...a })),
+      })
+    }
+
     // Seulement ceux qui tournent, un élément par modèle (voir l'en-tête)
     if (req.method === 'GET' && url === '/api/ps') {
       return send(res, 200, {
@@ -633,6 +711,8 @@ async function handler(m: Moteur, req: Connect.IncomingMessage, res: ServerRespo
           context_length: c.modele.ctx,
           details: details(m, c.modele),
           ...(m.cle === 'lumen' ? { lumen_port: c.port, lumen_attente: c.attente } : {}),
+          // Chargé par l'utilisateur (« Charger ») : gardé jusqu'à « Décharger » (expires_at : jamais)
+          ...(c.epingle ? { lumen_epingle: true } : {}),
           ...(c.plan ? { lumen_plan: c.plan } : {}),
         })),
       })
@@ -701,14 +781,17 @@ async function handler(m: Moteur, req: Connect.IncomingMessage, res: ServerRespo
       }
       if (body.prompt) return send(res, 400, { error: `${m.nom} : seule la discussion (/api/chat) est prise en charge.` })
       // « Charger » : démarre son processus s'il le faut (l'utilisateur attend : une calibration en cours est arrêtée),
-      // puis arrêt programmé selon keep_alive
+      // puis arrêt programmé selon keep_alive. {"epingle": true} (bouton « Charger » de Lumen) : épinglé, gardé jusqu'à
+      // « Décharger » ou l'arrêt de Lumen. Les chargements de l'accès distant (téléphone, autre ordinateur) n'envoient pas
+      // ce champ (agent/distant.ts) : ils gardent leur keep_alive
       debut(m, id)
       try {
         await assurer(m, id, { urgent: true })
+        if (body.epingle === true) epingler(m, id)
       } finally {
         fin(m, id, body.keep_alive)
       }
-      return send(res, 200, { model: body.model, created_at: now(), response: '', done: true, done_reason: 'load' })
+      return send(res, 200, { model: body.model, created_at: now(), response: '', done: true, done_reason: 'load', ...(body.epingle === true ? { epingle: true } : {}) })
     }
 
     if (['/api/delete', '/api/pull', '/api/copy', '/api/create', '/api/push'].includes(url)) return send(res, 400, { error: m.geres })
@@ -776,7 +859,7 @@ async function supprimerModele(m: Moteur, res: ServerResponse, corps: RequeteApi
   const aEffacer = visees.filter((e) => e.origine !== 'dossier')
   try {
     if (!aEffacer.length) await supprimer(visees[0]) // refusé, avec le message qui dit où il est rangé
-    if (id && (await sertMaintenant(m, id))) await decharger(m, id) // il tourne : on rend sa mémoire avant d'effacer
+    if (id && (await sertMaintenant(m, id))) await decharger(m, id, SUPPRESSION) // il tourne : on rend sa mémoire avant d'effacer
     const supprimes: string[] = []
     for (const e of aEffacer) supprimes.push(...(await supprimer(e, !!id)))
     invaliderListe()

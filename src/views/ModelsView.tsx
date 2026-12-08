@@ -754,7 +754,6 @@ function ModelRow({ m, run, selected, onSelect, hw }: { m: ModelInfo; run?: Runn
   const fit = hw ? fitOf(memoryGB(m), hw) : null
   const [busy, setBusy] = useState<'load' | 'unload' | 'delete' | null>(null)
   const [armed, trigger] = useArmed()
-  const keepLoaded = useStore((s) => s.modelSettings[m.name]?.keepLoaded ?? false)
   const refresh = () => useStore.getState().refreshRuntime(true)
   const act = async (kind: 'load' | 'unload' | 'delete', fn: () => Promise<unknown>) => {
     setBusy(kind)
@@ -804,7 +803,9 @@ function ModelRow({ m, run, selected, onSelect, hw }: { m: ModelInfo; run?: Runn
         {run ? (
           <>
             <StatusDot tone="success" />
-            <span className="label-sm success" title={`Expire : ${expiry(run)}`}>Chargé · {gpu} % GPU</span>
+            <span className="label-sm success" title={run.lumen_epingle ? 'Chargé à la main : gardé jusqu’à « Décharger » ou l’arrêt de Lumen' : `Expire : ${expiry(run)}`}>
+              Chargé · {gpu} % GPU
+            </span>
             <span className="spacer" />
             <IconButton icon={busy === 'unload' ? LoaderCircle : Square} label="Décharger de la mémoire" disabled={!!busy} onClick={() => void act('unload', () => ollama.unload(m.name))} />
           </>
@@ -813,7 +814,16 @@ function ModelRow({ m, run, selected, onSelect, hw }: { m: ModelInfo; run?: Runn
             <span className="label-sm muted">{embedding ? 'Embeddings' : 'Inactif'}</span>
             <span className="spacer" />
             {!embedding && (
-              <Button small variant="secondary" icon={busy === 'load' ? LoaderCircle : Play} disabled={!!busy} onClick={() => void act('load', () => ollama.load(m.name, keepLoaded ? -1 : '30m'))}>
+              <Button
+                small
+                variant="secondary"
+                icon={busy === 'load' ? LoaderCircle : Play}
+                disabled={!!busy}
+                title="Le garde en mémoire jusqu’à « Décharger » ou l’arrêt de Lumen"
+                // Chargé à la main : épinglé, gardé jusqu'à « Décharger » ou l'arrêt de Lumen, quel que soit le keep_alive
+                // des messages suivants (agent/moteurs.ts, epingler)
+                onClick={() => void act('load', () => ollama.load(m.name, -1, true))}
+              >
                 {busy === 'load' ? 'Chargement' : 'Charger'}
               </Button>
             )}

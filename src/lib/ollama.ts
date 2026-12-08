@@ -49,6 +49,23 @@ export type RunningModel = {
   expires_at: string
   context_length?: number
   details?: ModelDetails
+  /** Chargé par l'utilisateur (« Charger ») : gardé jusqu'à « Décharger » ou l'arrêt de Lumen (agent/moteurs.ts). */
+  lumen_epingle?: boolean
+}
+
+/**
+ * Pourquoi un moteur a arrêté le processus d'un modèle (GET <chemin>/api/etat, agent/moteurs.ts) : inactivité (sa
+ * « veille », keep_alive écoulé), « Décharger », place faite à un autre modèle, changement de mode mémoire, échec de
+ * démarrage, mort inattendue (code, signal), modèle supprimé.
+ */
+export type RaisonArret = 'inactivite' | 'decharge' | 'place' | 'memoire' | 'echec' | 'mort' | 'suppression' | 'sortie'
+
+/** Ce que font les moteurs en ce moment, au-delà des modèles chargés : démarrages en cours et derniers arrêts. */
+export type EtatMoteurs = {
+  /** Modèles dont le processus démarre (pas encore prêts), depuis quand (ISO), et après quel arrêt (une veille, par exemple). */
+  demarrages: { name: string; depuis: string; apres?: RaisonArret }[]
+  /** Dernier arrêt de chaque modèle qui n'a pas redémarré depuis, le plus récent d'abord. */
+  arrets: { name: string; raison: RaisonArret; texte: string; quand: string; code?: number | null; signal?: string | null }[]
 }
 
 export type ApiToolCall = {
@@ -159,13 +176,15 @@ const baseFor = (model?: string) => engineOf(model)?.base ?? LUMEN_BASE
 
 /**
  * Liste `path` de chaque moteur : celle du moteur de Lumen est obligatoire (s'il ne répond pas, l'erreur remonte et
- * l'interface l'affiche) ; celles de Strata et du PC distant, facultatives, sont vides s'ils ne sont pas là.
+ * l'interface l'affiche) ; celles de Strata et du PC distant, facultatives, sont vides s'ils ne sont pas là. `ms` : délai
+ * de celle du moteur de Lumen. Sans délai, une requête restée sans réponse gardait l'interface sur « Connexion… », et ces
+ * requêtes, relancées toutes les 4 s, finissaient par occuper toutes les connexions du navigateur vers Lumen (6 au plus).
  */
-const enginesList = <T>(path: string): Promise<T[]> =>
+const enginesList = <T>(path: string, ms: number): Promise<T[]> =>
   Promise.all(
     LOCAL_ENGINES.map((e) =>
       e.base === LUMEN_BASE
-        ? json<{ models?: T[] }>(path).then((r) => r.models ?? [])
+        ? json<{ models?: T[] }>(path, { signal: AbortSignal.timeout(ms) }).then((r) => r.models ?? [])
         : fetch(e.base + path, { signal: AbortSignal.timeout(5000) })
             .then((r) => (r.ok ? (r.json() as Promise<{ models?: T[] }>) : { models: [] }))
             .then((r) => r.models ?? [])
@@ -196,6 +215,7 @@ async function request(path: string, init?: RequestInit, model?: string): Promis
     })
   } catch (e) {
     if ((e as Error).name === 'AbortError') throw e
+    if ((e as Error).name === 'TimeoutError') throw new ErreurApi(`Lumen n’a pas répondu à temps (${base}${path}) : il est peut-être très occupé, nouvel essai dans un instant.`)
     throw new ErreurApi(`Impossible de joindre ${engine.name} (${base}). Vérifiez que Lumen tourne : « lumen » ou « npm run dev ».`)
   }
   if (!res.ok) {
@@ -213,7 +233,12 @@ async function request(path: string, init?: RequestInit, model?: string): Promis
 
 async function json<T>(path: string, init?: RequestInit, model?: string): Promise<T> {
   const res = await request(path, init, model)
-  return res.json() as Promise<T>
+  try {
+    return (await res.json()) as T
+  } catch (e) {
+    if ((e as Error).name === 'TimeoutError') throw new ErreurApi(`Lumen n’a pas répondu à temps (${baseFor(model)}${path}) : nouvel essai dans un instant.`)
+    throw e
+  }
 }
 
 /** Lit un flux NDJSON (une ligne JSON par événement). */
@@ -239,18 +264,40 @@ async function* ndjson<T>(res: Response): AsyncGenerator<T> {
 
 export const ollama = {
   /** Versions de Lumen et de son moteur. */
-  version: () => json<Versions>('/api/version'),
-  /** Tous les modèles, même moteur arrêté (Lumen le démarre au premier message) : ceux du moteur de Lumen, puis Strata. */
-  tags: () => enginesList<ModelInfo>('/api/tags'),
+  version: () => json<Versions>('/api/version', { signal: AbortSignal.timeout(20_000) }),
+  /**
+   * Tous les modèles, même moteur arrêté (Lumen le démarre au premier message) : ceux du moteur de Lumen, puis Strata.
+   * 60 s au plus : la première liste attend le listeur du moteur (30 s au plus, agent/moteurs.ts).
+   */
+  tags: () => enginesList<ModelInfo>('/api/tags', 60_000),
   /** Modèles chargés, ceux du moteur de Lumen puis ceux de Strata. */
-  ps: () => enginesList<RunningModel>('/api/ps'),
+  ps: () => enginesList<RunningModel>('/api/ps', 20_000),
+  /**
+   * Démarrages en cours et derniers arrêts (veille après inactivité, mort inattendue…) du moteur de Lumen et de Strata
+   * (GET <chemin>/api/etat) ; vide si Lumen est trop ancien pour le dire ou ne répond pas.
+   */
+  etat: async (): Promise<EtatMoteurs> => {
+    const lus = await Promise.all(
+      [LUMEN_BASE, '/strata'].map((base) =>
+        fetch(`${base}/api/etat`, { signal: AbortSignal.timeout(5000) })
+          .then((r): Promise<Partial<EtatMoteurs>> | Partial<EtatMoteurs> => (r.ok ? (r.json() as Promise<Partial<EtatMoteurs>>) : {}))
+          .catch((): Partial<EtatMoteurs> => ({})),
+      ),
+    )
+    const arrets = lus.flatMap((l) => (Array.isArray(l.arrets) ? l.arrets : [])).sort((a, b) => Date.parse(b.quand) - Date.parse(a.quand))
+    return { demarrages: lus.flatMap((l) => (Array.isArray(l.demarrages) ? l.demarrages : [])), arrets }
+  },
 
-  /** Charge le modèle en mémoire (son processus démarre) sans rien générer, avec le contexte qu'utiliseront les réponses. */
-  load: async (model: string, keep_alive: string | number = KEEP_ALIVE) => {
+  /**
+   * Charge le modèle en mémoire (son processus démarre) sans rien générer, avec le contexte qu'utiliseront les réponses.
+   * `epingle` : chargé par l'utilisateur (bouton « Charger ») : le moteur le garde jusqu'à « Décharger » ou l'arrêt de
+   * Lumen, quel que soit le keep_alive des messages suivants (agent/moteurs.ts, epingler).
+   */
+  load: async (model: string, keep_alive: string | number = KEEP_ALIVE, epingle = false) => {
     if (isApiModel(model)) return { done: true } // rien à charger ici
     const t = await traitsOf(model)
     const options = { ...loadOptionsOf(t), num_ctx: await stableCtx(model, STABLE_CTX, t) }
-    return json('/api/generate', { method: 'POST', body: JSON.stringify({ model, keep_alive, options }) }, model)
+    return json('/api/generate', { method: 'POST', body: JSON.stringify({ model, keep_alive, options, ...(epingle ? { epingle: true } : {}) }) }, model)
   },
 
   /** Décharge immédiatement le modèle : son processus s'arrête et rend sa mémoire. */

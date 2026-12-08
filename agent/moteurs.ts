@@ -29,7 +29,16 @@
  *        ailleurs ; en mode econome, 12 Gio au plus et la moitié de la RAM. Un modèle plus gros que le budget tourne seul ;
  *  - une génération à la fois par modèle (tour) : les demandes suivantes attendent la fin de la précédente ;
  *  - arrêter chaque processus qu'il a lancé après l'inactivité de son modèle (keep_alive de la dernière requête à ce
- *    modèle : 30 min par défaut, -1 = jamais), quand on décharge ce modèle (keep_alive 0), et quand Lumen s'arrête ;
+ *    modèle : 30 min par défaut, -1 = jamais), quand on décharge ce modèle (keep_alive 0), et quand Lumen s'arrête. Un
+ *    modèle chargé par l'utilisateur (« Charger », {"epingle": true}) est épinglé : gardé quel que soit le keep_alive des
+ *    requêtes suivantes, jusqu'à « Décharger », la place faite à un autre modèle choisi ensuite, ou l'arrêt de Lumen ;
+ *  - écrire chaque arrêt et sa raison dans le journal du moteur (~/.lumen/moteur/<moteur>.log, « === date : Lumen arrête
+ *    … : inactivité … ») : inactivité, déchargé, place faite à un autre modèle, changement de mode mémoire, échec de
+ *    démarrage, modèle supprimé, Lumen s'arrête ; et la mort inattendue d'un processus (code, signal), oublié aussitôt :
+ *    la requête suivante à son modèle le relance. GET <chemin>/api/etat (etatMoteur) dit à l'interface ce qui démarre et
+ *    le dernier arrêt de chaque modèle (« en veille », « arrêté de lui-même ») ;
+ *  - ne rien arrêter pour un modèle qu'on ne peut pas démarrer (fichier disparu, préréglage Strata dont le dossier n'existe
+ *    plus) : vérifié avant de faire de la place, et un préréglage Strata périmé n'est plus proposé ;
  *  - décrire ce qui tourne (charges, pour /lumen/api/ps) : mémoire mesurée (RAM et carte graphique), échéance,
  *    contexte, port, requêtes en attente, et le plan de placement si le moteur le donne (/props, « lumen_plan ») ;
  *  - garder dans ~/.lumen/moteurs.json les capacités et le gabarit de chaque modèle, lus quand il tourne, et la dernière
@@ -59,7 +68,8 @@
  *   LUMEN_MOTEUR_CMD, LUMEN_MOTEUR_STOP_CMD   commandes de démarrage et d'arrêt (shell) de notre moteur. Dans
  *                        LUMEN_MOTEUR_CMD, {modele}, {nom}, {memoire} et {port} deviennent le fichier et le nom du modèle
  *                        choisi, le mode de mémoire (déjà entre guillemets) et le port, aussi donnés au processus dans
- *                        LUMEN_MODELE_CHOISI, LUMEN_NOM_CHOISI, LUMEN_MEMOIRE et LUMEN_PORT_CHOISI. Sans {port}, la
+ *                        LUMEN_MODELE_CHOISI, LUMEN_NOM_CHOISI, LUMEN_MEMOIRE et LUMEN_PORT_CHOISI (avec {modele}, un
+ *                        fichier disparu n'est pas démarré, comme sans cette commande). Sans {port}, la
  *                        commande fixe elle-même son port : un seul processus à la fois, sur LUMEN_MOTEUR_URL (comme avant
  *                        le lot B4). LUMEN_MOTEUR_STOP_CMD arrête le processus de LUMEN_MOTEUR_URL, et ceux des autres
  *                        ports s'il contient {port}
@@ -84,7 +94,7 @@
  *   XDG_CONFIG_HOME, XDG_STATE_HOME   où chercher les préréglages de Strata (comme Strata lui-même)
  */
 import { spawn, spawnSync, execFile } from 'node:child_process'
-import { closeSync, existsSync, openSync, promises as fs, readFileSync, writeSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, promises as fs, readFileSync, writeSync } from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -266,6 +276,9 @@ const STRATA_URL = sansSlash(process.env.STRATA_URL ?? 'http://127.0.0.1:8080')
 const STRATA_BIN = path.join(HOME, '.local', 'bin', 'strata')
 const STRATA_PRESET = 'Flash-Next Lumen'
 
+/** Préréglages périmés déjà signalés (un avertissement par préréglage). */
+const presetsPerimes = new Set<string>()
+
 async function presetsStrata(): Promise<Connu[]> {
   const config = path.join(process.env.XDG_CONFIG_HOME || path.join(HOME, '.config'), 'strata', 'launch-presets')
   const etat = path.join(process.env.XDG_STATE_HOME || path.join(HOME, '.local', 'state'), 'strata', 'launch')
@@ -281,7 +294,19 @@ async function presetsStrata(): Promise<Connu[]> {
       if (!id || sortie.some((k) => k.id === id)) continue
       const args = Array.isArray(s.args) ? s.args.map(String) : []
       const i = args.indexOf('--native')
-      sortie.push({ id, fichier: i >= 0 ? args[i + 1] : args.find((a) => a.endsWith('.gguf')), preset: String(p.name ?? STRATA_PRESET) })
+      const fichier = i >= 0 ? args[i + 1] : args.find((a) => a.endsWith('.gguf'))
+      const nom = String(p.name ?? STRATA_PRESET)
+      // Préréglage périmé : son dossier ou son modèle n'existe plus (supprimé, déplacé, disque débranché). Plus proposé :
+      // choisi quand même, il faisait arrêter le moteur en marche pour un démarrage voué à l'échec (« This folder does
+      // not exist », ~/.lumen/moteur/strata.log, 2026-12-08)
+      const dossier = typeof p.model_path === 'string' && p.model_path ? developper(p.model_path) : ''
+      const manque = [dossier, fichier].find((f) => !!f && !existsSync(f))
+      if (manque) {
+        if (!presetsPerimes.has(nom)) console.warn(`[Lumen] Préréglage Strata « ${nom} » ignoré : ${enClair(manque)} est introuvable.`)
+        presetsPerimes.add(nom)
+        continue
+      }
+      sortie.push({ id, fichier, preset: nom })
     } catch {
       /* préréglage jamais lancé ou illisible : ignoré */
     }
@@ -375,7 +400,10 @@ export const MOTEURS: Moteur[] = [
           ? { cmd: STRATA_BIN, args: ['launch', '--stop', ...(c.preset ? ['--preset', c.preset] : [])] }
           : null,
     connus: presetsStrata,
-    absent: () => `Strata n'est pas installé (${STRATA_BIN} introuvable).`,
+    absent: (k) =>
+      k.fichier && !existsSync(k.fichier)
+        ? `Le préréglage Strata « ${k.preset ?? STRATA_PRESET} » vise un modèle introuvable (${enClair(k.fichier)}) : déplacé ou supprimé ? Relancez ce préréglage dans Strata, ou choisissez un autre modèle.`
+        : `Strata n'est pas installé (${STRATA_BIN} introuvable).`,
   },
   {
     cle: 'lumen',
@@ -390,6 +418,8 @@ export const MOTEURS: Moteur[] = [
       const cmd = process.env.LUMEN_MOTEUR_CMD
       // Fonctions de remplacement : un « $ » dans le chemin ne doit rien déclencher
       if (cmd) {
+        // Une commande qui reçoit le fichier ({modele}) en a besoin : disparu, rien à démarrer (comme sans commande)
+        if (cmd.includes('{modele}') && (!k.fichier || !existsSync(k.fichier))) return null
         const c = cmd
           .replace(/\{modele\}/g, () => citer(k.fichier ?? ''))
           .replace(/\{nom\}/g, () => citer(k.id))
@@ -415,8 +445,9 @@ export const MOTEURS: Moteur[] = [
       return cmd && (c.principal || cmd.includes('{port}')) ? shell(cmd.replace(/\{port\}/g, () => String(c.port))) : null
     },
     connus: () => connusLumen(),
+    // Le fichier disparu d'abord : c'est la cause la plus précise (entrée périmée du listeur ou de sa liste gardée)
     absent: (k) =>
-      lumenInstalle()
+      lumenInstalle() || process.env.LUMEN_MOTEUR_CMD || !k.fichier || !existsSync(k.fichier)
         ? `Le moteur de Lumen ne trouve plus le fichier de « ${k.id} » (${k.fichier ? enClair(k.fichier) : 'aucun fichier'}) : déplacé ou supprimé ?`
         : `Le moteur de Lumen n'est pas installé : ${enClair(MOTEUR_PY)} introuvable (voir moteur/README.md).`,
   },
@@ -452,6 +483,12 @@ type Instance = {
   gros: boolean | null
   echeance: number | null
   minuteur: ReturnType<typeof setTimeout> | null
+  /** Création (Date.now()) : début du démarrage pour l'interface. */
+  depuis?: number
+  /** Ce démarrage suit cet arrêt du même modèle (une veille, une mort inattendue) : l'interface le dit. */
+  apres?: RaisonArret
+  /** Fin du processus lancé par Lumen, si elle n'a pas été demandée : code et signal pour le journal. */
+  sortie?: { code: number | null; signal: NodeJS.Signals | null }
 }
 
 /** Usage d'un modèle, chargé ou non (clé : préfixe + id). */
@@ -466,6 +503,11 @@ type Usage = {
   file: Promise<void>
   /** Requêtes qui attendent leur tour. */
   attente: number
+  /**
+   * Chargé par l'utilisateur (« Charger ») : jamais arrêté pour inactivité, quel que soit `garde`, jusqu'à « Décharger »,
+   * la place faite à un autre modèle ou l'arrêt de Lumen. Absent d'un usage créé par une version précédente : faux.
+   */
+  epingle?: boolean
 }
 
 /** État d'un moteur dans la version précédente de ce module (un seul processus par moteur) : repris au rechargement. */
@@ -511,7 +553,9 @@ type Global = {
   usages?: Map<string, Usage>
   /** Arrêt de nos processus quand Lumen s'arrête : branché une seule fois, il appelle le code le plus récent. */
   sortieB4?: boolean
-  arretFinal?: () => void
+  arretFinal?: (code?: number) => void
+  /** Dernier arrêt de chaque modèle (clé « préfixe + id ») qui n'a pas redémarré depuis : GET <chemin>/api/etat. */
+  arrets?: Map<string, DernierArret>
 }
 
 const G = ((globalThis as Obj).__lumenMoteurs ??= {
@@ -553,8 +597,84 @@ function nouvelle(m: Moteur, port: number, principal: boolean, reste: Partial<In
     gros: null,
     echeance: null,
     minuteur: null,
+    depuis: Date.now(),
     ...reste,
   }
+}
+
+// ---------- arrêts : leur raison dans le journal du moteur, et pour l'interface
+
+/**
+ * Pourquoi un processus moteur s'est arrêté : inactivité (keep_alive écoulé : sa « veille »), « Décharger », place faite
+ * à un autre modèle, changement de mode mémoire, échec de démarrage, mort inattendue, modèle supprimé, Lumen s'arrête.
+ */
+export type RaisonArret = 'inactivite' | 'decharge' | 'place' | 'memoire' | 'echec' | 'mort' | 'suppression' | 'sortie'
+export type Arret = { raison: RaisonArret; texte: string }
+/** Dernier arrêt d'un modèle, tant qu'il n'a pas redémarré (GET <chemin>/api/etat). */
+export type DernierArret = { modele: string; raison: RaisonArret; texte: string; quand: string; code?: number | null; signal?: string | null }
+
+const arrets = (G.arrets ??= new Map<string, DernierArret>())
+const DECHARGE: Arret = { raison: 'decharge', texte: 'déchargé à la demande (« Décharger »)' }
+
+/** « 30 min », « 1 h 30 min », « 2 s ». */
+function enDuree(ms: number): string {
+  if (ms >= 3_600_000) {
+    const h = Math.floor(ms / 3_600_000)
+    const min = Math.round((ms % 3_600_000) / 60_000)
+    return min ? `${h} h ${min} min` : `${h} h`
+  }
+  return ms >= 60_000 ? `${Math.round(ms / 60_000)} min` : `${Math.max(0, Math.round(ms / 1000))} s`
+}
+
+/**
+ * Ajoute « === date : texte » au journal du moteur (~/.lumen/moteur/<moteur>.log), où son processus écrit aussi, comme
+ * la ligne de son démarrage. Synchrone : sert aussi pendant la sortie de Lumen. Un journal impossible n'empêche rien.
+ */
+function journaliser(m: Moteur, texte: string) {
+  try {
+    mkdirSync(JOURNAUX, { recursive: true })
+    appendFileSync(path.join(JOURNAUX, `${m.cle}.log`), `=== ${now()} : ${texte}\n`)
+  } catch {
+    /* disque plein, droits : tant pis pour le journal */
+  }
+}
+
+const nomInstance = (m: Moteur, i: Instance) => `${m.nom} (${i.modele ?? 'modèle inconnu'}, port ${i.port})`
+
+/** Lumen arrête ce processus : la raison au journal et pour l'interface. « Décharger » et la place faite à un autre désépinglent son modèle. */
+function noterArret(m: Moteur, i: Instance, a: Arret) {
+  journaliser(m, `Lumen arrête ${nomInstance(m, i)} : ${a.texte}`)
+  if (!i.modele) return
+  arrets.set(m.prefixe + i.modele, { modele: i.modele, raison: a.raison, texte: a.texte, quand: now() })
+  if (a.raison === 'decharge' || a.raison === 'place' || a.raison === 'suppression') usage(m, i.modele).epingle = false
+}
+
+/**
+ * Ce processus s'est arrêté sans que Lumen le demande (plantage, manque de mémoire, tué de l'extérieur) : au journal,
+ * avec son code et son signal si Lumen l'a lancé, et pour l'interface ; puis oublié, pour que la requête suivante à son
+ * modèle le relance. Son épinglage reste.
+ */
+function noterMort(m: Moteur, i: Instance) {
+  if (instances.get(i.cle) !== i || i.arret) return
+  const code = i.sortie?.code ?? null
+  const signal = i.sortie?.signal ?? null
+  const cause = signal ? `signal ${signal}` : code !== null ? `code ${code}` : i.lance ? 'code inconnu' : 'lancé hors de Lumen, code inconnu'
+  const texte = `mort inattendue (${cause})`
+  journaliser(m, `${nomInstance(m, i)} s'est arrêté de lui-même : ${texte}. Lumen le relancera à la prochaine requête.`)
+  console.warn(`[Lumen] ${nomInstance(m, i)} s'est arrêté de lui-même (${cause}) : il sera relancé à la prochaine requête.`)
+  if (i.modele) arrets.set(m.prefixe + i.modele, { modele: i.modele, raison: 'mort', texte, quand: now(), code, signal })
+  oublier(i)
+  memoires.delete(i.cle)
+  calibration().libreDepuis = Date.now()
+}
+
+/** Ce que fait le moteur, pour l'interface (GET <chemin>/api/etat) : démarrages en cours, dernier arrêt de chaque modèle. */
+export function etatMoteur(m: Moteur): { demarrages: { modele: string; depuis: string; apres?: RaisonArret }[]; arrets: DernierArret[] } {
+  const demarrages = instancesDe(m).flatMap((i) =>
+    i.demarrage && i.modele ? [{ modele: i.modele, depuis: new Date(i.depuis ?? Date.now()).toISOString(), ...(i.apres ? { apres: i.apres } : {}) }] : [],
+  )
+  const liste = [...arrets].filter(([cle]) => cle.startsWith(m.prefixe)).map(([, a]) => a)
+  return { demarrages, arrets: liste.sort((a, b) => b.quand.localeCompare(a.quand)) }
 }
 
 /** Démarrages et arrêts, un à la fois pour tous les moteurs (la place se fait avant chaque démarrage). */
@@ -813,6 +933,8 @@ async function vivantes(m: Moteur, ms = 3000): Promise<Vue[]> {
   const sortie: Vue[] = []
   for (const v of vues) {
     if (v.s.etat === 'arrete' && !(v.i.pid && vivant(v.i.pid))) {
+      // Arrêté de lui-même (Lumen ne l'arrêtait pas : sinon il serait « en arrêt », pas sondé) : noté, puis oublié
+      noterMort(m, v.i)
       oublier(v.i)
       continue
     }
@@ -921,6 +1043,8 @@ export type Charge = {
   attente: number
   /** Plan de placement annoncé par le moteur (/props, « lumen_plan »). */
   plan: Obj | null
+  /** Chargé par l'utilisateur (« Charger ») : gardé jusqu'à « Décharger » ou l'arrêt de Lumen. */
+  epingle: boolean
 }
 
 /** Les modèles chargés, un élément par modèle : mémoire, échéance, port, file d'attente, plan. */
@@ -944,7 +1068,16 @@ export async function charges(m: Moteur): Promise<Charge[]> {
       // (mémoire unifiée du Mac)
       const size = ram > 0 ? ram + (carte ?? 0) : Math.max(i.prevu, carte ?? 0)
       const size_vram = carte !== null ? Math.min(carte, size) : plan ? Math.min(size, Math.max(0, Number(plan.octets_carte) || 0)) : size
-      return modeles.map((x) => ({ modele: x, port: i.port, size, size_vram, expires_at: echeance(m, x.id), attente: usage(m, x.id).attente, plan }))
+      return modeles.map((x) => ({
+        modele: x,
+        port: i.port,
+        size,
+        size_vram,
+        expires_at: echeance(m, x.id),
+        attente: usage(m, x.id).attente,
+        plan,
+        epingle: !!usage(m, x.id).epingle,
+      }))
     }),
   )
   return parVue.flat()
@@ -1214,8 +1347,15 @@ const PORT_PRIS = /address already in use|eaddrinuse|errno 48|errno 98|10048/i
 async function lancer(m: Moteur, k: Connu, besoin: Besoin, memoire: ModeMemoire, port: number, principal: boolean): Promise<Instance> {
   const c = m.demarrage(k, memoire, port)
   if (!c) throw new ErreurMoteur(503, m.absent(k))
-  const i = nouvelle(m, port, principal, { lance: true, demarrage: true, preset: k.preset, modele: k.id, memoire, prevu: besoin.octets, gros: besoin.gros })
+  // Après une veille ou une mort inattendue : l'interface dit « le moteur redémarre »
+  const apres = arrets.get(m.prefixe + k.id)?.raison
+  const i = nouvelle(m, port, principal, { lance: true, demarrage: true, preset: k.preset, modele: k.id, memoire, prevu: besoin.octets, gros: besoin.gros, apres })
   instances.set(i.cle, i)
+  /** Échec du démarrage : au journal et pour l'interface (sauf s'il a déjà été noté par arreter). */
+  const echec = (texte: string) => {
+    journaliser(m, `${nomInstance(m, i)} n'a pas pu démarrer : ${texte}`)
+    arrets.set(m.prefixe + k.id, { modele: k.id, raison: 'echec', texte, quand: now() })
+  }
   try {
     await fs.mkdir(JOURNAUX, { recursive: true })
     const journal = path.join(JOURNAUX, `${m.cle}.log`)
@@ -1242,6 +1382,14 @@ async function lancer(m: Moteur, k: Connu, besoin: Besoin, memoire: ModeMemoire,
       if (i.pid === pid) i.pid = null
       // Code 0 : un lanceur qui rend la main une fois le serveur parti (strata launch --no-tui) ; on attend qu'il réponde
       if (code !== 0) sortie = signal ? `arrêté par ${signal}` : `code ${code}`
+      // Prêt, et Lumen ne l'arrêtait pas : mort inattendue, notée (code, signal) et oubliée, relancé à la requête suivante.
+      // Un lanceur qui rend la main laisse son serveur derrière lui : mort seulement si plus rien ne répond
+      if (i.demarrage || i.arret) return
+      i.sortie = { code, signal }
+      void sonder(i.url, 1500).then((s) => {
+        if (s.etat === 'arrete') noterMort(m, i)
+        else if (instances.get(i.cle) === i) i.sortie = undefined
+      })
     })
     const limite = Date.now() + DEMARRAGE_MS
     for (;;) {
@@ -1250,13 +1398,18 @@ async function lancer(m: Moteur, k: Connu, besoin: Besoin, memoire: ModeMemoire,
         if (!s.ids.includes(k.id)) {
           // Sur son propre port, un autre moteur a pris la place entre-temps : on ne tue que le nôtre, et un autre port
           // suffira ; sur l'adresse principale, il ne sert pas le modèle demandé : inutile de lui laisser la mémoire
-          if (principal) await arreter(i).catch(() => {})
-          else if (i.pid) await tuerLance(i.pid)
+          const texte = `il a démarré avec « ${s.ids.join(', ')} » au lieu de « ${k.id} »`
+          if (principal) await arreter(i, { raison: 'echec', texte }).catch(() => {})
+          else if (i.pid) {
+            journaliser(m, `Lumen arrête ${nomInstance(m, i)} : un autre programme répond sur le port ${port}, nouvel essai sur un autre port`)
+            await tuerLance(i.pid)
+          }
           const e = new ErreurMoteur(502, `${m.nom} a démarré avec « ${s.ids.join(', ')} » au lieu de « ${k.id} ».`)
           e.portPris = !principal
           throw e
         }
         i.demarrage = false
+        arrets.delete(m.prefixe + k.id) // il tourne de nouveau : plus en veille ni arrêté
         await lire(m, i) // capacités et gabarit gardés pour quand il sera arrêté
         return i
       }
@@ -1264,15 +1417,18 @@ async function lancer(m: Moteur, k: Connu, besoin: Besoin, memoire: ModeMemoire,
         const fin = await finJournal(journal)
         const e = new ErreurMoteur(502, `${m.nom} n'a pas pu démarrer (${sortie}). Journal : ${journal}\n${fin}`)
         e.portPris = !principal && PORT_PRIS.test(fin)
+        echec(e.portPris ? `port ${port} déjà pris (${sortie}), nouvel essai sur un autre port` : sortie)
         throw e
       }
       if (Date.now() > limite) {
-        await arreter(i).catch(() => {})
+        await arreter(i, { raison: 'echec', texte: `pas de réponse en ${Math.round(DEMARRAGE_MS / 1000)} s` }).catch(() => {})
         throw new ErreurMoteur(504, `${m.nom} n'a pas répondu en ${Math.round(DEMARRAGE_MS / 1000)} s. Journal : ${journal}`)
       }
       await sleep(500)
     }
   } catch (e) {
+    // Erreur imprévue (journal impossible à ouvrir, lancement refusé) : notée elle aussi ; les autres l'ont été plus haut
+    if (!(e instanceof ErreurMoteur)) echec((e as Error).message)
     i.demarrage = false
     oublier(i)
     throw e
@@ -1324,11 +1480,15 @@ async function demarrer(m: Moteur, k: Connu, besoin: Besoin, memoire: ModeMemoir
   }
 }
 
-/** Arrête un processus, qu'il ait été lancé par Lumen ou non : sa commande d'arrêt, sinon son processus. */
-async function arreter(i: Instance): Promise<void> {
+/**
+ * Arrête un processus, qu'il ait été lancé par Lumen ou non : sa commande d'arrêt, sinon son processus. `a` : pourquoi,
+ * écrit dans le journal du moteur et gardé pour l'interface (noterArret).
+ */
+async function arreter(i: Instance, a: Arret): Promise<void> {
   const m = moteurDe(i)
   annuler(i)
   i.arret = true
+  noterArret(m, i, a)
   try {
     const pid = i.pid
     const c = m.arret(i)
@@ -1354,11 +1514,11 @@ async function arreter(i: Instance): Promise<void> {
 }
 
 /** Arrête un processus après la génération en cours de son modèle (LIBERATION_MS au plus). */
-async function liberer(i: Instance, d: Demande): Promise<void> {
+async function liberer(i: Instance, d: Demande, a: Arret): Promise<void> {
   for (const fin = Date.now() + LIBERATION_MS; occupation(i) > 0 && Date.now() < fin; await sleep(200)) {
     if (d.signal?.aborted) throw new ErreurMoteur(499, 'Requête abandonnée en attendant la place pour son modèle.')
   }
-  await arreter(i)
+  await arreter(i, a)
 }
 
 /** Un processus de modèle géant ? Lancé hors de Lumen : d'après la taille de son modèle (sans plan de placement). */
@@ -1373,14 +1533,19 @@ async function estGros(m: Moteur, i: Instance): Promise<boolean> {
 /**
  * Fait de la place pour un modèle de `m` : les processus de l'autre moteur s'arrêtent (Strata ne sert que des géants) ;
  * un modèle géant tourne seul ; un petit arrête les géants, puis, tant que la somme ne tient pas dans le budget, le
- * processus le moins récemment utilisé (d'abord un qui ne génère pas ; sinon après sa génération en cours).
+ * processus le moins récemment utilisé (d'abord un qui ne génère pas et n'est pas épinglé ; sinon un qui ne génère pas ;
+ * sinon après sa génération en cours). `pour` : le modèle qui demande la place (journal).
  */
-async function faireDeLaPlace(m: Moteur, besoin: Besoin, memoire: ModeMemoire, d: Demande): Promise<void> {
-  for (const autre of MOTEURS) if (autre !== m) for (const v of await vivantes(autre)) if (!v.i.arret) await liberer(v.i, d)
+async function faireDeLaPlace(m: Moteur, besoin: Besoin, memoire: ModeMemoire, d: Demande, pour: string): Promise<void> {
+  const place = (texte = ''): Arret => ({ raison: 'place', texte: `déchargé pour faire de la place à « ${pour} »${texte}` })
+  for (const autre of MOTEURS) {
+    if (autre === m) continue
+    for (const v of await vivantes(autre)) if (!v.i.arret) await liberer(v.i, d, place(` (${m.nom})`))
+  }
   let restants: Instance[] = []
   for (const { i } of await vivantes(m)) {
     if (i.demarrage || i.arret) continue
-    if (besoin.gros || (await estGros(m, i))) await liberer(i, d)
+    if (besoin.gros || (await estGros(m, i))) await liberer(i, d, place(besoin.gros ? ', un modèle géant qui tourne seul' : ` : « ${i.modele} » est un modèle géant qui tourne seul`))
     else restants.push(i)
   }
   if (!restants.length) return
@@ -1390,11 +1555,11 @@ async function faireDeLaPlace(m: Moteur, besoin: Besoin, memoire: ModeMemoire, d
   const somme = () => restants.reduce((n, i) => n + (poids.get(i) ?? 0), 0)
   while (restants.length && somme() + besoin.octets > budget) {
     const parAge = [...restants].sort((a, b) => (usageDe(a)?.dernier ?? 0) - (usageDe(b)?.dernier ?? 0))
-    const victime = parAge.find((i) => occupation(i) === 0) ?? parAge[0]
-    console.log(
-      `[Lumen] « ${victime.modele ?? victime.url} » déchargé pour faire de la place (budget ${gio(budget)} : ${gio(somme())} chargés, ${gio(besoin.octets)} demandés).`,
-    )
-    await liberer(victime, d)
+    const libre = (i: Instance) => occupation(i) === 0
+    const victime = parAge.find((i) => libre(i) && !usageDe(i)?.epingle) ?? parAge.find(libre) ?? parAge[0]
+    const detail = `budget ${gio(budget)} : ${gio(somme())} chargés, ${gio(besoin.octets)} demandés`
+    console.log(`[Lumen] « ${victime.modele ?? victime.url} » déchargé pour faire de la place (${detail}).`)
+    await liberer(victime, d, place(` (${detail})`))
     restants = restants.filter((i) => i !== victime)
   }
 }
@@ -1429,8 +1594,15 @@ export async function assurer(m: Moteur, id: string, d: Demande = {}): Promise<s
     const k = (await m.connus()).find((x) => x.id === id)
     if (!k) throw new ErreurMoteur(404, `Modèle « ${id} » introuvable dans ${m.nom}`)
     const memoire = await lireMemoire()
+    // Impossible à démarrer (fichier disparu, préréglage périmé, moteur pas installé) : on le dit AVANT de faire de la
+    // place. Sinon le moteur en marche était arrêté pour rien (à chaque frappe, avec le préchauffage), puis le démarrage
+    // échouait : « le moteur se coupe tout seul »
+    if (!m.demarrage(k, memoire, Number(portDe(m.url)))) {
+      invaliderListe() // la liste du listeur (ou celle gardée sur disque) est périmée : relue à la prochaine demande
+      throw new ErreurMoteur(503, m.absent(k))
+    }
     const besoin = await besoinDe(m, k, memoire)
-    await faireDeLaPlace(m, besoin, memoire, d)
+    await faireDeLaPlace(m, besoin, memoire, d, id)
     await attendreCalibration(d)
     return (await demarrer(m, k, besoin, memoire)).url
   })
@@ -1523,7 +1695,7 @@ async function changerMemoireDe(m: Moteur, { i, s }: Vue, mode: ModeMemoire): Pr
     return { memoire: mode, redemarrage: false, note: `${m.nom} sert un modèle que Lumen ne trouve plus : il n'est pas redémarré. Le mode « ${mode} » servira à son prochain démarrage.` }
   }
   const besoin = { octets: i.prevu, gros: i.gros ?? true }
-  await arreter(i)
+  await arreter(i, { raison: 'memoire', texte: `redémarrage pour passer en mode mémoire « ${mode} »` })
   await attendreCalibration({})
   planifier(await demarrer(m, k, besoin, mode)) // arrêt pour inactivité, comme après sa dernière requête
   return { memoire: mode, redemarrage: true }
@@ -1560,16 +1732,21 @@ export async function changerMemoire(m: Moteur, mode: ModeMemoire): Promise<Chan
 
 /**
  * « Décharger » (keep_alive 0) : arrête le processus qui sert ce modèle (tous ceux du moteur sans `id`), même si Lumen
- * ne l'a pas lancé. Un seul processus pour ce moteur (Strata, notre moteur sur un seul port) : arrêté, comme avant.
+ * ne l'a pas lancé. Un seul processus pour ce moteur (Strata, notre moteur sur un seul port) : arrêté, comme avant. Le
+ * modèle n'est plus épinglé. `a` : la raison pour le journal (« Décharger » par défaut ; un modèle supprimé, par exemple).
  */
-export function decharger(m: Moteur, id?: string): Promise<void> {
+export function decharger(m: Moteur, id?: string, a: Arret = DECHARGE): Promise<void> {
+  if (id) usage(m, id).epingle = false
   return exclusif(async () => {
     for (const v of await vivantes(m)) {
       if (v.i.demarrage || v.i.arret) continue
-      if (unSeul(m) || !id || v.i.modele === id || (v.s.etat === 'pret' && v.s.ids.includes(id))) await arreter(v.i)
+      if (unSeul(m) || !id || v.i.modele === id || (v.s.etat === 'pret' && v.s.ids.includes(id))) await arreter(v.i, a)
     }
   })
 }
+
+/** Raison d'un déchargement pour un modèle supprimé (DELETE /lumen/api/delete). */
+export const SUPPRESSION: Arret = { raison: 'suppression', texte: 'modèle supprimé de la bibliothèque' }
 
 /** Le moteur sert-il ce modèle en ce moment (prêt avec lui, ou démarré par Lumen avec lui) ? */
 export async function sertMaintenant(m: Moteur, id: string): Promise<boolean> {
@@ -1600,23 +1777,39 @@ function annuler(i: Instance) {
   i.echeance = null
 }
 
-/** Arrêt de ce processus à `echeance`, si son modèle n'a pas servi d'ici là. */
+/** Arrêt de ce processus à `echeance`, si son modèle n'a pas servi d'ici là (et n'a pas été épinglé entre-temps). */
 function armer(i: Instance, echeance: number) {
   i.echeance = echeance
   i.minuteur = setTimeout(() => {
     void exclusif(async () => {
-      if (instances.get(i.cle) === i && i.lance && occupation(i) === 0 && i.echeance === echeance) await arreter(i)
+      const u = usageDe(i)
+      if (instances.get(i.cle) !== i || !i.lance || occupation(i) > 0 || i.echeance !== echeance || u?.epingle) return
+      const garde = u && u.garde >= 0 ? `${enDuree(u.garde)} sans requête` : 'sans requête'
+      await arreter(i, { raison: 'inactivite', texte: `inactivité (${garde}, keep_alive) : il redémarrera au prochain message` })
     }).catch(() => {})
   }, Math.max(0, echeance - Date.now()))
   i.minuteur.unref?.()
 }
 
-/** Programme l'arrêt d'un processus lancé par Lumen, keep_alive après la fin de la dernière requête à son modèle. */
+/**
+ * Programme l'arrêt d'un processus lancé par Lumen, keep_alive après la fin de la dernière requête à son modèle ; jamais
+ * pour un modèle épinglé (« Charger »).
+ */
 function planifier(i: Instance) {
   annuler(i)
   const u = usageDe(i)
-  if (!i.lance || i.demarrage || !u || u.enCours > 0 || u.garde < 0) return
+  if (!i.lance || i.demarrage || !u || u.enCours > 0 || u.garde < 0 || u.epingle) return
   armer(i, Date.now() + u.garde)
+}
+
+/**
+ * « Charger » dans Lumen ({"epingle": true} sur /api/generate) : ce modèle reste chargé quel que soit le keep_alive des
+ * requêtes suivantes (l'interface envoie « 30m » avec chaque message), jusqu'à « Décharger », la place faite à un autre
+ * modèle choisi ensuite, ou l'arrêt de Lumen. Une mort inattendue ne le désépingle pas : relancé, il reste épinglé.
+ */
+export function epingler(m: Moteur, id: string) {
+  usage(m, id).epingle = true
+  for (const i of instancesDe(m)) if (i.modele === id) annuler(i)
 }
 
 /** Une requête à ce modèle commence : pas d'arrêt pour inactivité tant qu'elle n'est pas finie. */
@@ -1638,11 +1831,11 @@ export function fin(m: Moteur, id: string, keepAlive: unknown) {
   for (const i of instancesDe(m)) if (i.modele === id) planifier(i)
 }
 
-/** Échéance affichée dans /api/ps : l'arrêt programmé de son processus, sinon jamais. */
+/** Échéance affichée dans /api/ps : l'arrêt programmé de son processus, sinon jamais (épinglé, ou lancé hors de Lumen). */
 export function echeance(m: Moteur, id: string): string {
   const i = instancesDe(m).find((x) => x.modele === id)
   const u = usage(m, id)
-  if (i?.lance && u.garde >= 0) {
+  if (i?.lance && u.garde >= 0 && !u.epingle) {
     if (i.echeance) return new Date(i.echeance).toISOString()
     if (u.enCours > 0) return new Date(Date.now() + u.garde).toISOString()
   }
@@ -1812,11 +2005,21 @@ for (const i of instances.values()) {
 
 // ---------- arrêt de Lumen
 
-/** Arrête, sans attendre, les processus que Lumen a lancés : sinon ils garderaient leur mémoire après lui. */
-function arretFinal() {
+/** Signal d'après le code de sortie de Lumen : nos poignées SIGINT et SIGHUP, et celle de Vite pour SIGTERM (128 + n°). */
+const SIGNAUX_SORTIE: Record<number, string> = { 129: 'SIGHUP', 130: 'SIGINT', 143: 'SIGTERM' }
+
+/**
+ * Arrête, sans attendre, les processus que Lumen a lancés : sinon ils garderaient leur mémoire après lui. Chacun est noté
+ * dans le journal de son moteur (« Lumen s'arrête », avec le signal reçu si on le connaît).
+ */
+function arretFinal(code?: number) {
+  const signal = code === undefined ? undefined : SIGNAUX_SORTIE[code]
+  const texte = `Lumen s'arrête${signal ? ` (${signal})` : code ? ` (code ${code})` : ''}`
   for (const i of instances.values()) {
     if (!i.lance) continue
     i.lance = false
+    i.arret = true
+    journaliser(moteurDe(i), `Lumen arrête ${nomInstance(moteurDe(i), i)} : ${texte}`)
     const c = moteurDe(i).arret(i)
     try {
       if (c) {
@@ -1837,7 +2040,7 @@ export function surveillerSortie() {
   G.arretFinal = arretFinal // configuration de Vite rechargée : le code le plus récent
   if (G.sortieB4) return
   G.sortieB4 = true
-  process.on('exit', () => G.arretFinal?.())
+  process.on('exit', (code) => G.arretFinal?.(code))
   // Une version précédente a déjà branché Ctrl-C et la fermeture du terminal : elle appelle process.exit, donc « exit »
   if (G.sortie) return
   G.sortie = true
