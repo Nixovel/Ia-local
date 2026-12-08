@@ -1,6 +1,6 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { depotMemoire, thinkModeOf, toast, useStore, type Attachment, type Conversation, type Message, type Project, type Stats, type ToolCall } from './store'
-import { draftOptions, isApiModel, isPcModel, isRemoteModel, ollama, type ApiMessage, type ApiToolCall, type ModelInfo } from './lib/ollama'
+import { draftOptions, isApiModel, isPcModel, isRemoteModel, ollama, type ApiMessage, type ApiToolCall, type ChatOptions, type ModelInfo, type OutilApi } from './lib/ollama'
 import { notifier } from './lib/notifications'
 import { formatCtx, isChatModel, prettyName, sameModel, supportsThinking, supportsTools, supportsVision } from './lib/models'
 import {
@@ -24,6 +24,11 @@ import { niveauReflexion, niveauSelonMode, NOTE_POUSSEE, plusHaut, thinkPour, ty
 import { useLabScreen } from './lib/labScreen'
 import { enqueue, takeQueue, type Queued } from './lib/queue'
 import { tokensOf } from './lib/jetons'
+import {
+  appliquerCorrections, blocsAVerifier, CONSIGNE_CODE, contientDuCode, demandeDeCode, echantillonnagePour, erreursDe, etatFinal, fichiersVerifies,
+  langageVerifiable, noteCorrection, noteFichierEcrit, texteErreur, verifierBlocs, type RapportVerif,
+} from './lib/verification'
+import { useVerif } from './lib/verifEtat'
 import {
   blocMemoire, creerSouvenir, devinerCategorie, donneeSensible, doublon, executerOutilMemoire, MEMOIRE_TOOL_NAMES, MEMOIRE_TOOLS, nettoyerTexte,
   noteAnnulations, souvenirsPour, type EffetMemoire, type Souvenir,
@@ -814,7 +819,9 @@ async function executeTools(convId: string, msgId: string, signal: AbortSignal) 
         : dyn ? await runCustomTool(call.name, call.args, cwd)
         : CLIENT_TOOLS.has(call.name) ? await runClientTool(call.name, call.args)
         : await callTool(call.name, call.args, cwd)
-      patch(call.id, { status: r.ok ? 'done' : 'error', output: r.output, ...(r.image ? { image: r.image } : {}), ...(r.page ? { page: r.page } : {}) })
+      // Fichier de code écrit (write_file, lab_write_file) : vérifié aussitôt, le modèle lit le résultat avec la sortie
+      const verif = r.ok && (call.name === 'write_file' || call.name === 'lab_write_file') ? await verifierFichierEcrit(call.args) : ''
+      patch(call.id, { status: r.ok ? 'done' : 'error', output: r.output + verif, ...(r.image ? { image: r.image } : {}), ...(r.page ? { page: r.page } : {}) })
       if (call.name === 'set_working_dir' && r.ok && r.cwd) {
         cwd = r.cwd
         useStore.getState().updateConversation(convId, { cwd })
@@ -822,6 +829,103 @@ async function executeTools(convId: string, msgId: string, signal: AbortSignal) 
     } catch (e) {
       patch(call.id, { status: 'error', output: `Pont de l'agent injoignable : ${(e as Error).message}` })
     }
+  }
+}
+
+// ---------- Vérification du code avant de le rendre (lib/verification.ts, agent/verif-code.ts) ----------
+/** Tours de correction au plus : au-delà, la réponse part avec les erreurs qui restent, affichées sous elle. */
+const TOURS_CORRECTION = 2
+
+/**
+ * Vérifie les fichiers de code d'une réponse finie (analyse statique par le pont, rien n'est exécuté). S'il y a des
+ * erreurs, elles repartent au modèle avec la réponse (même début de requête : le moteur reprend son cache), sans
+ * réflexion : il renvoie seulement les fichiers corrigés, qui remplacent les fautifs dans la réponse. Puis on revérifie,
+ * deux tours au plus. L'état (en cours, « Code vérifié », erreurs restantes) s'affiche sous la réponse (lib/verifEtat.ts).
+ * Un arrêt (bouton Arrêter) garde la dernière version complète ; un pont injoignable laisse partir la réponse telle quelle.
+ */
+async function verifierReponse(o: {
+  msgId: string
+  content: string
+  history: ApiMessage[]
+  model: string
+  info: ModelInfo | undefined
+  tools: OutilApi[]
+  options: ChatOptions
+  keepLoaded: boolean
+  signal: AbortSignal
+  patch: (p: Partial<Message>) => void
+  majContenu: (content: string) => void
+}) {
+  let content = o.content
+  let blocs = blocsAVerifier(content)
+  if (!blocs.length) return
+  const poser = useVerif.getState().poser
+  poser(o.msgId, { etat: 'verification', fichiers: blocs.length, corrections: 0, debut: Date.now() })
+  let rapport: RapportVerif
+  try {
+    rapport = await verifierBlocs(blocs)
+  } catch {
+    poser(o.msgId, null)
+    return
+  }
+  const trouvees = erreursDe(rapport).length
+  let corrections = 0
+  let verifie = content // le texte que décrit `rapport`
+  try {
+    while (erreursDe(rapport).length && corrections < TOURS_CORRECTION && !o.signal.aborted) {
+      const erreurs = erreursDe(rapport)
+      const fautifs = blocs.filter((_, i) => erreurs.some((e) => e.position === i))
+      poser(o.msgId, {
+        etat: 'correction', fichiers: fichiersVerifies(rapport), corrections, trouvees, restantes: erreurs.slice(0, 20).map(texteErreur), debut: Date.now(),
+      })
+      let reponse = ''
+      let appel = false
+      await ollama.chat(
+        {
+          model: o.model,
+          messages: [...o.history, { role: 'assistant', content }, { role: 'user', content: noteCorrection(rapport, blocs) }],
+          options: o.options,
+          ...(supportsThinking(o.info) ? { think: false } : {}),
+          ...(o.keepLoaded ? { keep_alive: -1 } : {}),
+          ...(o.tools.length ? { tools: o.tools } : {}),
+        },
+        (c) => {
+          reponse += c.message?.content ?? ''
+          if (c.message?.tool_calls?.length) appel = true
+        },
+        o.signal,
+      )
+      // Un appel d'outil au lieu des fichiers, ou rien d'utilisable : la réponse reste telle quelle
+      if (appel) break
+      const r = appliquerCorrections(content, fautifs, reponse)
+      if (!r.remplaces) break
+      corrections++
+      content = r.contenu
+      o.majContenu(content)
+      o.patch({ content })
+      blocs = blocsAVerifier(content)
+      rapport = await verifierBlocs(blocs)
+      verifie = content
+    }
+  } catch (e) {
+    // Arrêt, moteur ou pont en erreur : l'état affiché ne décrit que la version vérifiée
+    poser(o.msgId, verifie === content ? etatFinal(rapport, corrections, trouvees) : null)
+    if (o.signal.aborted || (e as Error).name === 'AbortError') throw e
+    return // moteur ou pont en erreur pendant la correction : la dernière version complète part
+  }
+  poser(o.msgId, etatFinal(rapport, corrections, trouvees))
+}
+
+/** Fichier écrit par l'agent : vérifié aussitôt, le résultat est ajouté à la sortie de l'outil (le modèle corrige lui-même). */
+async function verifierFichierEcrit(args: Record<string, unknown>): Promise<string> {
+  const chemin = typeof args.path === 'string' ? args.path : ''
+  const code = typeof args.content === 'string' ? args.content : ''
+  const langage = langageVerifiable('', chemin)
+  if (!langage || !code.trim()) return ''
+  try {
+    return noteFichierEcrit(await verifierBlocs([{ nom: chemin, langage, code, complet: true }]))
+  } catch {
+    return ''
   }
 }
 
@@ -889,12 +993,15 @@ async function promptSetup(
   if (calc) system = [system.trim(), calcSystemPrompt(etatCalcul!.isole)].filter(Boolean).join('\n\n')
   // Boîte à outils : l'IA peut fabriquer et réutiliser ses propres outils (« command » → mode Agent, « web » → Recherche Internet).
   if (agent || web) system = [system.trim(), toolboxSystemPrompt({ agent, web })].filter(Boolean).join('\n\n')
+  // Code : consigne courte (lib/verification.ts), toujours la même, quelle que soit la demande : le début du prompt reste
+  // identique d'un message à l'autre et le moteur garde sa lecture. Sans consigne, le moteur aurait mis celle de la fiche
+  // du modèle (agent/strata.ts) : on la garde, en tête
+  if (!system.trim() && info?.system) system = info.system
+  system = [system.trim(), CONSIGNE_CODE].filter(Boolean).join('\n\n')
   // Mémoire de l'utilisateur (lib/memoire.ts) : juste après les consignes fixes, toujours à la même place, texte identique
   // tant que la mémoire ne change pas. Ce qui suit (voix, projet, image, relais, résumé) peut changer sans la faire relire.
   const memoire = memoirePour(model, info)
   if (memoire.bloc) {
-    // Sans consigne, le moteur aurait mis celle de la fiche du modèle (agent/strata.ts) : on la garde, en tête
-    if (!system.trim() && info?.system) system = info.system
     const souvenirs = memoireFigee ?? souvenirsPour(Object.values(s.souvenirs), conv)
     system = [system.trim(), blocMemoire(souvenirs, { outils: memoire.outils }).texte].filter(Boolean).join('\n\n')
   }
@@ -1149,7 +1256,13 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
   const prev = conv.messages[conv.messages.length - 1]
   // Réflexion : niveau jugé sur ce message (« t'en es où ? » : vite), et sur la tâche pour les étapes suivantes de l'agent ;
   // le réglage de l'utilisateur (toujours / jamais) et « répondre sans réfléchir » (opts.think) passent avant
-  const jugeAuto = plusHaut(jugerMessage(lastUser).niveau, prev?.role === 'assistant' ? jugerMessage(task).niveau : 'aucune')
+  // Code (lib/verification.ts) : d'après la demande, ses fichiers, ou la réponse précédente qui contenait du code (« ajoute
+  // une commande !ban ») ; réflexion au moins moyenne et réglages d'échantillonnage du code
+  const iTask = task ? conv.messages.indexOf(task) : -1
+  const avant = iTask > 0 ? conv.messages.slice(0, iTask).findLast((m) => m.role === 'assistant' && m.content.trim()) : undefined
+  const code = !!task && demandeDeCode(task.content, { fichiers: nomsFichiers(task.attachments), precedentAvecCode: contientDuCode(avant?.content) })
+  const echantillonnage = echantillonnagePour(settings, s.defaultsFor(model), code)
+  const jugeAuto = plusHaut(plusHaut(jugerMessage(lastUser).niveau, prev?.role === 'assistant' ? jugerMessage(task).niveau : 'aucune'), code ? 'moyenne' : 'aucune')
   const niveau: NiveauReflexion =
     opts?.think === false ? 'aucune' : opts?.think === true ? plusHaut('moyenne', jugeAuto) : niveauSelonMode(thinkModeOf(settings.think), jugeAuto)
   const think = thinkPour(niveau, isApiModel(model))
@@ -1291,18 +1404,20 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
 
   // Tête MTP du modèle, s'il en a une (Qwen3.8 par exemple) : génération environ 2 fois plus rapide
   const draft = await draftOptions(model)
+  const options = (): ChatOptions => ({
+    temperature: echantillonnage.temperature,
+    top_p: echantillonnage.top_p,
+    ...(echantillonnage.top_k !== undefined ? { top_k: echantillonnage.top_k } : {}),
+    repeat_penalty: settings.repeat_penalty,
+    num_ctx: numCtx,
+    ...draft,
+  })
   const request = (messages: ApiMessage[]) =>
     ollama.chat(
       {
         model,
         messages,
-        options: {
-          temperature: settings.temperature,
-          top_p: settings.top_p,
-          repeat_penalty: settings.repeat_penalty,
-          num_ctx: numCtx,
-          ...draft,
-        },
+        options: options(),
         ...(supportsThinking(info) ? { think } : {}),
         ...(settings.keepLoaded ? { keep_alive: -1 } : {}),
         ...(tools.length ? { tools } : {}),
@@ -1398,6 +1513,16 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
         calls = parsed.calls.map((c) => ({ id: uid(), name: c.name, args: c.args, status: 'pending' as const }))
         content = parsed.cleaned
       }
+    }
+
+    // Réponse finale avec du code : vérifiée avant d'être rendue (le message reste « en cours » jusque-là) ; les erreurs
+    // trouvées repartent au modèle, qui corrige (2 tours au plus). Pas en conversation vocale (la réponse est déjà lue).
+    if (!calls.length && !cutByLength && !voiceActive() && content.includes('```')) {
+      patch({ content, thinking: thinking || undefined, thinkingSeconds: thinkingSeconds() })
+      await verifierReponse({
+        msgId: assistant.id, content, history, model, info, tools, options: options(), keepLoaded: settings.keepLoaded, signal, patch,
+        majContenu: (c) => (content = c),
+      })
     }
 
     patch({

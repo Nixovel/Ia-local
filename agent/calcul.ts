@@ -466,6 +466,19 @@ export async function calculer(a: Record<string, unknown>): Promise<{ ok: boolea
   return { ok, output: parts.join('\n\n') }
 }
 
+/**
+ * Programme de Lumen lui-même (pas du modèle), lancé dans le même bac à sable et avec les mêmes limites que « Calculer » :
+ * l'analyse statique du code (agent/verif-code.ts) y lit le code produit par le modèle comme une simple donnée, sans
+ * jamais l'exécuter. Sans Python : ok false et la raison dans stderr.
+ */
+export async function executerAnalyse(programme: string, delaiS = 15): Promise<{ ok: boolean; stdout: string; stderr: string; python: string | null }> {
+  etat ??= determinerEtat()
+  const { etat: e, py } = await etat
+  if (!py) return { ok: false, stdout: '', stderr: e.raison, python: null }
+  const r = await lancer(py, programme, { delaiS, moyen: e.moyen })
+  return { ok: r.code === 0 && !r.arret, stdout: r.stdout, stderr: r.stderr, python: py.version }
+}
+
 /** Pour les tests (scripts/test-calcul.mjs) : exécution brute avec une mémoire maximale donnée, et l'état complet. */
 export async function _pourTests(code: string, o: { delaiS?: number; memoire?: number } = {}) {
   etat ??= determinerEtat()

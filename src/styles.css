@@ -336,6 +336,19 @@ svg.lucide-loader-circle { animation: spin 0.9s linear infinite; }
 }
 .msg-error > span { flex: 1; }
 .msg-stopped { display: flex; align-items: center; gap: 8px; margin-top: -6px; }
+/* Vérification du code d'une réponse (Message.tsx, VerifCode) : une ligne discrète */
+.verif-code { display: flex; flex-direction: column; gap: 4px; margin-top: -6px; font-size: 12px; color: var(--text-tertiary); }
+.verif-code:not(.is-err) { flex-direction: row; align-items: center; gap: 6px; }
+.verif-code.is-ok svg { color: var(--success); }
+.verif-code.is-err > button {
+  display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; padding: 0; border: 0; background: none;
+  color: var(--text-secondary); font: inherit; cursor: pointer;
+}
+.verif-code.is-err > button svg:first-child { color: var(--danger); }
+.verif-code.is-err .chev { transition: transform 0.15s; }
+.verif-code.is-err.is-open .chev { transform: rotate(180deg); }
+.verif-code ul { margin: 0; padding: 6px 10px 6px 26px; border-radius: 8px; background: var(--bg-surface); color: var(--text-secondary); line-height: 18px; }
+.verif-spin { animation: spin 0.9s linear infinite; }
 .msg-overflow {
   display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 12px;
   background: var(--bg-surface); box-shadow: inset 0 0 0 1px var(--accent-border);

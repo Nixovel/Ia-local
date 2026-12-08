@@ -78,6 +78,8 @@ export type ApiMessage = {
 export type ChatOptions = {
   temperature?: number
   top_p?: number
+  /** Réglages du code (lib/verification.ts) : 20, comme le recommande Qwen ; le moteur de Lumen le lit. */
+  top_k?: number
   repeat_penalty?: number
   num_ctx?: number
   /** Décodage spéculatif MTP : tokens proposés par la tête intégrée au modèle, puis vérifiés par lui. */

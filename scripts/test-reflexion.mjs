@@ -99,6 +99,12 @@ const CAS = [
   ['Je veux apprendre le piano, par où commencer ?', 'moyenne'],
   ["Écris un script Python qui calcule la moyenne d'une liste", 'moyenne'],
   ['Combien font 7 × 8 ?', 'moyenne'],
+  // Code à écrire sans langage nommé : la réflexion doit s'activer (le « bot » au lieu de « client » venait d'une réponse sans réflexion)
+  ['Crée un bot Discord qui répond à !ping', 'moyenne'],
+  ['Fais-moi un bot discord', 'moyenne'],
+  ['Écris un bot discord.js avec une commande /ping', 'moyenne'],
+  ['fais un site web pour mon resto', 'moyenne'],
+  ['crée une API REST', 'moyenne'],
   ['Quelles sont les preuves du réchauffement climatique ?', 'aucune'],
 
   // ----- poussée : calcul, comptage, dates, logique, débogage, code complexe, planification, image à lire

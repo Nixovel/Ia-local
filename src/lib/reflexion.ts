@@ -123,6 +123,9 @@ const CODE_PETIT = mots([
   'code', 'fonction', 'function', 'script', 'programme', 'regex', 'expression reguliere', 'requete sql', 'sql', 'python', 'javascript', 'typescript', 'java',
   'c\\+\\+', 'rust', 'golang', 'bash', 'shell', 'powershell', 'html', 'css', 'json', 'yaml', 'classe', 'methode', 'boucle', 'one-liner', 'snippet',
   'class', 'method', 'loop', 'array', 'tableau en', 'liste en', 'commande (?:linux|git|terminal)', 'git',
+  // Bibliothèques et cadres courants : « un bot discord.js », « une app Flask », « mon composant React »
+  'discord(?:\\.py|\\.js)?', 'telegram', 'node(?:\\.?js)?', 'npm', 'pip', 'react', 'vue(?:\\.js)?', 'svelte', 'angular', 'flask', 'django', 'fastapi',
+  'express(?:\\.js)?', 'api rest', 'rest api', 'endpoints?', 'package\\.json',
 ])
 // Pure politesse : « merci », « salut », « ok » — même avec un mot comme « explication » (« merci pour l'explication »)
 const SOCIAL =
@@ -176,7 +179,8 @@ export function niveauReflexion(texte: string, pj: { images?: number; fichiers?:
     return { niveau: 'aucune', raison: 'conversation' }
 
   // ----- moyenne
-  if (code > 0 || CODE_PETIT.test(sans)) return { niveau: 'moyenne', raison: 'code' }
+  // « Crée un bot Discord qui répond à !ping », « fais un site web pour mon resto » : du code à écrire, même sans langage nommé
+  if (code > 0 || CODE_PETIT.test(sans) || (VERBE_CREER.test(t) && GROS_PROJET.test(t))) return { niveau: 'moyenne', raison: 'code' }
   if (EXPLICATION.test(sans)) return { niveau: 'moyenne', raison: 'explication' }
   if (REDACTION.test(sans)) return { niveau: 'moyenne', raison: 'rédaction' }
   if (images) return { niveau: 'moyenne', raison: 'image' }

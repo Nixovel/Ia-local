@@ -25,6 +25,7 @@ import { routeVoirPage } from './navigateur'
 import { BIBLIOTHEQUE, enClair, lumenInstalle, MOTEUR_PY, placeLibre } from './bibliotheque'
 import { routeDonnees } from './donnees'
 import { calculer, etatCalcul } from './calcul'
+import { verifierCode } from './verif-code'
 
 const TOKEN = randomBytes(24).toString('hex')
 const MAX_OUT = 20_000
@@ -515,6 +516,12 @@ const handler: Connect.NextHandleFunction = async (req, res, next) => {
     if (req.url === '/agent/calcul' && req.method === 'GET') {
       if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })
       return send(res, 200, await etatCalcul())
+    }
+    // Vérification du code écrit par le modèle, avant de le rendre (agent/verif-code.ts) : analyse statique, rien n'est exécuté
+    if (req.url === '/agent/verifier' && req.method === 'POST') {
+      if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })
+      const body = (await readBody(req)) as { fichiers?: unknown }
+      return send(res, 200, await verifierCode(body.fichiers))
     }
     if (req.url === '/agent/usage' && req.method === 'GET') {
       if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })
