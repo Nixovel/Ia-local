@@ -1333,3 +1333,7 @@ html.lumen-redim iframe { pointer-events: none; }
 /* Barre d'un dessin SVG : avec le bouton « Aperçu », elle passe à la ligne plutôt que d'écraser la taille */
 .svgimg-bar { flex-wrap: wrap; row-gap: 4px; }
 .svgimg-bar > .mono-sm { white-space: nowrap; }
+
+/* Menu de la puce Réflexion (Composer) : niveaux Auto, Sans, Rapide, Moyenne, Poussée */
+.composer-bar .think-anchor { flex-shrink: 0; min-width: auto; }
+.think-menu { width: 300px; }

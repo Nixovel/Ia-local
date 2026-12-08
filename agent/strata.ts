@@ -88,6 +88,7 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import { BIBLIOTHEQUE, demarrerReprises, enClair, ErreurBibliotheque, etatReprise, lumenInstalle, MOTEUR_DIR, reprendreOllama, supprimer, type Entree } from './bibliotheque'
 import {
+  adresseServant,
   assurer,
   bibliothequeLumen,
   changerMemoire,
@@ -145,6 +146,13 @@ type RequeteApi = {
   prompt?: string
   /** /api/generate (charger) : chargé par l'utilisateur (« Charger »), gardé jusqu'à « Décharger » (agent/moteurs.ts, epingler). */
   epingle?: boolean
+  /**
+   * Plafond de réflexion (src/lib/reflexion.ts) : passé `max` jetons de réflexion, le moteur de Lumen écrit `fin` dans la
+   * réflexion et la referme ; le modèle répond à la suite (reflexion_max, reflexion_fin du moteur). Moteur de Lumen seulement.
+   */
+  lumen_reflexion?: { max?: unknown; fin?: unknown }
+  /** /api/conclure (« Répondre directement ») : phrase écrite dans la réflexion avant de la refermer. */
+  texte?: unknown
 }
 
 type OpenAIToolCall = { index?: number; id?: string; function?: { name?: string; arguments?: string } }
@@ -305,7 +313,40 @@ function contenuAvecImages(msg: MessageApi): string | Obj[] {
  * Requête de l'interface → requête OpenAI pour le processus qui sert `id` (le modèle lui-même, ou celui qu'un alias double) ;
  * `connu` : ce qu'on sait du modèle demandé (ses réglages par défaut et sa consigne, voir l'en-tête).
  */
-function toOpenAI(id: string, body: RequeteApi, connu: Connu | null = null): Obj {
+/** Plafond de réflexion demandé, nettoyé : 64 à 65 536 jetons, phrase de fin de 400 caractères au plus. */
+function plafondReflexion(v: RequeteApi['lumen_reflexion']): Obj {
+  const max = Number(v?.max)
+  if (!Number.isFinite(max) || max < 64) return {}
+  const fin = typeof v?.fin === 'string' ? v.fin.slice(0, 400) : ''
+  return { reflexion_max: Math.min(65_536, Math.round(max)), ...(fin ? { reflexion_fin: fin } : {}) }
+}
+
+/**
+ * « Répondre directement » : demande au processus qui sert `id` de refermer tout de suite la réflexion de la réponse en
+ * cours (POST /lumen/conclure du moteur de Lumen). Jamais d'erreur : {applique: false} si le moteur ne sait pas le faire
+ * (ancienne version, Strata), si le modèle n'est pas chargé ou si rien ne réfléchit ; l'interface coupe alors la requête
+ * et reprend avec le brouillon (src/chat.ts).
+ */
+async function conclure(m: Moteur, res: ServerResponse, body: RequeteApi, id: string) {
+  if (m.cle !== 'lumen') return send(res, 200, { applique: false })
+  const adresse = await adresseServant(m, id).catch(() => null)
+  if (!adresse) return send(res, 200, { applique: false })
+  const texte = typeof body.texte === 'string' ? body.texte.slice(0, 400) : ''
+  try {
+    const r = await fetch(`${adresse}/lumen/conclure`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(texte ? { texte } : {}),
+      signal: AbortSignal.timeout(4000),
+    })
+    const j = r.ok ? ((await r.json()) as Obj) : {}
+    return send(res, 200, { applique: j.applique === true })
+  } catch {
+    return send(res, 200, { applique: false })
+  }
+}
+
+function toOpenAI(id: string, body: RequeteApi, connu: Connu | null = null, lumen = false): Obj {
   const messages: Obj[] = []
   // Consigne de la fiche, comme le SYSTEM d'un Modelfile : seulement si la requête n'en donne pas
   if (connu?.system && !(body.messages ?? []).some((x) => x.role === 'system')) messages.push({ role: 'system', content: connu.system })
@@ -369,6 +410,8 @@ function toOpenAI(id: string, body: RequeteApi, connu: Connu | null = null): Obj
     ...(o.seed !== undefined ? { seed: o.seed } : {}),
     ...(o.stop?.length ? { stop: o.stop } : {}),
     ...(body.tools?.length ? { tools: body.tools } : {}),
+    // Plafond de réflexion : moteur de Lumen seulement (un autre serveur pourrait refuser ces champs)
+    ...(lumen && body.think !== false ? plafondReflexion(body.lumen_reflexion) : {}),
     chat_template_kwargs: kwargs,
   }
 }
@@ -498,7 +541,7 @@ async function chat(m: Moteur, req: IncomingMessage, res: ServerResponse, body: 
     let upstream: Response
     try {
       // Sans délai : une longue lecture de prompt (plusieurs minutes) n'est pas une panne (voir posterAuMoteur)
-      upstream = await posterAuMoteur(`${adresse}/v1/chat/completions`, toOpenAI(id, body, r.connu), ctl.signal)
+      upstream = await posterAuMoteur(`${adresse}/v1/chat/completions`, toOpenAI(id, body, r.connu, m.cle === 'lumen'), ctl.signal)
     } catch {
       if (!ctl.signal.aborted) send(res, 502, { error: await perdu(m, id, `ne répond pas (${adresse})`) })
       return
@@ -725,6 +768,9 @@ async function handler(m: Moteur, req: Connect.IncomingMessage, res: ServerRespo
     const id = r.id
 
     if (url === '/api/chat') return await chat(m, req, res, body, r)
+
+    // « Répondre directement » : la réflexion en cours se referme et la réponse s'écrit à la suite (voir conclure)
+    if (url === '/api/conclure') return await conclure(m, res, body, id)
 
     // Plongements (modèle d'embeddings) : relayés tels quels au processus du modèle
     if (url === '/api/embed' || url === '/api/embeddings') return await embed(m, res, body, id)

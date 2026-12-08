@@ -966,6 +966,11 @@ const sertId = (m: Moteur, v: Vue, id: string) =>
 
 const servant = async (m: Moteur, id: string): Promise<Instance | null> => (await vivantes(m)).find((v) => sertId(m, v, id))?.i ?? null
 
+/** Adresse du processus qui sert `id` en ce moment, sans rien démarrer (« Répondre directement » : agent/strata.ts). */
+export async function adresseServant(m: Moteur, id: string): Promise<string | null> {
+  return (await servant(m, id))?.url ?? null
+}
+
 const fichiers = new Map<string, { size: number; modified: string }>()
 
 /** Taille sur disque du modèle : tous les morceaux « …-0000N-of-0000M.gguf » de son fichier principal. */

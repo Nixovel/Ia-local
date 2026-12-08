@@ -1,6 +1,6 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUp, AudioLines, BookmarkPlus, Bot, Brain, ChevronDown, Clock, FileCode, FlaskConical, Folder, Globe, Lightbulb, Paperclip, ScanLine, ShieldCheck, ShieldOff, Square, TriangleExclamationPoint, X } from 'lucide-react'
+import { ArrowUp, AudioLines, BookmarkPlus, Bot, Brain, Check, ChevronDown, Clock, FileCode, FlaskConical, Folder, Globe, Lightbulb, Paperclip, ScanLine, ShieldCheck, ShieldOff, Square, TriangleExclamationPoint, X } from 'lucide-react'
 import { agentInfo } from '../lib/agent'
 import { detectTask, strengthInfo, suggestModel } from '../lib/strengths'
 import { thinkModeOf, toast, useStore, type ThinkMode } from '../store'
@@ -12,16 +12,28 @@ import { startConversation } from '../voice/conversation'
 import { prettyName, supportsThinking, supportsTools, supportsVision } from '../lib/models'
 import { formatBytes } from '../lib/format'
 import { LIBELLE_NIVEAU, niveauSelonMode } from '../lib/reflexion'
-import { IconButton, StatusDot } from './ui'
+import { IconButton, StatusDot, useClickOutside } from './ui'
 import { ModelPicker } from './ModelPicker'
 
-const NEXT_THINK: Record<ThinkMode, ThinkMode> = { auto: 'on', on: 'off', off: 'auto' }
-const THINK_LABEL: Record<ThinkMode, string> = { auto: 'Réflexion auto', on: 'Réflexion', off: 'Sans réflexion' }
-const THINK_HINT: Record<ThinkMode, string> = {
-  auto: 'Auto : Lumen juge chaque demande et choisit le niveau de réflexion (aucune, moyenne, poussée). Cliquer pour toujours réfléchir.',
-  on: 'Le modèle réfléchit avant chaque réponse. Cliquer pour désactiver.',
-  off: 'Réponses directes, sans réflexion. Cliquer pour revenir en auto.',
+const THINK_LABEL: Record<ThinkMode, string> = {
+  auto: 'Réflexion auto', on: 'Réflexion', off: 'Sans réflexion', rapide: 'Réflexion rapide', moyenne: 'Réflexion moyenne', poussee: 'Réflexion poussée',
 }
+const THINK_HINT: Record<ThinkMode, string> = {
+  auto: 'Auto : Lumen juge chaque demande et choisit le niveau de réflexion (aucune, rapide, moyenne, poussée).',
+  on: 'Toujours : le modèle réfléchit avant chaque réponse, au moins moyennement.',
+  off: 'Réponses directes, sans réflexion.',
+  rapide: 'Rapide : quelques lignes de réflexion, puis la réponse.',
+  moyenne: 'Moyenne : réflexion le temps qu’il faut, plafonnée.',
+  poussee: 'Poussée : réflexion approfondie avec vérification du résultat (la plus lente).',
+}
+/** Menu de la puce : Auto, Sans, puis les niveaux choisis à la main (ils passent avant le jugement automatique). */
+const THINK_MENU: { id: ThinkMode; label: string; hint: string }[] = [
+  { id: 'auto', label: 'Auto', hint: 'Lumen choisit selon la demande, puis selon chaque étape de l’agent' },
+  { id: 'off', label: 'Sans réflexion', hint: 'Réponse immédiate' },
+  { id: 'rapide', label: 'Rapide', hint: 'Quelques lignes de réflexion (≈ 1 000 jetons au plus)' },
+  { id: 'moyenne', label: 'Moyenne', hint: 'Le temps qu’il faut (≈ 3 000 jetons au plus)' },
+  { id: 'poussee', label: 'Poussée', hint: 'Approfondie et vérifiée (≈ 8 000 jetons au plus)' },
+]
 
 function autosize(ta: HTMLTextAreaElement | null) {
   if (!ta) return
@@ -52,6 +64,9 @@ export function Composer({ placeholder, autoFocus }: { placeholder: string; auto
   const cwdLabel = cwdShown ? (cwdShown === home ? '~' : cwdShown.replace(home, '~').split('/').slice(-2).join('/')) : ''
 
   const [picker, setPicker] = useState(false)
+  const [thinkMenu, setThinkMenu] = useState(false)
+  const thinkRef = useRef<HTMLDivElement>(null)
+  useClickOutside(thinkRef, () => setThinkMenu(false), thinkMenu)
   const taRef = useRef<HTMLTextAreaElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const info = models.find((m) => m.name === selected)
@@ -99,7 +114,8 @@ export function Composer({ placeholder, autoFocus }: { placeholder: string; auto
   const autoAgent = autoTools && tools && !agentMode && intent.action
   const autoWeb = autoTools && tools && !webSearch && intent.web
   const autoLab = autoTools && tools && !labMode && intent.lab
-  // Niveau qui partira avec ce brouillon (le réglage passe avant : « toujours » au moins moyen, « jamais » aucun)
+  // Niveau qui partira avec ce brouillon (le réglage passe avant : « toujours » au moins moyen, « jamais » aucun, un
+  // niveau choisi à la main tel quel)
   const niveau = intent.reflexion ? niveauSelonMode(think, intent.reflexion.niveau) : null
   const autoThink = think === 'auto' && !!niveau && niveau !== 'aucune'
   // Option « activer tout seul » coupée : on propose seulement d'activer l'Agent
@@ -342,27 +358,58 @@ export function Composer({ placeholder, autoFocus }: { placeholder: string; auto
           </button>
         )}
         {supportsThinking(info) && (
-          <button
-            type="button"
-            className={`toggle-chip is-${think}${autoThink ? ' will-on' : ''}`}
-            onClick={() => updateSettings(selected, { think: NEXT_THINK[think] })}
-            title={
-              think === 'auto' && niveau && intent.reflexion
-                ? niveau === 'aucune'
-                  ? `Demande simple (${intent.reflexion.raison}) : réponse directe, sans réflexion. Cliquer pour toujours réfléchir.`
-                  : `${niveau === 'poussee' ? 'Demande difficile' : 'Demande à réfléchir'} (${intent.reflexion.raison}) : réflexion ${LIBELLE_NIVEAU[niveau]}${niveau === 'poussee' ? ', avec vérification du résultat' : ''}. Cliquer pour toujours réfléchir.`
-                : THINK_HINT[think]
-            }
-          >
-            <Brain size={14} strokeWidth={1.6} />
-            {THINK_LABEL[think]}
-            {/* Niveau choisi par Lumen pour ce brouillon, discret : « · moyenne », « · poussée » */}
-            {think !== 'off' && niveau && niveau !== 'aucune' && (
-              <span className={`think-level lvl-${niveau}`} aria-label={`niveau ${LIBELLE_NIVEAU[niveau]}`}>
-                · {LIBELLE_NIVEAU[niveau]}
-              </span>
+          <div className="picker-anchor think-anchor" ref={thinkRef}>
+            <button
+              type="button"
+              className={`toggle-chip is-${think === 'auto' || think === 'off' ? think : 'on'}${autoThink ? ' will-on' : ''}`}
+              onClick={() => setThinkMenu((v) => !v)}
+              aria-haspopup="menu"
+              aria-expanded={thinkMenu}
+              title={
+                (think === 'auto' && niveau && intent.reflexion
+                  ? niveau === 'aucune'
+                    ? `Demande simple (${intent.reflexion.raison}) : réponse directe, sans réflexion.`
+                    : `${niveau === 'poussee' ? 'Demande difficile' : 'Demande à réfléchir'} (${intent.reflexion.raison}) : réflexion ${LIBELLE_NIVEAU[niveau]}${niveau === 'poussee' ? ', avec vérification du résultat' : ''}.`
+                  : THINK_HINT[think]) + ' Cliquer pour choisir le niveau.'
+              }
+            >
+              <Brain size={14} strokeWidth={1.6} />
+              {THINK_LABEL[think]}
+              {/* Niveau choisi par Lumen pour ce brouillon, discret : « · rapide », « · poussée » */}
+              {(think === 'auto' || think === 'on') && niveau && niveau !== 'aucune' && (
+                <span className={`think-level lvl-${niveau}`} aria-label={`niveau ${LIBELLE_NIVEAU[niveau]}`}>
+                  · {LIBELLE_NIVEAU[niveau]}
+                </span>
+              )}
+            </button>
+            {thinkMenu && (
+              <div className="popover up think-menu" role="menu">
+                <div className="mp-group overline">Réflexion</div>
+                <div className="mp-list">
+                  {[...THINK_MENU, ...(think === 'on' ? [{ id: 'on' as const, label: 'Toujours', hint: 'Au moins moyenne (ancien réglage)' }] : [])].map((o) => (
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={think === o.id}
+                      key={o.id}
+                      className={`mp-row${think === o.id ? ' is-selected' : ''}`}
+                      onClick={() => {
+                        updateSettings(selected, { think: o.id })
+                        setThinkMenu(false)
+                      }}
+                    >
+                      <Brain size={14} strokeWidth={1.6} className="muted" />
+                      <span className="mp-text">
+                        <span className="label-sm">{o.label}</span>
+                        <span className="caption muted">{o.hint}</span>
+                      </span>
+                      {think === o.id && <Check size={14} className="accent" />}
+                    </button>
+                  ))}
+                </div>
+              </div>
             )}
-          </button>
+          </div>
         )}
         <span className="vdivider" />
         <div className="picker-anchor">

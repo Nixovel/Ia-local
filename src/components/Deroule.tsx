@@ -219,12 +219,12 @@ export function Deroule({ demande, etapes, enCours }: { demande: Message; etapes
  * l'utilisateur (ceux écrits pendant qu'elle travaillait font partie du tour). null si le tour ne se sert d'aucun outil.
  */
 export function etapesDuTour(messages: Message[], i: number): Message[] | null {
-  if (messages[i]?.role !== 'user' || messages[i].midTurn) return null
+  if (messages[i]?.role !== 'user' || messages[i].midTurn || messages[i].relance) return null
   const etapes: Message[] = []
   for (let j = i + 1; j < messages.length; j++) {
     const m = messages[j]
     if (m.role === 'user') {
-      if (m.midTurn) continue
+      if (m.midTurn || m.relance) continue
       break
     }
     etapes.push(m)

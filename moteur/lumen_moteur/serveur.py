@@ -31,6 +31,14 @@ d'après l'en-tête GGUF), qui donne aussi les jetons d'arrêt et les réglages 
 Réflexion : chat_template_kwargs.enable_thinking (booléen) et reasoning_effort (niveau), comme les envoie
 agent/strata.ts ; à défaut, « think » (booléen ou niveau, comme chez Ollama). L'analyseur les traduit dans les
 variables que son gabarit comprend.
+Plafond de réflexion (propre à Lumen, src/lib/reflexion.ts) : « reflexion_max » (jetons) et « reflexion_fin » (phrase).
+Passé reflexion_max jetons de réflexion, le moteur écrit la phrase dans la réflexion, la referme (jeton « </think »
+de la famille : Analyseur.fin_reflexion) et le modèle continue : il écrit sa réponse à la suite, dans la MÊME génération,
+tout son brouillon en tête (rien n'est relu). POST /lumen/conclure {"texte"?} fait de même tout de suite pour la
+génération en cours (« Répondre directement ») → {"applique": bool} (false : rien ne réfléchit, ou famille sans jeton
+de fin de réflexion, ou générateur sans injection : faux générateur des tests). /props annonce « lumen_reflexion ».
+Les jetons imposés passent par le générateur (generer(…, injection=…)) : ils sont lus d'un coup, comme un petit
+morceau de prompt, puis la génération reprend après eux.
 Prompt plus long que le contexte : erreur 400 « … exceeds the available context size … » (libellé de llama-server,
 que src/chat.ts reconnaît), avant toute réponse, même en flux.
 
@@ -103,6 +111,18 @@ def _reflexion_demandee(corps: dict, kw: dict) -> tuple[bool | None, str | None]
         elif isinstance(think, str) and think.strip():
             reflexion, niveau = True, think.strip()
     return reflexion, niveau
+
+
+def _plafond_reflexion(corps: dict) -> tuple[int | None, str]:
+    """(reflexion_max, reflexion_fin) demandés (voir l'en-tête) ; (None, "") sans plafond. Un plafond illisible ou
+    inférieur à 1 est ignoré (la requête n'est pas refusée pour si peu)."""
+    v = corps.get("reflexion_max")
+    try:
+        n = None if v is None or isinstance(v, bool) else int(v)
+    except (TypeError, ValueError):
+        n = None
+    fin = corps.get("reflexion_fin")
+    return (n if n and n > 0 else None), (fin.strip()[:400] if isinstance(fin, str) else "")
 
 
 def _brouillon_demande(corps: dict) -> int | None:
@@ -312,6 +332,8 @@ class Serveur:
         self.analyseur = analyseur or outils_appel.analyseur(meta, tok)
         self.arret = self.analyseur.arrets
         self._verrou = threading.Lock()                 # une génération à la fois
+        # Génération en cours (plafond de réflexion, /lumen/conclure) : découpeur, phrase à écrire avant de refermer
+        self._en_cours: dict | None = None
 
     # Réponse de /props : ce que lit agent/strata.ts (gabarit, fichier, capacités)
     def props(self) -> dict:
@@ -338,6 +360,8 @@ class Serveur:
             # Cache d'experts (places, réussites, lectures sur le SSD) : mesures et diagnostic
             "lumen_cache": self._stats_cache(),
             # Prédiction multi-jetons (lot M1) : tête chargée, active, taux d'acceptation, n du brouillon
+            # Plafond de réflexion et « Répondre directement » (voir l'en-tête) : possibles avec ce modèle ?
+            "lumen_reflexion": {"plafond": self._peut_refermer(), "conclure": self._peut_refermer()},
             "lumen_mtp": self.gen.etat_mtp() if hasattr(self.gen, "etat_mtp") else {"disponible": False,
                                                                                     "actif": False},
             # Plan de placement (placement.Plan.vers_dict, lot P3 : F-ggml avec une carte) ; Lumen en tire size_vram
@@ -422,7 +446,34 @@ class Serveur:
             temperature=float(corps.get("temperature", 0.6)), top_p=float(corps.get("top_p", 0.95)),
             top_k=int(corps.get("top_k", 20)), graine=corps.get("seed"), brouillon=_brouillon_demande(corps),
         )
-        return self._produire(ids, max_jetons, ech, self.analyseur.decoupeur(prompt, outils), images)
+        return self._produire(ids, max_jetons, ech, self.analyseur.decoupeur(prompt, outils), images,
+                              plafond=_plafond_reflexion(corps))
+
+    # ---------- plafond de réflexion, « Répondre directement » (voir l'en-tête)
+
+    FIN_PLAFOND = "Temps de réflexion écoulé : je m'appuie sur ce que j'ai déjà décidé et je réponds maintenant."
+    FIN_CONCLURE = "On me demande de répondre tout de suite : je m'appuie sur ce que j'ai déjà décidé et je réponds maintenant."
+
+    def _peut_refermer(self) -> bool:
+        return self.analyseur.fin_reflexion() is not None and bool(getattr(self.gen, "injection", False))
+
+    def _fermeture(self, phrase: str) -> list[int]:
+        """Jetons imposés pour refermer la réflexion : la phrase (sans jetons spéciaux : elle vient d'une requête), le jeton
+        de fin de réflexion, puis la ligne vide que le gabarit met avant la réponse."""
+        return (self.tok.encoder("\n\n" + phrase.strip() + "\n", speciaux=False) + [self.analyseur.fin_reflexion()]
+                + self.tok.encoder("\n\n", speciaux=False))
+
+    def conclure(self, texte: str | None = None) -> dict:
+        """Referme tout de suite la réflexion de la génération en cours (POST /lumen/conclure) : la phrase est écrite au
+        prochain jeton, puis le modèle répond à la suite. Sans effet si rien ne réfléchit."""
+        en_cours = self._en_cours
+        if en_cours is None or not self._peut_refermer():
+            return {"applique": False, "raison": "aucune génération" if en_cours is None else "pas possible avec ce modèle"}
+        if en_cours["referme"] or getattr(en_cours["decoupe"], "mode", None) != "reflexion":
+            return {"applique": False, "raison": "pas en réflexion"}
+        en_cours["phrase"] = (str(texte).strip()[:400] if texte else "") or self.FIN_CONCLURE
+        en_cours["raison"] = "à la demande"
+        return {"applique": True}
 
     IMAGES_GARDEES = 8                                  # ≤ 8 × 1 024 jetons × E × 4 octets (≈ 170 Mo pour le 27B)
 
@@ -439,21 +490,48 @@ class Serveur:
         return image
 
     def _produire(self, ids: list[int], max_jetons: int, ech: Echantillonnage, decoupe,
-                  images: list | None = None) -> Iterator[dict]:
+                  images: list | None = None, plafond: tuple[int | None, str] = (None, "")) -> Iterator[dict]:
         n, raison = 0, "length"
         avec_images = {"images": images} if images else {}       # les faux générateurs des tests n'en ont pas
+        reflexion_max, reflexion_fin = plafond
+        en_cours: dict = {"decoupe": decoupe, "phrase": None, "raison": "", "referme": False}
+        pensee = 0                                              # jetons de réflexion écrits
+
+        def injection() -> list[int]:
+            """Appelée par le générateur entre deux jetons (tous les jetons rendus sont déjà passés par le découpeur) :
+            les jetons qui referment la réflexion, si on l'a demandé et qu'elle est toujours ouverte."""
+            phrase = en_cours["phrase"]
+            if phrase is None:
+                return []
+            en_cours["phrase"] = None
+            if getattr(decoupe, "mode", None) != "reflexion":
+                return []                                       # refermée par le modèle entre-temps
+            en_cours["referme"] = True
+            print(f"réflexion refermée ({en_cours['raison']}) après {pensee} jetons", flush=True)
+            return self._fermeture(phrase)
+
+        avec_injection = {"injection": injection} if self._peut_refermer() else {}
         with self._verrou:
-            for i in self.gen.generer(ids, max_jetons, ech, self.arret, **avec_images):
-                n += 1
-                if i in self.arret:
-                    raison = "stop"
-                    break
-                for genre, valeur in decoupe.ajouter(i):
+            self._en_cours = en_cours
+            try:
+                for i in self.gen.generer(ids, max_jetons, ech, self.arret, **avec_images, **avec_injection):
+                    n += 1
+                    if i in self.arret:
+                        raison = "stop"
+                        break
+                    for genre, valeur in decoupe.ajouter(i):
+                        yield {genre: valeur}
+                    if avec_injection and not en_cours["referme"] and getattr(decoupe, "mode", None) == "reflexion":
+                        pensee += 1
+                        if reflexion_max and pensee >= reflexion_max and en_cours["phrase"] is None:
+                            en_cours["phrase"] = reflexion_fin or self.FIN_PLAFOND
+                            en_cours["raison"] = f"plafond de {reflexion_max} jetons"
+                else:
+                    raison = "length" if n >= max_jetons else "stop"
+                for genre, valeur in decoupe.finir():
                     yield {genre: valeur}
-            else:
-                raison = "length" if n >= max_jetons else "stop"
-            for genre, valeur in decoupe.finir():
-                yield {genre: valeur}
+            finally:
+                self._en_cours = None
         yield {"fin": raison, "jetons_prompt": len(ids), "jetons_sortie": n, "reutilises": self.gen.reutilises}
 
 
@@ -534,7 +612,7 @@ def _gestionnaire(serveur: Serveur | ServeurEmbeddings):
 
         def do_POST(self):
             chemin = self.path.split("?")[0]
-            if chemin not in ("/v1/chat/completions", "/lumen/memoire") and chemin not in embeddings.ROUTES:
+            if chemin not in ("/v1/chat/completions", "/lumen/memoire", "/lumen/conclure") and chemin not in embeddings.ROUTES:
                 return self._json(404, {"error": {"message": "route inconnue"}})
             try:
                 corps = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
@@ -542,6 +620,10 @@ def _gestionnaire(serveur: Serveur | ServeurEmbeddings):
                 return self._json(400, {"error": {"message": "JSON invalide"}})
             if chemin in embeddings.ROUTES:
                 return self._json(*embeddings.repondre(corps, chemin, getattr(serveur, "encodeur", None)))
+            if chemin == "/lumen/conclure":
+                if serveur.embeddings:
+                    return self._json(200, {"applique": False, "raison": PAS_DE_DISCUSSION})
+                return self._json(200, serveur.conclure((corps or {}).get("texte")))
             if chemin == "/lumen/memoire":
                 try:
                     return self._json(200, serveur.changer_memoire(str((corps or {}).get("memoire") or "")))

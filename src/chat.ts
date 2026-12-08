@@ -4,7 +4,7 @@ import { draftOptions, isApiModel, isPcModel, isRemoteModel, ollama, type ApiMes
 import { notifier } from './lib/notifications'
 import { formatCtx, isChatModel, prettyName, sameModel, supportsThinking, supportsTools, supportsVision } from './lib/models'
 import {
-  agentInfo, agentSystemPrompt, CALC_TOOL_NAMES, CALC_TOOLS, calcSystemPrompt, calculInfo, callTool, CLIENT_TOOLS, LAB_TOOL_NAMES, LAB_TOOLS, labSystemPrompt, needsApproval,
+  agentInfo, agentSystemPrompt, CALC_TOOL_NAMES, CALC_TOOLS, calcSystemPrompt, calculInfo, callTool, CLIENT_TOOLS, consigneAction, LAB_TOOL_NAMES, LAB_TOOLS, labSystemPrompt, needsApproval,
   parseTextToolCalls, TOOL_NAMES, TOOLS, turnContext, WEB_TOOL_NAMES, WEB_TOOLS, webSystemPrompt,
   type ToolResult,
 } from './lib/agent'
@@ -14,13 +14,17 @@ import {
   CATALOG, catalogueInstalle, CATEGORY_HINT, CATEGORY_LABEL, describeMachine, FIT_INFO, fetchHardware, fitMoteur, fitOf, fluidLimit, GiB, memoryGB, recommend, VARIANT_LABEL, variantOf, type Variant,
 } from './lib/hardware'
 import { entreeCatalogue, startPull } from './lib/pull'
-import { langFromFilename } from './lib/codeblocks'
 import { formatTime, uid } from './lib/format'
 import { captureScreen, isTextFile, normalizeImage, readAsDataUrl } from './lib/files'
 import { detectTask } from './lib/strengths'
 import { voiceActive } from './voice/state'
 import { asksForUpdate, wantsCalc, wantsHostAction, wantsLab, wantsWeb } from './lib/intent'
-import { niveauReflexion, niveauSelonMode, NOTE_POUSSEE, plusHaut, thinkPour, type Jugement, type NiveauReflexion } from './lib/reflexion'
+import {
+  BUDGET_REFLEXION, demandeDeReflexion, FIN_REFLEXION_BUDGET, FIN_REFLEXION_UTILISATEUR, niveauEtape, niveauReflexion, niveauSelonMode, plusHaut,
+  thinkPour, type Jugement, type NiveauReflexion,
+} from './lib/reflexion'
+import { annonceSansAction, noteBrouillon, noteRelance, notesPourReponse, RELANCES_MAX } from './lib/brouillon'
+import { buildMessages, clip, cutShort, pasDuTour } from './lib/historique'
 import { useLabScreen } from './lib/labScreen'
 import { enqueue, takeQueue, type Queued } from './lib/queue'
 import { tokensOf } from './lib/jetons'
@@ -110,11 +114,11 @@ function makeTitle(text: string, atts: Attachment[]): string {
 
 // Jetons estimés d'un texte : tokensOf (lib/jetons.ts, partagé avec la mémoire de l'utilisateur).
 
-/** Taille estimée de messages enregistrés (~800 jetons par image). */
+/** Taille estimée de messages enregistrés (~800 jetons par image), notes de réflexion comprises. */
 function estimateTokens(msgs: Message[], summaryText?: string): number {
   let tokens = tokensOf(summaryText ?? '')
   for (const m of msgs) {
-    tokens += tokensOf(m.content)
+    tokens += tokensOf(m.content) + tokensOf(m.notesReflexion ?? '')
     for (const a of m.attachments ?? []) tokens += a.kind === 'file' ? tokensOf(a.text ?? '') : 800
     for (const t of m.toolCalls ?? []) tokens += tokensOf(t.output ?? '') + tokensOf(JSON.stringify(t.args))
   }
@@ -136,7 +140,7 @@ function contextFor(numCtx: number, withTools: boolean, info: ModelInfo | undefi
 function estimateRequest(history: ApiMessage[], tools: unknown[]): number {
   let tokens = tools.length ? tokensOf(JSON.stringify(tools)) : 0
   for (const m of history)
-    tokens += tokensOf(m.content) + (m.tool_calls ? tokensOf(JSON.stringify(m.tool_calls)) : 0) + (m.images?.length ?? 0) * 800
+    tokens += tokensOf(m.content) + tokensOf(m.thinking ?? '') + (m.tool_calls ? tokensOf(JSON.stringify(m.tool_calls)) : 0) + (m.images?.length ?? 0) * 800
   return tokens
 }
 
@@ -228,21 +232,6 @@ function trimToFit(history: ApiMessage[], tools: unknown[], budget: number): Api
   return [note, ...rest]
 }
 
-/** Raccourcit un long texte en gardant le début et la fin. */
-function clip(text: string, max: number): string {
-  if (text.length <= max) return text
-  const head = Math.floor(max * 0.4)
-  return `${text.slice(0, head)}\n[… ${text.length - max} caractères omis pour tenir dans la mémoire du modèle …]\n${text.slice(-(max - head))}`
-}
-
-/** Arguments d'un ancien appel d'outil, allégés : un contenu déjà écrit n'a pas besoin d'être renvoyé en entier. */
-function lightArgs(args: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(args))
-    out[k] = typeof v === 'string' && v.length > 600 ? `${v.slice(0, 200)}\n[… suite déjà envoyée (${v.length} caractères au total) : relire le fichier pour la voir]` : v
-  return out
-}
-
 /** Résume des messages (et un éventuel résumé précédent) pour qu'un autre modèle puisse reprendre le fil. */
 async function summarize(
   msgs: Message[],
@@ -254,13 +243,16 @@ async function summarize(
 ): Promise<string> {
   const parts: string[] = previous ? [`[Résumé précédent]\n${previous}`] : []
   for (const m of msgs) {
+    if (m.relance) continue // relance cachée de Lumen : rien à résumer
     const who = m.role === 'user' ? 'Utilisateur' : `Assistant (${prettyName(m.model ?? '')})`
     const text = m.content.length > 3000 ? `${m.content.slice(0, 3000)} […]` : m.content
+    // Décisions prises en réfléchissant (lib/brouillon.ts) : elles ne doivent pas se perdre au résumé
+    const notes = m.notesReflexion ? `\n(sa réflexion : ${m.notesReflexion.slice(0, 1500).replace(/\s+/g, ' ')})` : ''
     const files = m.attachments?.map((a) => a.name).join(', ')
     const tools = m.toolCalls
       ?.map((t) => `${t.name} ${JSON.stringify(t.args).slice(0, 140)} → ${t.status}${t.output ? ` : ${t.output.slice(0, 200).replace(/\s+/g, ' ')}` : ''}`)
       .join(' ; ')
-    parts.push(`${who} : ${text}${files ? `\n(pièces jointes : ${files})` : ''}${tools ? `\n(actions : ${tools})` : ''}`)
+    parts.push(`${who} : ${text}${notes}${files ? `\n(pièces jointes : ${files})` : ''}${tools ? `\n(actions : ${tools})` : ''}`)
   }
   // Garde la fin si le texte à résumer dépasse lui-même la mémoire du modèle
   let transcript = parts.join('\n\n')
@@ -276,7 +268,7 @@ async function summarize(
           role: 'user',
           content:
             "Résume cette conversation pour qu'un autre assistant puisse la reprendre sans rien perdre d'important : " +
-            "objectif de l'utilisateur, faits et décisions, fichiers et code (noms, chemins, points clés), actions déjà faites " +
+            "objectif de l'utilisateur, faits et décisions (celles prises en réfléchissant comprises), fichiers et code (noms, chemins, points clés), actions déjà faites " +
             'et leurs résultats (pour ne pas les refaire), tâches en cours ou à faire. ' +
             `Liste à puces, 250 mots maximum.\n\n---\n${transcript}`,
         },
@@ -292,30 +284,6 @@ async function summarize(
   )
   return out.trim()
 }
-
-/**
- * Réponse arrêtée en cours de route : bouton Arrêter, ou tour d'agent fini sur des actions sans réponse finale
- * (arrêt pendant un outil ou une validation).
- */
-const cutShort = (m: Message) => m.role === 'assistant' && (!!m.stopped || !!m.toolCalls?.length)
-
-/**
- * Jointe au message qui suit un arrêt. Sans elle, le modèle ne voit que son historique d'actions et la question
- * (« t'en es où ? ») : il reprend souvent ses commandes sans répondre. Elle dépend seulement de l'historique, donc
- * l'historique se réécrit à l'identique d'un tour à l'autre (cache du moteur intact).
- */
-const RESUME_NOTE =
-  "(Note de Lumen, pas de l'utilisateur : ta réponse précédente a été arrêtée avant la fin, puis l'utilisateur a écrit ce message. " +
-  "Occupe-toi d'abord de lui. S'il pose une question, par exemple où tu en es, réponds-y en texte avant tout appel d'outil : " +
-  "ce qui est fait, ce qui était en cours, ce qui reste. S'il te demande d'arrêter, arrête-toi. S'il te demande autre chose, fais-le. " +
-  "Si une tâche était en cours, ne la reprends qu'après avoir répondu, et seulement s'il ne t'a pas dit d'arrêter.)"
-
-/** Jointe aux messages écrits pendant le travail (Message.midTurn) : le modèle n'a pas été arrêté, il lit et continue. */
-const MIDTURN_NOTE =
-  "(Note de Lumen, pas de l'utilisateur : l'utilisateur a écrit ce message pendant que tu travaillais, sans t'arrêter. " +
-  "Tiens-en compte maintenant. S'il pose une question, par exemple où tu en es, réponds-y d'abord en texte, en quelques phrases " +
-  "(ce qui est fait, ce qui est en cours, ce qui reste), puis, si la tâche n'est pas finie, continue-la dans le même message avec tes outils. " +
-  "S'il te corrige ou change la demande, adapte la suite. S'il te dit d'arrêter, arrête-toi et dis où tu en es.)"
 
 /** Sortie des actions mises de côté : le modèle les a lancées sans répondre à la question posée après un arrêt. */
 export const HELD_TOOL =
@@ -333,82 +301,6 @@ function mustAnswerFirst(convId: string, msgId: string) {
   if (i < 2) return false
   const [before, ask, reply] = [msgs[i - 2], msgs[i - 1], msgs[i]]
   return ask.role === 'user' && cutShort(before) && !reply.content.trim() && asksForUpdate(ask.content)
-}
-
-/**
- * `compact` allège l'historique quand la mémoire du modèle déborde :
- * 1 = longues sorties d'outils des étapes passées raccourcies ; 2 = en plus, contenus déjà écrits par les outils réduits
- * à leur début ; 3 = en dernier recours, la dernière étape aussi (sortie gardée plus longue : le modèle en a besoin).
- * `context` (date, dossier de travail : voir turnContext) donne les repères de chaque message de l'utilisateur, d'après
- * son heure d'envoi : un message garde les mêmes repères d'un tour à l'autre, l'historique se réécrit à l'identique.
- */
-function buildMessages(msgs: Message[], system: string, vision: boolean, summary?: Conversation['summary'], compact = 0,
-  context: ((quand: Date) => string) | null = null): ApiMessage[] {
-  const out: ApiMessage[] = []
-  // Messages envoyés juste après un arrêt en pleine tâche : ils portent la consigne de répondre d'abord (RESUME_NOTE)
-  const resumed = new Set(msgs.flatMap((m, i) => (m.role === 'user' && i > 0 && cutShort(msgs[i - 1]) ? [m.id] : [])))
-  // Avec un résumé, les messages qu'il couvre sont remplacés par lui.
-  const cut = summary ? msgs.findIndex((m) => m.id === summary.uptoId) : -1
-  const sys = [
-    system.trim(),
-    cut >= 0 && summary ? `Résumé de la conversation jusqu'ici (ce qui y est fait est acquis : ne le refais pas) :\n${summary.text}` : '',
-  ].filter(Boolean).join('\n\n')
-  if (sys) out.push({ role: 'system', content: sys })
-  let kept = cut >= 0 ? msgs.slice(cut + 1) : msgs
-  // Résumé coupé au milieu du travail de l'agent : la demande en cours reste en tête, telle quelle (le modèle en a
-  // besoin, et certains gabarits, dont celui de Qwen, exigent un message de l'utilisateur avant les réponses)
-  if (cut >= 0 && kept.length && kept[0].role !== 'user') {
-    const ask = msgs.slice(0, cut + 1).findLast((m) => m.role === 'user')
-    if (ask) kept = [ask, ...kept]
-  }
-  const lastAssistant = kept.findLastIndex((m) => m.role === 'assistant')
-  for (const [i, m] of kept.entries()) {
-    const latest = i >= lastAssistant
-    const old = compact > 0 && (!latest || compact >= 3)
-    const maxOut = latest ? 6000 : compact >= 2 ? 600 : 1500
-    if (m.role === 'user') {
-      const files = (m.attachments ?? []).filter((a) => a.kind === 'file')
-      const parts = files.map((f) => `Fichier joint « ${f.name} » :\n\`\`\`${langFromFilename(f.name)}\n${f.text ?? ''}\n\`\`\``)
-      if (context) parts.unshift(context(new Date(m.createdAt)))
-      if (m.content) parts.push(m.content)
-      // Changements de la mémoire annulés depuis la conversation (lib/memoire.ts) : gardés sur le message, historique identique
-      if (m.noteMemoire) parts.push(m.noteMemoire)
-      // Demande jugée difficile à l'envoi : consigne de vérification (dépend du message seul : historique identique)
-      if (m.reflexion === 'poussee') parts.push(NOTE_POUSSEE)
-      if (m.midTurn) parts.push(MIDTURN_NOTE)
-      else if (resumed.has(m.id)) parts.push(RESUME_NOTE)
-      const images = vision
-        ? (m.attachments ?? []).filter((a) => a.kind === 'image' && a.dataUrl).map((a) => a.dataUrl!.split(',')[1])
-        : []
-      out.push({ role: 'user', content: parts.join('\n\n'), ...(images.length ? { images } : {}) })
-    } else {
-      const calls = m.toolCalls?.filter((t) => t.status !== 'pending' && t.status !== 'running') ?? []
-      if ((!m.content.trim() || m.error) && !calls.length) continue
-      // Renvoyée telle quelle, une réponse coupée en pleine phrase pousse le modèle à couper aussi les suivantes.
-      const content = m.error ? '' : m.stopped ? `${m.content}\n\n[Réponse interrompue par l'utilisateur avant la fin.]` : m.content
-      out.push({
-        role: 'assistant',
-        content,
-        ...(calls.length
-          ? { tool_calls: calls.map((t) => ({ id: t.id, function: { name: t.name, arguments: old && compact >= 2 ? lightArgs(t.args) : t.args } })) }
-          : {}),
-      })
-      // Résultat de chaque outil (et la capture d'écran ou de page web pour les modèles « Vision »). Mémoire allégée
-      // (compact) : les captures des étapes passées ne sont plus jointes, leur texte reste
-      for (const t of calls) {
-        const image = vision && t.image && !old ? [t.image.split(',')[1]] : undefined
-        const output = t.output ?? (t.status === 'denied' ? "Refusé par l'utilisateur." : '')
-        out.push({
-          role: 'tool',
-          tool_name: t.name,
-          tool_call_id: t.id,
-          content: old ? clip(output, maxOut) : output,
-          ...(image ? { images: image } : {}),
-        })
-      }
-    }
-  }
-  return out
 }
 
 /**
@@ -513,14 +405,27 @@ export async function regenerate(convId: string, opts?: { think?: boolean; onlyL
             s.patchToolCall(convId, last.id, t.id, { status: 'error', needsApproval: false, output: 'Interrompu avant la fin : à refaire si besoin.' })
     }
   }
-  await generate(convId, { think: opts?.think })
+  // « Sans réflexion » d'une étape refaite (answerWithoutThinking) : pour cette étape seulement, pas pour la suite du tour
+  await generate(convId, { think: opts?.think, ...(opts?.onlyLast && opts.think === false ? { etapeSeule: true } : {}) })
 }
 
 export const stop = (convId: string) => controllers.get(convId)?.abort()
 
-/** Coupe la réflexion en cours et relance cette étape sans réfléchir. */
+/** Réponse en cours qui réfléchit : « Répondre directement » la fait conclure (voir runGeneration). */
+const conclusions = new Map<string, () => Promise<void>>()
+
+/**
+ * « Répondre directement » : la réflexion en cours s'arrête et la réponse s'écrit À PARTIR du brouillon déjà produit,
+ * au lieu de repartir de zéro. Le moteur de Lumen referme la réflexion dans la même génération (rien n'est relu) ;
+ * sinon la requête est coupée et la réponse demandée à part, avec le brouillon (borné) en dernier message : tout ce qui
+ * précède reste identique, le moteur reprend son cache. Ne vaut que pour cette étape : les suivantes réfléchissent de
+ * nouveau selon le besoin.
+ */
 export async function answerWithoutThinking(convId: string) {
-  const waiting = takeQueue(convId) // messages en attente : gardés pour l'étape relancée
+  const conclure = conclusions.get(convId)
+  if (conclure) return conclure()
+  // Rien qui réfléchit en ce moment (entre deux requêtes) : ancienne manière, l'étape est refaite sans réflexion
+  const waiting = takeQueue(convId)
   stop(convId)
   await runs.get(convId)
   for (const q of waiting) enqueue(convId, q)
@@ -677,7 +582,8 @@ export function backToDraft(q: Queued[]) {
   })
 }
 
-async function generate(convId: string, opts?: { think?: boolean }) {
+/** `etapeSeule` : `think` ne vaut que pour la première étape (la voix, elle, le garde pour tout le tour). */
+async function generate(convId: string, opts?: { think?: boolean; etapeSeule?: boolean }) {
   let release!: () => void
   runs.set(convId, new Promise<void>((r) => (release = r)))
   const ctrl = new AbortController()
@@ -688,12 +594,14 @@ async function generate(convId: string, opts?: { think?: boolean }) {
     // jusqu'à sa réponse finale. Entre deux étapes, il reçoit les messages écrits pendant ce temps (comme dans Claude Code).
     let lastStep = ''
     let repeats = 1
+    let relances = 0 // relances après une annonce sans action, ce tour-ci (RELANCES_MAX au plus)
     // Mémoire de l'utilisateur figée pour tout le tour (étapes de l'agent et messages écrits pendant le travail compris) :
     // un souvenir corrigé ou oublié en pleine tâche ne change le début du prompt qu'au prochain message de l'utilisateur
     const debut = useStore.getState()
     const memoireFigee = souvenirsPour(Object.values(debut.souvenirs), debut.conversations[convId])
     for (;;) {
-      const { msgId, calls } = await runGeneration(convId, ctrl.signal, opts, memoireFigee)
+      const { msgId, calls, outils } = await runGeneration(convId, ctrl.signal, opts, memoireFigee)
+      if (opts?.etapeSeule) opts = undefined
       if (ctrl.signal.aborted) break
       // Mémoire pleine (carte de choix) ou erreur : on s'arrête là, les messages en attente reviennent dans la saisie
       const reply = useStore.getState().conversations[convId]?.messages.find((m) => m.id === msgId)
@@ -720,7 +628,18 @@ async function generate(convId: string, opts?: { think?: boolean }) {
         opts = undefined // « sans réflexion » valait pour l'étape relancée, pas pour la suite
         continue
       }
-      if (!calls.length) break
+      if (!calls.length) {
+        // Mode Agent ou Labo : la réponse finit en annonçant une action (« J'écris maintenant le fichier, puis je le
+        // teste… ») sans appeler d'outil. Son tour serait fini sans rien faire : Lumen le relance, par un message caché
+        // (pas affiché, gardé dans l'historique), deux fois au plus par tour
+        if (outils && relances < RELANCES_MAX && annonceSansAction(reply.content)) {
+          relances++
+          useStore.getState().appendMessage(convId, { id: uid(), role: 'user', content: noteRelance(reply.content), createdAt: Date.now(), relance: true })
+          lastStep = ''
+          continue
+        }
+        break
+      }
     }
   } finally {
     controllers.delete(convId)
@@ -855,6 +774,8 @@ async function verifierReponse(o: {
   signal: AbortSignal
   patch: (p: Partial<Message>) => void
   majContenu: (content: string) => void
+  /** Notes de réflexion de la réponse (lib/brouillon.ts) : les corrections gardent les décisions prises en réfléchissant. */
+  notes?: string
 }) {
   let content = o.content
   let blocs = blocsAVerifier(content)
@@ -883,7 +804,7 @@ async function verifierReponse(o: {
       await ollama.chat(
         {
           model: o.model,
-          messages: [...o.history, { role: 'assistant', content }, { role: 'user', content: noteCorrection(rapport, blocs) }],
+          messages: [...o.history, { role: 'assistant', content, ...(o.notes ? { thinking: o.notes } : {}) }, { role: 'user', content: noteCorrection(rapport, blocs) }],
           options: o.options,
           ...(supportsThinking(o.info) ? { think: false } : {}),
           ...(o.keepLoaded ? { keep_alive: -1 } : {}),
@@ -993,6 +914,8 @@ async function promptSetup(
   if (calc) system = [system.trim(), calcSystemPrompt(etatCalcul!.isole)].filter(Boolean).join('\n\n')
   // Boîte à outils : l'IA peut fabriquer et réutiliser ses propres outils (« command » → mode Agent, « web » → Recherche Internet).
   if (agent || web) system = [system.trim(), toolboxSystemPrompt({ agent, web })].filter(Boolean).join('\n\n')
+  // Agent et Labo : agir tout de suite au lieu d'annoncer, prendre des initiatives, régler sa réflexion d'une étape à l'autre
+  if (agent || lab) system = [system.trim(), consigneAction(supportsThinking(info))].filter(Boolean).join('\n\n')
   // Code : consigne courte (lib/verification.ts), toujours la même, quelle que soit la demande : le début du prompt reste
   // identique d'un message à l'autre et le moteur garde sa lecture. Sans consigne, le moteur aurait mis celle de la fiche
   // du modèle (agent/strata.ts) : on la garde, en tête
@@ -1201,7 +1124,8 @@ export async function prewarm(text: string, o: { ouverture?: boolean } = {}) {
   const setup = await promptSetup(model, info, want, conv, { content: text, images })
   // Un nouveau message vide à la fin : le moteur garde un point de reprise juste avant lui, là où arrivera la question
   // Avec les repères de chaque message (setup.context) : le préchauffage lit exactement le début de la vraie requête
-  const messages: ApiMessage[] = [...buildMessages(conv?.messages ?? [], setup.system, supportsVision(info), conv?.summary, 0, setup.context), { role: 'user', content: '' }]
+  // Notes de réflexion des réponses comprises (moteurs locaux : ici toujours, un modèle en ligne n'est pas préchauffé)
+  const messages: ApiMessage[] = [...buildMessages(conv?.messages ?? [], setup.system, supportsVision(info), conv?.summary, 0, setup.context, true), { role: 'user', content: '' }]
   const settings = s.settingsFor(model)
   const key = JSON.stringify([model, messages, setup.tools.map((t) => t.function.name), setup.numCtx])
   const loaded = useStore.getState().runtime.running.some((r) => r.name === model)
@@ -1243,29 +1167,40 @@ export async function preparerALOuverture() {
   await prewarm('', { ouverture: true })
 }
 
-async function runGeneration(convId: string, signal: AbortSignal, opts?: { think?: boolean }, memoireFigee?: Souvenir[]): Promise<{ msgId: string; calls: ToolCall[] }> {
+async function runGeneration(convId: string, signal: AbortSignal, opts?: { think?: boolean }, memoireFigee?: Souvenir[]): Promise<{ msgId: string; calls: ToolCall[]; outils: boolean }> {
   const s = useStore.getState()
   const model = s.selectedModel
   const info = s.runtime.models.find((m) => m.name === model)
   const settings = s.settingsFor(model)
   const conv = s.conversations[convId]
   const vision = supportsVision(info)
-  const lastUser = [...conv.messages].reverse().find((m) => m.role === 'user')
+  // Les relances cachées de Lumen ne sont pas des demandes de l'utilisateur
+  const lastUser = conv.messages.findLast((m) => m.role === 'user' && !m.relance)
   // La demande en cours : un message écrit pendant le travail ne la remplace pas (mêmes consignes, cache du moteur intact)
-  const task = lastUser?.midTurn ? ([...conv.messages].reverse().find((m) => m.role === 'user' && !m.midTurn) ?? lastUser) : lastUser
+  const task = lastUser?.midTurn ? (conv.messages.findLast((m) => m.role === 'user' && !m.midTurn && !m.relance) ?? lastUser) : lastUser
   const prev = conv.messages[conv.messages.length - 1]
-  // Réflexion : niveau jugé sur ce message (« t'en es où ? » : vite), et sur la tâche pour les étapes suivantes de l'agent ;
-  // le réglage de l'utilisateur (toujours / jamais) et « répondre sans réfléchir » (opts.think) passent avant
+  // Étape de l'agent : après un résultat d'outil, ou après une relance cachée (annonce sans action)
+  const isStep = prev?.role === 'assistant' || !!prev?.relance
   // Code (lib/verification.ts) : d'après la demande, ses fichiers, ou la réponse précédente qui contenait du code (« ajoute
   // une commande !ban ») ; réflexion au moins moyenne et réglages d'échantillonnage du code
   const iTask = task ? conv.messages.indexOf(task) : -1
   const avant = iTask > 0 ? conv.messages.slice(0, iTask).findLast((m) => m.role === 'assistant' && m.content.trim()) : undefined
   const code = !!task && demandeDeCode(task.content, { fichiers: nomsFichiers(task.attachments), precedentAvecCode: contientDuCode(avant?.content) })
   const echantillonnage = echantillonnagePour(settings, s.defaultsFor(model), code)
-  const jugeAuto = plusHaut(plusHaut(jugerMessage(lastUser).niveau, prev?.role === 'assistant' ? jugerMessage(task).niveau : 'aucune'), code ? 'moyenne' : 'aucune')
-  const niveau: NiveauReflexion =
-    opts?.think === false ? 'aucune' : opts?.think === true ? plusHaut('moyenne', jugeAuto) : niveauSelonMode(thinkModeOf(settings.think), jugeAuto)
+  // Réflexion, comme un humain (reflexion.ts, niveauEtape) : la réponse au message reçu réfléchit selon sa difficulté (« t'en
+  // es où ? » écrit pendant le travail : vite) ; les étapes suivantes de l'agent partent d'une réflexion rapide, suivent ce
+  // que demande le modèle et montent d'un cran après un échec. Le réglage de l'utilisateur (jamais, toujours, ou un niveau
+  // choisi à la main) et la voix (opts.think) passent avant
+  const mode = opts?.think === false ? 'off' : opts?.think === true ? 'on' : thinkModeOf(settings.think)
+  const premier = niveauSelonMode(mode, plusHaut(jugerMessage(isStep ? task : lastUser).niveau, code ? 'moyenne' : 'aucune'))
+  const etape = niveauEtape(mode, premier, isStep ? pasDuTour(conv.messages) : { etape: 0 })
+  const niveau: NiveauReflexion = etape.niveau
   const think = thinkPour(niveau, isApiModel(model))
+  const enReflexion = supportsThinking(info) && niveau !== 'aucune'
+  // Plafond de réflexion de l'étape (le moteur de Lumen referme lui-même la réflexion ; voir aussi `seuil` plus bas)
+  const plafond = enReflexion ? BUDGET_REFLEXION[niveau] : 0
+  // Moteurs locaux : les notes de réflexion des réponses passées repartent avec elles (lib/brouillon.ts)
+  const pensees = !isApiModel(model)
   if (!vision && lastUser?.attachments?.some((a) => a.kind === 'image') && prev?.role === 'user')
     toast("Ce modèle ne lit pas les images : elles ne lui sont pas envoyées.", 'danger')
 
@@ -1279,13 +1214,14 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
   const { tools, context } = setup
   let numCtx = setup.numCtx
   let system = setup.system
+  // Mode Agent ou Labo : une réponse qui annonce une action sans la faire sera relancée (generate)
+  const outils = (s.agentMode || s.labMode) && supportsTools(info)
 
-  const isStep = prev?.role === 'assistant'
   const assistant: Message = {
     id: uid(), role: 'assistant', content: '', model, createdAt: Date.now(), streaming: true,
     ...(isStep ? { agentStep: true } : {}),
-    // Niveau demandé, affiché en tête de la réflexion
-    ...(supportsThinking(info) && niveau !== 'aucune' ? { reflexion: niveau } : {}),
+    // Niveau demandé (et pourquoi, pour une étape de l'agent), affiché en tête de la réflexion
+    ...(enReflexion ? { reflexion: niveau, ...(etape.raison ? { raisonReflexion: etape.raison } : {}) } : {}),
   }
   s.appendMessage(convId, assistant)
   const patch = (p: Partial<Message>) => useStore.getState().patchMessage(convId, assistant.id, p)
@@ -1317,7 +1253,7 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
       } catch (e) {
         if ((e as Error).name === 'AbortError') {
           patch({ phase: undefined, streaming: false, stopped: true })
-          return { msgId: assistant.id, calls: [] }
+          return { msgId: assistant.id, calls: [], outils }
         }
         toast(`Résumé impossible, envoi de l'historique complet : ${(e as Error).message}`, 'danger')
       }
@@ -1346,8 +1282,8 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
   const fit = async (): Promise<ApiMessage[] | null> => {
     const budget = numCtx * (1 - ANSWER_RESERVE) * squeeze
     const lightest = () => {
-      let h = buildMessages(conv.messages, system, vision, summary, 0, context)
-      for (let lvl = 1; lvl <= 3 && estimateRequest(h, tools) > budget; lvl++) h = buildMessages(conv.messages, system, vision, summary, lvl, context)
+      let h = buildMessages(conv.messages, system, vision, summary, 0, context, pensees)
+      for (let lvl = 1; lvl <= 3 && estimateRequest(h, tools) > budget; lvl++) h = buildMessages(conv.messages, system, vision, summary, lvl, context, pensees)
       return h
     }
     let h = lightest()
@@ -1412,15 +1348,33 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
     num_ctx: numCtx,
     ...draft,
   })
-  const request = (messages: ApiMessage[]) =>
-    ollama.chat(
+  // ---------- Réflexion coupée : plafond de l'étape, ou « Répondre directement »
+  // Le moteur de Lumen referme lui-même la réflexion au plafond (lumen_reflexion) ou à la demande (ollama.conclure) : le
+  // modèle écrit sa réponse à la suite, dans la même génération, son brouillon en tête. Un moteur qui ne sait pas le faire
+  // (Strata, PC distant d'une ancienne version…) est coupé ici, un peu au-delà du plafond (`seuil`, estimé en jetons) ou
+  // au clic, et la réponse est demandée à part avec le brouillon (noteBrouillon, voir `reprendre`).
+  const local = !isApiModel(model)
+  const seuil = plafond && local ? Math.round(plafond * 1.3) + 256 : 0
+  let coupe: 'budget' | 'utilisateur' | null = null // coupée ici : la réponse est à demander à part
+  let conclue = false // refermée par le moteur à la demande de l'utilisateur
+  let penseeJetons = 0
+  let requete: AbortController | null = null
+  const request = (messages: ApiMessage[], sansReflexion = false) => {
+    // Une requête à la fois, annulable seule (réflexion coupée) ou avec tout le tour (signal : bouton Arrêter)
+    const ctl = new AbortController()
+    requete = ctl
+    const relayer = () => ctl.abort()
+    if (signal.aborted) ctl.abort()
+    else signal.addEventListener('abort', relayer)
+    return ollama.chat(
       {
         model,
         messages,
         options: options(),
-        ...(supportsThinking(info) ? { think } : {}),
+        ...(supportsThinking(info) ? { think: sansReflexion ? false : think } : {}),
         ...(settings.keepLoaded ? { keep_alive: -1 } : {}),
         ...(tools.length ? { tools } : {}),
+        ...(plafond && local && !sansReflexion ? { lumen_reflexion: { max: plafond, fin: FIN_REFLEXION_BUDGET } } : {}),
       },
       (c) => {
         const t = c.message?.thinking
@@ -1429,6 +1383,13 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
         if (t) {
           thinkStart ??= performance.now()
           thinking += t
+          if (seuil && !content && !coupe) {
+            penseeJetons += tokensOf(t)
+            if (penseeJetons > seuil) {
+              coupe = 'budget'
+              ctl.abort()
+            }
+          }
         }
         if (d) {
           if (thinkStart !== null && thinkEnd === null) thinkEnd = performance.now()
@@ -1448,8 +1409,34 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
         }
         if (!raf) raf = requestAnimationFrame(flushNow)
       },
-      signal,
-    )
+      ctl.signal,
+    ).finally(() => signal.removeEventListener('abort', relayer))
+  }
+
+  // « Répondre directement » (answerWithoutThinking) pendant que cette réponse réfléchit
+  const conclure = async () => {
+    if (thinkStart === null || thinkEnd !== null || content || coupe || conclue) return
+    conclue = true
+    patch({ reflexionCoupee: 'utilisateur' })
+    if (local && (await ollama.conclure(model, FIN_REFLEXION_UTILISATEUR))) return
+    conclue = false
+    if (thinkEnd !== null || content || coupe || signal.aborted) {
+      if (!coupe) patch({ reflexionCoupee: undefined }) // finie d'elle-même entre-temps
+      return
+    }
+    coupe = 'utilisateur'
+    requete?.abort()
+  }
+  conclusions.set(convId, conclure)
+  // Réflexion coupée ici : la réponse est demandée à part, sans réflexion, avec le brouillon dans un dernier message.
+  // Tout ce qui précède est identique à la requête coupée : le moteur reprend son cache et ne lit que la note.
+  const reprendre = async (base: ApiMessage[]) => {
+    const raison = coupe!
+    coupe = null
+    thinkEnd ??= performance.now()
+    patch({ thinking: thinking || undefined, reflexionCoupee: raison })
+    await request([...base, { role: 'user', content: noteBrouillon(thinking, raison) }], true)
+  }
 
   const restart = () => {
     cancelAnimationFrame(raf)
@@ -1460,6 +1447,7 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
     thinkStart = thinkEnd = null
     stats = undefined
     cutByLength = false
+    penseeJetons = 0
     patch({ content: '', thinking: undefined })
   }
 
@@ -1470,12 +1458,17 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
         // Mémoire pleine, première fois dans cette conversation : l'utilisateur choisit (compacter ou continuer)
         cancelAnimationFrame(raf)
         patch({ content: '', thinking: undefined, streaming: false, phase: undefined, overflow: { ctx: numCtx } })
-        return { msgId: assistant.id, calls: [] }
+        return { msgId: assistant.id, calls: [], outils }
       }
       history = fitted
       try {
         await request(history)
       } catch (e) {
+        // Réflexion coupée ici (plafond, « Répondre directement ») : la réponse s'écrit à partir du brouillon
+        if (coupe && !signal.aborted && (e as Error).name === 'AbortError') {
+          await reprendre(history)
+          break
+        }
         // Mémoire pleine malgré l'estimation : le moteur dit souvent sa vraie taille ; sinon on vise moins grand.
         const real = ctxFromError(e)
         const full = CTX_REFUSED.test((e as Error)?.message ?? '') || (CUT_TOOL_CALL.test((e as Error)?.message ?? '') && estimateRequest(history, tools) > numCtx * 0.5)
@@ -1514,14 +1507,22 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
         content = parsed.cleaned
       }
     }
+    // « [réflexion : poussée] » : niveau demandé par le modèle pour l'étape suivante (retiré du texte)
+    const demande = demandeDeReflexion(content)
+    if (demande.niveau) content = demande.texte
+    // Plafond atteint et réflexion refermée par le moteur : sa phrase de fin est dans la réflexion
+    const refermee = !conclue && thinking.includes(FIN_REFLEXION_BUDGET.slice(0, 40)) ? 'budget' : undefined
+    // Notes compactes de la réflexion (finie normalement ou coupée) : elles repartent avec cette réponse (buildMessages)
+    const notes = notesPourReponse(thinking, !isStep)
 
     // Réponse finale avec du code : vérifiée avant d'être rendue (le message reste « en cours » jusque-là) ; les erreurs
     // trouvées repartent au modèle, qui corrige (2 tours au plus). Pas en conversation vocale (la réponse est déjà lue).
+    // Les tours de correction reçoivent la réponse avec ses notes de réflexion : ils gardent les décisions prises
     if (!calls.length && !cutByLength && !voiceActive() && content.includes('```')) {
       patch({ content, thinking: thinking || undefined, thinkingSeconds: thinkingSeconds() })
       await verifierReponse({
         msgId: assistant.id, content, history, model, info, tools, options: options(), keepLoaded: settings.keepLoaded, signal, patch,
-        majContenu: (c) => (content = c),
+        majContenu: (c) => (content = c), notes: pensees ? notes : '',
       })
     }
 
@@ -1532,18 +1533,24 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
       streaming: false,
       stats,
       ...(calls.length ? { toolCalls: calls } : {}),
+      ...(notes ? { notesReflexion: notes } : {}),
+      ...(demande.niveau ? { reflexionDemandee: demande.niveau } : {}),
+      ...(refermee ? { reflexionCoupee: refermee } : {}),
       ...(!content.trim() && !thinking.trim() && !calls.length ? { error: 'Le modèle a renvoyé une réponse vide.' } : {}),
     })
     if (stats?.tps) useStore.getState().pushTps(stats.tps)
-    return { msgId: assistant.id, calls }
+    return { msgId: assistant.id, calls, outils }
   } catch (e) {
     cancelAnimationFrame(raf)
     const aborted = (e as Error).name === 'AbortError'
+    const notes = notesPourReponse(thinking, !isStep)
     patch({
       content,
       thinking: thinking || undefined,
       thinkingSeconds: thinkingSeconds(),
       streaming: false,
+      // Arrêtée en pleine réflexion : son brouillon reste dans l'historique (notes), le message suivant le retrouve
+      ...(notes ? { notesReflexion: notes } : {}),
       ...(aborted
         ? { stopped: true }
         : {
@@ -1555,6 +1562,8 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
                 : (e as Error).message,
           }),
     })
-    return { msgId: assistant.id, calls: [] }
+    return { msgId: assistant.id, calls: [], outils }
+  } finally {
+    if (conclusions.get(convId) === conclure) conclusions.delete(convId)
   }
 }

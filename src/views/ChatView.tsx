@@ -194,6 +194,7 @@ function Topbar({ conv, files, images, robot }: { conv: Conversation; files: Cod
   const exportMd = () => {
     const md = [`# ${conv.title}`, '']
     for (const m of conv.messages) {
+      if (m.relance) continue // relance cachée de Lumen : pas un message de l'utilisateur
       md.push(m.role === 'user' ? '### Vous' : `### ${prettyName(m.model ?? conv.model)}`, '')
       for (const a of m.attachments ?? []) md.push(`> Pièce jointe : ${a.name}`)
       md.push(m.content, '')
@@ -384,7 +385,7 @@ function Thread({ conv, files }: { conv: Conversation; files: CodeFile[] }) {
           return (
             <Fragment key={m.id}>
               <MessageView msg={m} convId={conv.id} files={byMsg.get(m.id)} isLast={i === conv.messages.length - 1} />
-              {etapes && <Deroule demande={m} etapes={etapes} enCours={enCours && !conv.messages.slice(i + 1).some((x) => x.role === 'user' && !x.midTurn)} />}
+              {etapes && <Deroule demande={m} etapes={etapes} enCours={enCours && !conv.messages.slice(i + 1).some((x) => x.role === 'user' && !x.midTurn && !x.relance)} />}
             </Fragment>
           )
         })}
