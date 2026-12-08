@@ -12,6 +12,7 @@ npm run doctor                  # vérification complète (ne démarre rien, n'u
 npm run typecheck               # vérification des types
 npm run build && npm start      # version installée, plus légère : http://127.0.0.1:4173 (même agent, même moteur)
 node scripts/test-moteurs.mjs   # démarrage et arrêt automatiques des moteurs, avec de faux moteurs (sans modèle réel)
+node scripts/test-reconstruction.mjs   # mise à jour au lancement après un git pull (faux projet, faux npm, faux Vite)
 ```
 
 ## Le moteur
@@ -70,7 +71,9 @@ Réglages lus par Lumen pour démarrer le moteur (détails en tête de `agent/mo
    géants sur Mac ≥ 24 Go). Téléchargé **seulement si la personne tape « oui »** (Entrée, « non » ou pas de terminal :
    rien). Un modèle déjà prêt (même nom, ou même empreinte : repris d'Ollama) n'est pas reproposé. Géant choisi de
    24 à 31 Go : mode Économe enregistré dans `~/.lumen/moteurs.json` s'il n'y a pas déjà un choix.
-6. **Dépendances et construction** : `npm ci` puis `npm run build` (journal : `~/.lumen/build.log`).
+6. **Dépendances et construction** : `npm ci` puis `npm run build` (journal : `~/.lumen/build.log`) ; la construction
+   marque `dist/` (`dist/.lumen-build.json`), puis `node scripts/reconstruction.mjs --sans-attente` note les autres
+   repères de la mise à jour au lancement (voir plus bas), pour que le premier lancement n'ait rien à refaire.
 7. **Téléchargement du modèle** (après un « oui ») : `python -m lumen_moteur.telechargement <source figée> --sha256
    NOM=EMPREINTE… --lisible`, comme la page Modèles : place vérifiée, empreintes du catalogue comparées à Hugging Face
    puis au fichier, reprise après coupure (Mac gardé éveillé par `caffeinate`), rangé dans `~/.lumen/modeles/<modèle>/`
@@ -82,6 +85,40 @@ Réglages lus par Lumen pour démarrer le moteur (détails en tête de `agent/mo
 10. **Lancement** de Lumen dans le navigateur.
 
 Aucune commande `sudo`, aucun droit administrateur : tout va dans le dossier personnel.
+
+### Mise à jour par « git pull »
+
+Lumen installé sert l'interface déjà construite (`dist/`, avec `vite preview`). Après un simple `git pull` dans
+`~/.lumen/app` (`%LOCALAPPDATA%\Lumen\app`), rien d'autre à faire : au lancement suivant, avant de servir quoi que ce
+soit, [`scripts/reconstruction.mjs`](../scripts/reconstruction.mjs) compare des empreintes et refait ce qui ne
+correspond plus.
+
+| Quoi | Comparé à | Si différent |
+|---|---|---|
+| `package-lock.json` (SHA-256) | `node_modules/.lumen-dependances.json` (sinon le verrou caché de npm, `node_modules/.package-lock.json`) | `npm ci` dans `.lumen-installation/`, puis échange avec `node_modules` |
+| sources : `src/`, `public/`, `agent/`, `stubs/`, `index.html`, `vite.config.ts`, `package.json`, `tsconfig.json`, `.env*`, et dépendances installées | `dist/.lumen-build.json`, écrit par chaque `vite build` (commit, date, empreinte) | `vite build` dans `.lumen-dist-nouveau/`, puis échange avec `dist/` |
+| `moteur/requirements-<système>.txt` | `moteur/.venv/.lumen-exigences.json` | `controle_installation.py --exigences` ; paquets pas aux versions figées : `pip install --only-binary=:all: -r …` (comme `lumen update`) |
+| `moteur/ggml/build-<système>-<arch>/SHA256SUMS` | `node_modules/.lumen-ggml.json` | fichiers revérifiés ; différents : avertissement (pull interrompu par une DLL verrouillée) |
+
+- **Deux portes d'entrée.** Le plugin `agent/reconstruction.ts` de `vite.config.ts`, au démarrage de `vite preview`,
+  marche avec tous les lanceurs, y compris ceux installés avant cette vérification (`lumen.ps1`, `Lumen.exe`,
+  `Lumen.app`), qui appellent `vite preview` directement. Les lanceurs récents (`lumen`, `lumen.ps1`) lancent d'abord
+  `node scripts/reconstruction.mjs`, avant que Vite ne charge `vite.config.ts` : une nouvelle dépendance importée par
+  la configuration est ainsi installée à temps. En développement (`npm run dev`), rien n'est vérifié.
+- **Pendant le travail**, une page « Lumen se met à jour » répond sur le port de Lumen (Lumen.exe n'attend que 30 s le
+  serveur) et se recharge seule quand Lumen est prêt. Le journal détaillé est dans `build.log` (`~/.lumen`,
+  `%LOCALAPPDATA%\Lumen`), les messages dans la sortie du serveur (`lumen.log`).
+- **En cas d'échec**, `dist/` et `node_modules` restent tels quels : l'ancienne version est servie, avec un avertissement.
+  Le même essai n'est refait qu'après 30 minutes (`LUMEN_RECONSTRUCTION=forcer` : tout de suite ; `=0` : jamais).
+- **Sans `tsc -b`.** La vérification des types ne change rien à `dist/` (tsconfig : `noEmit`). Sur le PC, une erreur de
+  type bloquerait la mise à jour pour rien ; elle se voit sur le Mac avec `npm run typecheck`.
+- **Sous Windows**, si `node_modules` change alors que `vite preview` tourne déjà (ancien lanceur), ses bibliothèques
+  natives chargées (rolldown) sont d'abord déplacées dans `.lumen-corbeille/`. Windows permet de renommer une DLL en
+  service, pas de la supprimer. Le processus relance ensuite `vite preview` à l'identique avec le nouveau Vite et le
+  suit. Le code Python du moteur (`moteur/lumen_moteur/`) et ses bibliothèques ggml sont lus sur place : un pull
+  n'appelle rien d'autre.
+- `node scripts/reconstruction.mjs --verifier` dit ce qui serait refait, sans rien toucher, et `lumen doctor` le
+  signale aussi.
 
 ### Options
 
@@ -129,12 +166,15 @@ agent/
   winvm.ts             labo « Windows complet » : machine virtuelle Windows 11 ARM (QEMU, SSH, QMP)
   exe.ts               compilateur .exe de l'agent (outil build_exe : compile, teste dans Windows, dépose l'exe)
   proc.ts              lancement de processus partagé par les labos
+  reconstruction.ts    plugin Vite : mise à jour au lancement de vite preview, marque de dist/ à chaque construction
 moteur/                le moteur de Lumen (Python + MLX + noyaux Metal), ses outils, mesures et tests
 lab/                   recettes des labos (linux, android .Dockerfile), « android create » à jour, lumen-exe.sh
   windows-vm/          installation sans intervention de Windows 11 ARM (autounattend.xml, setup.ps1)
 scripts/
   doctor.mjs           vérification (« lumen doctor », Réglages → Diagnostic, fin d'installation)
   test-moteurs.mjs     tests du démarrage automatique des moteurs
+  reconstruction.mjs   Lumen à jour après un git pull (dépendances, interface, paquets du moteur), avant de servir
+  test-reconstruction.mjs  ses essais (faux projet, faux npm, faux Vite, faux Python)
   fingerprint.mjs      empreinte de l'œuvre (AUTHORSHIP.sha256)
 install.sh, install.ps1   installateurs
 ```

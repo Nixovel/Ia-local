@@ -564,6 +564,7 @@ Step 'Dépendances de Lumen'
 $buildLog = Join-Path $LumenHome 'build.log'
 if ($DryRun) {
   Would "npm ci (dépendances de l'interface) puis npm run build (construction), dans $AppDir"
+  Would 'noterait les repères de la mise à jour au lancement (scripts\reconstruction.mjs : dépendances, moteur, ggml)'
 } else {
   Set-Location $AppDir
   Info 'npm ci (quelques minutes la première fois)...'
@@ -575,6 +576,11 @@ if ($DryRun) {
   cmd /c "npm.cmd run build > `"$buildLog`" 2>&1"
   if ($LASTEXITCODE -ne 0) { Die "La construction a échoué : voir $buildLog" }
   Ok 'Application construite'
+  # Mise à jour au lancement (scripts\reconstruction.mjs) : après un simple « git pull », Lumen refait tout seul, avant
+  # de servir, ce qui ne correspond plus (npm ci, construction, paquets du moteur). dist\ vient d'être marqué par la
+  # construction ; ici, les dépendances, le moteur et les bibliothèques ggml sont notés comme vérifiés, pour que le
+  # premier lancement n'ait rien à refaire. Sans effet sur l'installation si cela échoue.
+  if (Test-Path (Join-Path $AppDir 'scripts\reconstruction.mjs')) { $null = Invoke-Sortie 'node' @('scripts/reconstruction.mjs', '--sans-attente') }
 }
 
 # ── 7. Téléchargement du modèle (seulement après un « oui ») ───────────────────
@@ -692,7 +698,7 @@ if ($env:LUMEN_NO_SHORTCUTS -ne '1') {
     # Modèle sans expansion (@' '@) : les variables du lanceur restent intactes, seuls les __CHAMPS__ sont remplacés
     $tpl = @'
 # Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
-# Lance Lumen : le serveur local, puis le navigateur.
+# Lance Lumen : le serveur local, puis le navigateur. Après un simple « git pull », Lumen se remet d'abord à jour.
 #   lumen          lancer                 lumen modele   choisir et télécharger un modèle
 #   lumen doctor   tout vérifier          lumen update   mettre à jour
 $env:Path = '__NODE_BIN__;' + $env:Path
@@ -706,6 +712,9 @@ if (Up $url) { Start-Process $url; exit }
 # Ouvre le navigateur dès que le serveur répond (petit processus en arrière-plan)
 Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', "for (`$i = 0; `$i -lt 60; `$i++) { try { Invoke-WebRequest '$url' -UseBasicParsing -TimeoutSec 1 | Out-Null; Start-Process '$url'; break } catch { Start-Sleep -Milliseconds 500 } }"
 Write-Host "Lumen tourne sur $url - fermez cette fenêtre pour l'arrêter." -ForegroundColor Yellow
+# Après un « git pull » : dépendances (npm ci), interface (vite build) et paquets du moteur remis à jour AVANT de servir,
+# avec une page « Lumen se met à jour » sur le port pendant ce temps (scripts\reconstruction.mjs ; journal : build.log)
+if (Test-Path 'scripts\reconstruction.mjs') { node scripts/reconstruction.mjs --port 4173 }
 node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port 4173 --strictPort
 '@
     function Q($s) { $s.Replace("'", "''") } # apostrophes dans les chemins (ex. C:\Users\O'Brien)

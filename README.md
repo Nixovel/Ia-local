@@ -434,6 +434,12 @@ Ouvrez vous-même http://127.0.0.1:4173. Si rien ne s'affiche, `lumen doctor` di
 
 Pour mettre à jour : `lumen update`.
 
+Un simple `git pull` dans le dossier de Lumen (`~/.lumen/app`, ou `%LOCALAPPDATA%\Lumen\app` sous Windows) suffit
+aussi : au lancement suivant, Lumen voit ce qui a changé et se prépare avant de s'ouvrir, avec une page « Lumen se met
+à jour ». Il réinstalle les dépendances si `package-lock.json` a changé, reconstruit l'interface et met à jour les
+paquets Python du moteur s'ils ont changé. Il n'y a rien d'autre à faire. Si la construction échoue, l'ancienne version
+s'ouvre, et `build.log` (dans `~/.lumen` ou `%LOCALAPPDATA%\Lumen`) dit pourquoi.
+
 Pour désinstaller, sur Mac et Linux, supprimez :
 - le dossier `~/.lumen` (il contient aussi les modèles téléchargés, dans `~/.lumen/modeles`) ;
 - l'application `~/Applications/Lumen.app` ;
