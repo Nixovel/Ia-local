@@ -245,35 +245,52 @@ class Modele:
         base = budget_par_defaut(self.gguf, self.nb_couches, MODES_MEMOIRE[memoire or self.memoire]["experts_gio"])
         return round(base - getattr(self, "reserve_gio", 0.0), 3)
 
+    def plancher_arene(self) -> float:
+        """Taille la plus petite de l'arène (Gio) : PLANCHER_EXPERTS de sa taille nominale, mais jamais sous ce qu'il
+        faut pour garder ses deux zones tampon (ExpertsEnCache.budget_min_zones_gio) si la taille nominale les a. Sans
+        elles, un long prompt est lu « à la demande », sans lecture des experts en fond : 7 218 jetons en 108 s au lieu
+        d'≈ 50 (journal de Lumen du 08/12/2026, arène réduite à 4,25 Gio en econome)."""
+        from .contexte import PLANCHER_EXPERTS
+        nominal = self.budget_nominal()
+        plancher = nominal * PLANCHER_EXPERTS
+        seuil = getattr(self.experts, "budget_min_zones_gio", None)
+        if callable(seuil) and nominal >= seuil():
+            plancher = max(plancher, seuil())
+        return min(nominal, plancher)
+
     def preparer_contexte(self, jetons: int, jetons_prompt: int, octets_gardes: int,
-                          budget_instantanes: int | None = None, journal=print) -> dict | None:
-        """Avant de lire un prompt (generateur.py) : l'arène des experts rend la place qu'il faut à une longue
-        conversation, ou la reprend quand la conversation redevient courte. jetons : longueur finale (prompt + réponse
-        au plus) ; octets_gardes : instantanés et socles déjà en mémoire. L'arène reste entre PLANCHER_EXPERTS et sa
-        taille nominale ; elle ne change que pour au moins 0,25 Gio de moins, ou 1 Gio de plus (ou pour revenir à sa
-        taille nominale) : on ne relit pas des experts pour si peu. Rend ce qui a été fait, ou None (rien à faire, ou
-        pas réglé par __main__)."""
+                          budget_instantanes: int | None = None, journal=print, a_lire: int | None = None,
+                          agrandir: bool = True, jetons_repris_max: int = 0) -> dict | None:
+        """Avant de lire un prompt, et quand la réponse dépasse la place réservée (generateur.py) : l'arène des experts
+        rend la place qu'il faut à une longue conversation, ou la reprend quand la conversation redevient courte.
+        jetons : ce que la conversation occupera vraiment (contexte.reservation : le prompt et un bloc de réponse, PAS
+        le contexte entier, que Lumen ne remplit presque jamais) ; jetons_prompt : le prompt ; octets_gardes :
+        instantanés et socles déjà en mémoire ; a_lire : jetons du prompt qui restent à lire (None : tous) ; agrandir :
+        False pendant une réponse (on n'y fait que de la place) ; jetons_repris_max : le plus long instantané gardé (une
+        conversation qu'on peut reprendre : l'arène ne regrandit pas au-delà de ce que sa reprise permettrait).
+        Calcul : contexte.arene_cible (ne rétrécit que sous la pression du plafond du mode, jamais sous
+        plancher_arene). Rend ce qui a été fait, ou None (rien à faire, ou pas réglé par __main__).
+
+        Avant (jusqu'au 08/12/2026) : jetons = prompt + max_tokens, et sans max_tokens (toutes les requêtes de Lumen)
+        le contexte entier, 49 152 en econome : l'arène tombait de 5,67 à 3,25 Gio pour chaque message, puis
+        regrandissait pour le préchauffage suivant (max_tokens 1) ; deux redimensionnements par message, et la
+        génération se faisait avec 43 % de cache en moins."""
         e = getattr(self, "_elastique", None)
         if not e:
             return None
-        from .contexte import CONTEXTE_MIN as CONTEXTE_MIN_AUTO, PLANCHER_EXPERTS
-        nominal = self.budget_nominal()
-        plancher = nominal * PLANCHER_EXPERTS
-        kv = e["fixes"] + int(jetons) * e["par_jeton"]                       # la conversation, à la fin de la réponse
-        gardes = int(octets_gardes) + e["fixes"] + int(jetons_prompt) * e["par_jeton"]   # + l'instantané de ce prompt
-        if budget_instantanes:
-            gardes = min(gardes, int(budget_instantanes))
-        libre = (e["plafonds"][self.memoire] - e["base"] - e["pool"] - kv - gardes) / 2**30
-        if int(jetons) > CONTEXTE_MIN_AUTO:                                   # long prompt : ses transitoires aussi
-            from .contexte import LECTURE
-            libre -= LECTURE / 2**30
-        cible = min(nominal, max(plancher, int(libre * 4) / 4))
+        from . import contexte as C
         actuel = float(self.budget_experts_gio)
-        reduire = cible <= actuel - 0.25
-        agrandir = actuel < nominal and cible > actuel and (cible >= actuel + 1.0 or cible == nominal)
-        if not (reduire or agrandir):
+        cible = C.arene_cible(plafond=e["plafonds"][self.memoire], base=e["base"], pool=e["pool"],
+                              par_jeton=e["par_jeton"], fixes=e["fixes"], jetons=int(jetons),
+                              jetons_prompt=int(jetons_prompt), octets_gardes=int(octets_gardes),
+                              budget_instantanes=budget_instantanes,
+                              a_lire=int(jetons_prompt if a_lire is None else a_lire),
+                              nominal=self.budget_nominal(), plancher=self.plancher_arene(), actuel=actuel,
+                              agrandir=agrandir, jetons_repris_max=int(jetons_repris_max))
+        if cible is None or cible == actuel:
             return None
         t0 = time.perf_counter()
+        mx.synchronize()                    # aucun calcul en vol ne lit encore l'arène (appel possible entre deux jetons)
         chemin = self.chemin_profil()
         sortie = self.experts.redimensionner(cible, np.load(chemin) if chemin.exists() else None)
         mx.clear_cache()

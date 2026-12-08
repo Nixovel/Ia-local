@@ -11,7 +11,16 @@ mémoire, et l'interface ne pouvait pas aller au-delà (src/chat.ts, « lumen-me
   choisir(…)                              le contexte retenu, et pourquoi (dictionnaire pour le journal et /props) ;
   mesurer(arch, meta, memoire) → Reglage  (MLX) empreinte après le chargement, mémoire disponible, arène des experts ;
                                           Reglage.pour(mode) refait le calcul pour un mode (changement à chaud) ;
-  appliquer(arch, reglage, contexte)      capacite_max (qwen35), budget des instantanés, arène élastique (Flash-Next).
+  appliquer(arch, reglage, contexte)      capacite_max (qwen35), budget des instantanés, arène élastique (Flash-Next) ;
+  reservation(jetons, reponse, contexte)  la place qu'une requête réserve VRAIMENT : son prompt et un bloc de réponse
+                                          (BLOC), un bloc de plus quand la réponse s'allonge (generateur.py) ;
+  arene_cible(…)                          la taille de l'arène élastique pour cette place (modele.preparer_contexte) :
+                                          ne rétrécit que sous la pression du plafond du mode, avec une marge.
+
+Le contexte retenu ici est ce que le moteur PEUT tenir ; ce qu'une conversation occupe se réserve au fur et à mesure.
+Jusqu'au 08/12/2026, chaque requête réservait d'avance prompt + max_tokens, c'est-à-dire le contexte entier pour une
+requête sans max_tokens (toutes celles de Lumen) : en econome, l'arène des experts tombait de 5,67 à 3,25 Gio à chaque
+message (puis remontait pour le préchauffage suivant, max_tokens 1), pour 7 000 à 27 000 jetons vraiment occupés.
 
 Ce que coûte un jeton (mesuré sur le code, docs/attention.md et l'en-tête de qwen35.py) :
   qwen4exp (Flash-Next)  12 couches d'attention QSA sur 48 (une sur 4) : K et V en float16 (2 têtes × 256 × 2), plus
@@ -61,6 +70,17 @@ LECTURE = 3 * GIO // 2          # transitoires de la lecture d'un long prompt, a
                                 # passage de 16 384 jetons (4 flux × 2 560 float32 : 0,67 Gio, plus leur copie) et un
                                 # morceau d'attention masquée (≤ 0,7 Gio, blocs/qsa.py). Mesuré le 07/12/2026 : sans
                                 # cette marge, 100 000 jetons en rapide montaient à 25,5 Gio (limite de la puce 24,96)
+
+# Arène élastique de Flash-Next, requête par requête (arene_cible ; modele.Modele.preparer_contexte, generateur.py)
+BLOC = 4096                     # la place d'une conversation se réserve par blocs de 4 096 jetons (0,13 Gio chez
+                                # Flash-Next) : son prompt et un bloc de réponse, un bloc de plus chaque fois que la
+                                # réponse s'allonge ; jamais le contexte entier d'avance
+REDUCTION_MIN = 0.25            # Gio : l'arène ne rétrécit que pour au moins cela (on ne relit pas des experts pour si
+AGRANDIR_MIN = 1.0              # peu) ; elle ne regrandit que pour 1 Gio de plus, ou pour revenir à sa taille nominale
+MARGE_REDUCTION = 8192          # quand elle doit rétrécir : place pour 8 192 jetons de plus que la conversation, pour
+                                # ne pas rétrécir encore à chacun des tours suivants
+LECTURE_MIN = 256               # segment à lire au-delà duquel LECTURE compte (modele.SEUIL_COUCHE : en deçà, la lecture
+                                # « à la demande » n'a pas de gros transitoires)
 
 
 def _cle(meta: dict, suffixe: str, defaut=None):
@@ -161,6 +181,60 @@ def choisir(*, par_jeton: int, fixes: int, contexte_max: int, memoire: str, ram_
         raison += " : contexte d'entraînement atteint"
     return {"contexte": int(c), "plafond": int(haut), "place": int(place), "par_jeton": int(par_jeton),
             "raison": raison}
+
+
+def reservation(jetons: int, reponse_max: int, contexte: int) -> int:
+    """Jetons à réserver pour une conversation de `jetons` jetons déjà lus ou à lire, dont la réponse peut encore
+    écrire `reponse_max` jetons : jusqu'au bloc (BLOC) qui suit un bloc de réponse, jamais plus que le contexte. Une
+    requête sans max_tokens (toutes celles de Lumen) et son préchauffage (max_tokens 1) réservent donc la même place,
+    à un bloc près, au lieu du contexte entier pour l'une et du seul prompt pour l'autre."""
+    fin = int(jetons) + max(1, min(int(reponse_max), BLOC))
+    return min(int(contexte), -(-fin // BLOC) * BLOC)
+
+
+def arene_cible(*, plafond: int, base: int, pool: int, par_jeton: int, fixes: int, jetons: int, jetons_prompt: int,
+                octets_gardes: int, budget_instantanes: int | None, a_lire: int, nominal: float, plancher: float,
+                actuel: float, agrandir: bool = True, jetons_repris_max: int = 0) -> float | None:
+    """Taille de l'arène des experts de Flash-Next (Gio) pour une conversation qui occupera VRAIMENT `jetons` jetons
+    (reservation : prompt et bloc de réponse), ou None : on n'y touche pas.
+
+    Ce qui doit tenir sous le plafond du mode, avec le processus (base, sans l'arène) et la réserve de tampons (pool) :
+    l'état de la conversation (fixes + jetons × par_jeton), les instantanés et socles déjà en mémoire (octets_gardes,
+    leurs vrais octets) plus l'instantané de ce prompt (borné par budget_instantanes), et, pour une conversation de
+    plus de CONTEXTE_MIN jetons dont le segment à lire dépasse LECTURE_MIN jetons, les transitoires de sa lecture
+    (LECTURE). L'arène ne rétrécit que sous cette pression (au moins REDUCTION_MIN de moins), et alors avec la place
+    de MARGE_REDUCTION jetons de plus, pour ne pas rétrécir encore au tour suivant ; elle regrandit (agrandir, au début
+    d'une requête seulement) pour au moins AGRANDIR_MIN de plus, ou pour revenir à sa taille nominale, mais jamais
+    au-delà de ce que permettrait la reprise de la plus longue conversation gardée en mémoire (jetons_repris_max : son
+    instantané) : sans cela, passer d'une longue conversation à une courte puis revenir la faisait regrandir puis
+    rétrécir à chaque fois (séance rejouée en rapide : 6 redimensionnements de ≈ 2 s). Toujours entre plancher et
+    nominal, par pas de 0,25 Gio."""
+
+    def borner(octets_libres: float) -> float:
+        return min(float(nominal), max(float(plancher), int(octets_libres / GIO * 4) / 4))
+
+    def libre(marge: int, n: int = int(jetons), prompt: int = int(jetons_prompt), lire: int = int(a_lire)) -> float:
+        kv = fixes + (n + marge) * par_jeton
+        gardes = int(octets_gardes) + fixes + (prompt + marge) * par_jeton
+        if budget_instantanes:
+            gardes = min(gardes, int(budget_instantanes))
+        reste = plafond - base - pool - kv - gardes
+        if n > CONTEXTE_MIN and lire > LECTURE_MIN:
+            reste -= LECTURE
+        return reste
+
+    cible = borner(libre(0))
+    actuel = float(actuel)
+    if cible <= actuel - REDUCTION_MIN:
+        return borner(libre(MARGE_REDUCTION))
+    if not agrandir or actuel >= nominal:
+        return None
+    if int(jetons_repris_max) > int(jetons):          # la place que prendrait sa reprise (un message court de plus)
+        reprise = int(jetons_repris_max) + LECTURE_MIN
+        cible = min(cible, borner(libre(0, reservation(reprise, BLOC, 1 << 62), reprise, LECTURE_MIN)))
+    if cible > actuel and (cible >= actuel + AGRANDIR_MIN or cible == nominal):
+        return cible
+    return None
 
 
 @dataclass

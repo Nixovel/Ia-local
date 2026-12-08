@@ -19,15 +19,22 @@ Générateur : relie le modèle au serveur (protocole Generateur de serveur.py).
     suivant ; toute NOUVELLE conversation relisait alors ses ≈ 3 300 jetons de consignes et d'outils (Flash-Next
     IQ3_XXS, econome : premier mot à 21 à 25 s au lieu de 3 à 4).
     Sur le disque (si le serveur donne un dossier : ~/.lumen/moteur/instantanes ; SOCLES_DISQUE fichiers et
-    SOCLES_DISQUE_OCTETS au plus, 512 Mio : le disque est compté) : un nouveau socle y est écrit après
+    SOCLES_DISQUE_OCTETS au plus, 1 Gio : le disque est compté) : un nouveau socle y est écrit après
     la réponse (fil de fond), si l'architecture sait exporter son état (exporter_etat / importer_etat : qwen4exp) ; au
     démarrage suivant, une nouvelle conversation dont le début est le même le relit (≈ 0,2 s) au lieu de relire ses
-    consignes. Clé du fichier : FORMAT_SOCLE, le fichier du modèle (taille, date), les sources du moteur (taille, date
-    de chaque .py : une mise à jour du code les invalide) et les jetons eux-mêmes, revérifiés à la lecture. L'état
-    relu est celui que la lecture aurait calculé, au bit près (mêmes tableaux) : même texte ensuite.
+    consignes. Clé du fichier : FORMAT_SOCLE, le fichier du modèle (taille, date), les sources du moteur (CONTENU de
+    chaque .py : une vraie modification du code les invalide, plus une simple réécriture des fichiers) et les jetons
+    eux-mêmes, revérifiés à la lecture. L'état relu est celui que la lecture aurait calculé, au bit près (mêmes
+    tableaux) : même texte ensuite.
   - Budget des instantanés en octets (Architecture.octets_instantanes, s'il est donné) : un long document (100 000
     jetons : ≈ 3 Gio de caches d'attention chez Flash-Next) ne doit pas rester en mémoire en quatre exemplaires. Les
     plus anciens partent tant que la somme dépasse le budget (le plus récent reste toujours).
+  - Arène élastique (Architecture.preparer_contexte : Flash-Next, 08/12/2026) : avant la lecture du prompt, la place
+    réservée est celle du prompt et d'un bloc de réponse (contexte.reservation, blocs de contexte.BLOC jetons), pas le
+    contexte entier ; pendant la réponse, un bloc de plus chaque fois qu'elle arrive au bout (entre deux jetons : rien
+    ne lit alors l'arène ; elle ne fait que de la place). Avant, une requête sans max_tokens (toutes celles de Lumen)
+    réservait le contexte entier et son préchauffage (max_tokens 1) le seul prompt : l'arène changeait de taille deux
+    fois par message.
   - Images (lot V1) : generer(…, images=…) reçoit les images placées du prompt (vision/, ImageEncodee avec debut et
     empreinte) et les passe à CHAQUE avancer de la lecture du prompt (l'architecture saute celles déjà lues et reprend
     une image coupée entre deux morceaux). Un instantané n'est repris que si les images qui le précèdent sont les
@@ -56,6 +63,7 @@ from typing import Iterator
 import numpy as np
 
 from .architectures import Architecture, Etat
+from .contexte import reservation
 from .serveur import Echantillonnage
 from .speculation import Reglage, accepter
 from .speculation import choisir as choisir_jeton
@@ -68,10 +76,15 @@ SOCLES = 2             # instantanés « socle » gardés À PART (voir l'en-tê
                        # conversation) : deux jeux de consignes (mode Agent, sans outils…) sans s'évincer l'un l'autre
 FORMAT_SOCLE = "socle-1"   # format des socles sur le disque (changer la valeur les invalide tous)
 SOCLES_DISQUE = 4      # fichiers de socles gardés sur le disque, tous modèles confondus (les plus récents)…
-SOCLES_DISQUE_OCTETS = 512 << 20   # … et 512 Mio au plus en tout (un socle de Flash-Next : ≈ 225 Mo pour 3 300 jetons
-                       # de consignes et d'outils) ; un socle plus gros que cela n'est pas écrit
+SOCLES_DISQUE_OCTETS = 1 << 30    # … et 1 Gio au plus en tout (un socle de Flash-Next : ≈ 250 Mo pour 3 800 jetons
+                       # de consignes et d'outils, cache de la tête MTP compris) ; un socle plus gros n'est pas écrit.
+                       # Était 512 Mio : deux socles seulement y tenaient, et les jeux de consignes de Lumen (Agent + Web,
+                       # sans outils, projet…) s'évinçaient l'un l'autre du disque
 SOCLE_MAX = 16384      # jetons au plus d'un socle : au-delà, ce n'est pas un jeu de consignes mais un long premier
                        # message (un document sans message système) : un instantané ordinaire, jamais sur le disque
+MARGE_RESERVE = 8      # jetons : une passe de vérification (1 + brouillon) ne doit pas dépasser la place réservée
+MESSAGE_VIDE = 16      # jetons au plus d'un dernier message « vide » (préchauffage : « <|im_start|>user\n<|im_end|>\n »,
+                       # 5 jetons chez Qwen) : la frontière d'avant lui est gardée aussi (voir generer)
 
 
 choisir = choisir_jeton          # le jeton suivant (speculation.choisir) : le même calcul avec et sans MTP
@@ -103,13 +116,16 @@ def octets_etat(etat) -> int:
     return total
 
 
-def _signature_sources() -> str:
-    """Taille et date de chaque source du moteur : un socle écrit par un autre code n'est jamais relu."""
-    racine = Path(__file__).resolve().parent
+def _signature_sources(racine: Path | None = None) -> str:
+    """Contenu de chaque source du moteur (chemin et octets) : un socle écrit par un autre code n'est jamais relu.
+    Avant le 08/12/2026 : taille et DATE de chaque fichier ; une fusion ou un « git checkout » qui réécrivait les
+    fichiers sans rien y changer invalidait tous les socles (premier message après chaque mise à jour : consignes
+    relues). ≈ 2 Mo lus une fois par démarrage. racine : le dossier lumen_moteur (tests : un autre dossier)."""
+    racine = Path(racine) if racine is not None else Path(__file__).resolve().parent
     h = hashlib.sha256()
     for f in sorted(racine.rglob("*.py")):
-        s = f.stat()
-        h.update(f"{f.relative_to(racine)}:{s.st_size}:{s.st_mtime_ns};".encode())
+        h.update(f"{f.relative_to(racine).as_posix()}:".encode())
+        h.update(hashlib.sha256(f.read_bytes()).digest())
     return h.hexdigest()[:16]
 
 
@@ -337,6 +353,21 @@ class GenerateurLumen:
         self._ecriture = threading.Thread(target=ecrire, daemon=True, name="socle-disque")
         self._ecriture.start()
 
+    def _reserver(self, jetons: int, jetons_prompt: int, a_lire: int, agrandir: bool) -> int | None:
+        """Arène élastique (Architecture.preparer_contexte : Flash-Next) : la place de `jetons` jetons de conversation,
+        les instantanés et socles en mémoire comptés à leurs vrais octets. Rend les jetons réservés, ou None si
+        l'architecture n'a pas d'arène élastique (rien à suivre pendant la réponse)."""
+        preparer = getattr(self.modele, "preparer_contexte", None)
+        if not callable(preparer):
+            return None
+        gardes = sum(octets_etat(e) for e, _ in self._instantanes) + sum(octets_etat(e) for e in self._socles)
+        # La plus longue conversation gardée (son instantané) : l'arène ne regrandit pas au-delà de ce que sa reprise
+        # permettrait (sinon va-et-vient entre une longue conversation et une courte)
+        repris_max = max((int(e.longueur) for e, _ in self._instantanes), default=0)
+        preparer(jetons, jetons_prompt, gardes, getattr(self.modele, "octets_instantanes", None), a_lire=a_lire,
+                 agrandir=agrandir, jetons_repris_max=repris_max)
+        return int(jetons)
+
     def _tronquable(self, n: int, c: int) -> bool:
         f = getattr(self.modele, "tronquable", None)
         try:
@@ -353,22 +384,29 @@ class GenerateurLumen:
         images = list(images or [])
         etat = self._reprendre(ids, images)
         self.reutilises = etat.longueur
-        # Contexte long (Flash-Next) : l'arène des experts fait de la place avant la lecture, ou la reprend
-        preparer = getattr(self.modele, "preparer_contexte", None)
-        if callable(preparer):
-            gardes = sum(octets_etat(e) for e, _ in self._instantanes) + sum(octets_etat(e) for e in self._socles)
-            preparer(min(len(ids) + max_jetons, self.contexte), len(ids), gardes,
-                     getattr(self.modele, "octets_instantanes", None))
+        # Contexte long (Flash-Next) : l'arène des experts fait de la place avant la lecture, ou la reprend ; la place
+        # réservée est celle du prompt et d'un bloc de réponse (contexte.reservation), un bloc de plus si la réponse
+        # s'allonge (voir la boucle plus bas), jamais le contexte entier d'avance
+        reserve = self._reserver(reservation(len(ids), max_jetons, self.contexte), len(ids),
+                                 len(ids) - etat.longueur, agrandir=True)
         # Points de sauvegarde : juste avant chaque frontière de message (« <|im_start|> » chez Qwen). Le tour suivant
         # d'une conversation ne réécrit pas toujours les messages à l'identique (Lumen met la date et le dossier au
         # début du DERNIER message de l'utilisateur seulement) : garder l'état à chaque frontière permet de reprendre
         # au moins les consignes et la liste des outils, qui ne changent jamais.
         # Deux points suffisent (l'historique se réécrit à l'identique d'un tour à l'autre) : la fin des consignes (la
         # première frontière après elles, pour une nouvelle conversation) et le début de la réponse (la dernière).
+        # Plus, si le DERNIER message est vide (le préchauffage de Lumen : l'historique puis un message vide de
+        # l'utilisateur), la frontière juste avant lui : c'est là que la vraie requête reprendra. Sans elle, un
+        # préchauffage qui relisait toute une conversation (son instantané évincé) ne servait à rien : la requête
+        # repartait de la fin des consignes (séance rejouée du 08/12/2026, econome : 117 s de préchauffage, puis 235 s
+        # de relecture pour la vraie requête). Le dernier message est alors lu seul, « à la demande » (≈ 5 jetons).
         coupures = []
         if self.debut_reponse is not None:
             frontieres = [i for i in range(etat.longueur + 1, len(ids)) if ids[i] == self.debut_reponse]
-            coupures = sorted(set(frontieres[:1] + frontieres[-1:]))
+            coupures = frontieres[:1] + frontieres[-1:]
+            if len(frontieres) >= 2 and frontieres[-1] - frontieres[-2] <= MESSAGE_VIDE:
+                coupures.append(frontieres[-2])
+            coupures = sorted(set(coupures))
         # Le point de la fin des consignes devient un socle (gardé à part, et sur le disque) s'il n'a pas été repris
         socle = self._premiere_frontiere(ids)
         if socle is None or socle <= etat.longueur:
@@ -420,6 +458,12 @@ class GenerateurLumen:
                     yield suivant
                     if suivant in arret or n >= max_jetons:
                         return
+                    if reserve is not None and reserve < self.contexte and etat.longueur + MARGE_RESERVE >= reserve:
+                        # La réponse arrive au bout de la place réservée : un bloc de plus. Entre deux jetons, rien ne lit
+                        # l'arène ; elle ne fait ici que de la place (sous la pression du plafond), jamais l'inverse.
+                        # L'instantané de ce prompt est déjà pris : compté dans les octets gardés (jetons_prompt 0)
+                        reserve = self._reserver(reservation(etat.longueur, max_jetons - n, self.contexte), 0, 0,
+                                                 agrandir=False)
                     k = 0 if tete is None else min(reg.choisir(getattr(ech, "brouillon", None)), max_jetons - n - 1,
                                                    capacite - etat.longueur - 2)
                     if k < 1:

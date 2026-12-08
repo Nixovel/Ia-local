@@ -1163,3 +1163,106 @@ Ce qui a changé (les dimensions par tête restent figées : 256 pour l'attentio
 Premier essai (econome, sur batterie) : chargé en 2,4 s, arène 7,5 Gio, empreinte 11,3 Gio ; « Quelle est la capitale
 de la France ? » → « La capitale de la France est Paris. », 19,7 jetons/s (réponse courte, cache froid). Flash-Next
 après ces changements : mêmes textes au jeton près (maths et code, avant et les deux).
+
+## 12. Décembre 2026 : Flash-Next dans Lumen, aussi vite qu'au banc (arène élastique réglée sur l'usage réel)
+
+Constat (journal de Lumen du 08/12/2026, 55 réponses, econome) : 8,6 jetons/s en moyenne, pas mieux qu'avant le MTP et la
+lecture d'avance (§ 10 : 12,17 au banc), et une première lecture de prompt de 108 s (7 218 jetons).
+
+### 12.1 Causes
+
+- **Va-et-vient de l'arène.** Le moteur ne reçoit jamais le `num_ctx` de Lumen (`agent/strata.ts`, `toOpenAI`, ne le
+  transmet pas ; le contexte du moteur est fixé au démarrage par `--contexte auto`). Ce qui alternait, c'est
+  `max_tokens` : le préchauffage (`src/chat.ts` `prewarm`, 700 ms après la frappe, et `preparerALOuverture`) envoie
+  `num_predict: 1` → `max_tokens: 1` ; la vraie requête (et le résumé de `summarize`) n'en envoie pas, et le serveur
+  prend alors tout le reste du contexte (`serveur.completer`). Le générateur réservait `prompt + max_tokens` : 7 316
+  jetons pour le préchauffage, 49 152 pour la réponse ; l'arène des experts passait de 5,672 à 3,25 Gio (0,7 à 1,0 s),
+  puis revenait à 5,672 au préchauffage suivant (0,8 à 1,1 s) : deux redimensionnements par message, chacun relisant
+  sur le SSD les experts gardés, et toutes les réponses écrites avec 43 % de cache en moins, pour des conversations de
+  7 000 à 27 000 jetons. Les titres (calculés dans l'interface), la mémoire (outils de la même requête) et la réflexion
+  automatique (choix du niveau) n'envoient aucune requête à part. Le banc du § 10 ne voyait rien de tout cela : il
+  donne `max_tokens` (320) et n'active pas l'arène élastique.
+- **Zones tampon perdues.** Une arène n'avait ses deux zones tampon (lecture des longs prompts couche par couche, en
+  fond) qu'à partir de deux fois leur taille : 4,44 Gio pour IQ3_XXS. Réduite à 4,25 Gio ou moins, l'arène d'econome
+  les perdait, et tout prompt de plus de 256 jetons était lu « à la demande », sans lecture en fond : 75 à 80 jetons/s au
+  lieu de 150 à 180 (7 218 jetons en 108 s dans le journal ; 5 764 en 76,7 s et 11 867 en 152,8 s dans la séance
+  rejouée ; les mêmes 5 764 jetons en 34,8 s avec les zones).
+- **Socle absent au premier message.** Les sources du moteur avaient changé (fusion de 10 h 11, MTP) : la signature
+  (taille et DATE de chaque `.py`) invalidait tous les socles écrits avant ; et le disque n'en gardait que deux
+  (512 Mio, ≈ 250 Mo par socle de 3 800 jetons avec le cache de la tête MTP) pour plusieurs jeux de consignes. Le
+  premier message (une conversation existante de 7 218 jetons) relisait donc tout, par le chemin lent.
+- **Préchauffage perdu après une relecture.** Le générateur ne garde que deux points d'une lecture : la fin des
+  consignes et le début de la réponse. Le préchauffage de Lumen finit par un message VIDE de l'utilisateur : quand il
+  relit toute une conversation (son instantané évincé : econome n'en garde que 2, une autre conversation les a pris),
+  le point utile (juste avant ce message vide) n'était pas gardé, et la vraie requête repartait de la fin des
+  consignes : 117 s de préchauffage, puis 235 s de relecture dans la séance rejouée.
+
+### 12.2 Ce qui a changé
+
+- `contexte.reservation` : une requête réserve son prompt et UN bloc de réponse (`BLOC` = 4 096 jetons), arrondi au
+  bloc ; le générateur ajoute un bloc chaque fois que la réponse arrive au bout (entre deux jetons, l'arène ne fait
+  alors que de la place). Préchauffage et réponse réservent la même place, à un bloc près.
+- `contexte.arene_cible` (appelé par `Modele.preparer_contexte`) : l'arène ne rétrécit que si la conversation
+  réellement occupée (état, instantanés et socles à leurs vrais octets, instantané du prompt) ne tient plus sous le
+  plafond du mode ; alors avec la place de 8 192 jetons de plus (pas une réduction par tour) ; elle ne regrandit qu'au
+  début d'une requête, pour 1 Gio de plus ou pour revenir à sa taille nominale, et jamais au-delà de ce que permettrait
+  la reprise de la plus longue conversation gardée en mémoire (pas de va-et-vient entre une longue conversation et une
+  courte). Les transitoires d'un long prompt (`LECTURE`, 1,5 Gio) ne comptent que pour un segment de plus de 256
+  jetons dans une conversation de plus de 32 768.
+- `Modele.plancher_arene` : jamais sous ce qu'il faut pour garder les zones ; `ExpertsEnCache` garde ses zones dès
+  2,5 fois la taille d'une zone (2,78 Gio pour IQ3_XXS, sous le plancher d'econome de 2,84 Gio) ; à côté des zones,
+  les 16 places minimales de chaque classe ne font plus dépasser le budget d'une petite arène.
+- `ExpertsEnCache.redimensionner` : les plus récents vont dans les places du cache lui-même (avant : dans celles des
+  zones prêtées, qu'un long prompt reprend aussitôt) ; ceux qu'une réduction fait sortir sont retenus et reviennent
+  en premier, en fond, quand l'arène regrandit.
+- Socles : signature des sources sur leur CONTENU (une réécriture sans changement ne les invalide plus) ; 1 Gio sur le
+  disque (4 socles).
+- `generateur.generer` : si le dernier message est vide (≤ `MESSAGE_VIDE` jetons), la frontière d'avant lui est
+  gardée aussi ; la vraie requête reprend là.
+
+### 12.3 Mesures : une séance de Lumen rejouée (`outils/mesure_opti.py seance`, 08/12/2026, sur secteur)
+
+Le serveur est lancé comme Lumen le lance (`--memoire`, `--contexte auto`, tête MTP, vision), puis reçoit ce que Lumen
+envoie vraiment : préchauffage à l'ouverture et pendant la frappe (`max_tokens` 1, sans flux), requêtes en flux SANS
+`max_tokens`, étapes de l'agent après chaque appel d'outil (vraie requête Agent + Web de 3 279 jetons ; résultats
+d'outils fixes : 5 résultats de recherche, « page » de 14 000 caractères), deux conversations (A, puis B, puis retour à
+A), puis un redémarrage et une nouvelle conversation (socle relu sur le disque). Mode déterministe, réflexion
+« medium » sauf pour la salutation. Code d'origine (`git archive` de ae8b458) et nouveau code lancés à tour de rôle,
+aucun autre modèle chargé ; le Mac échangeait déjà 2 à 8 Go sur le disque (applications ouvertes).
+Fichiers : `mesures/seance-flashnext-*-20261208.json`.
+
+| | econome avant | econome après | rapide avant | rapide après |
+|---|---|---|---|---|
+| Jetons/s (moyenne pondérée des réponses) | 9,27 | **11,99** (+29 %) | 13,25 | **15,45** (+17 %) |
+| Redimensionnements de l'arène (temps) | 14 (12,0 s) | **1** (0,9 s) | 14 (28,4 s) | **4** (9,3 s) |
+| Arène pendant les réponses | 3 à 4 Gio (5,672 au préchauffage) | 5,672, puis 5 Gio à 17 000 jetons | 7,25 à 10 Gio (13,172 au préchauffage) | 13,172, puis 11 à 12,25 Gio |
+| Lecture des prompts, en tout | 681 s | **223 s** | 312 s | **208 s** |
+| Premier mot d'un message (conversation reprise) | 3,3 à 5,0 s | **2,9 à 3,6 s** | 2,9 à 5,6 s | **2,2 à 5,2 s** |
+| Retour à A après B (instantané évincé) : préchauffage, puis requête | 117 s puis **235 s** | 74 s puis **3,9 s** | 76 s puis **71 s** | 70 s puis **4,9 s** |
+| 5 764 jetons d'outil lus (étape 2 de la recherche) | 76,7 s (arène 3,75 Gio, sans zones) | **34,8 s** | 34,3 s | 32,3 s |
+| Empreinte maximale relevée | 17,9 Gio | 17,3 Gio | 25,0 Gio | 24,7 Gio |
+| Échange sur le disque pendant la séance | + 1,5 Go | + 0 | + 2,4 Go | + 0,4 Go |
+
+Textes : en **rapide**, 10 réponses sur 11 identiques au code d'origine ; en **econome**, identiques jusqu'à la première
+lecture d'un long résultat d'outil, que l'ancien code lisait « à la demande » (arène réduite sans zones) et le nouveau
+couche par couche : deux calculs différents du MoE, une réponse de 158 jetons au lieu de 464, et la suite de la
+conversation diverge. Contrôle : le code d'origine avec l'arène jamais redimensionnée (donc avec ses zones) donne au
+nouveau code **10 réponses sur 11 identiques** au jeton près, y compris ces 158 jetons. La seule réponse différente,
+dans les deux modes, est le retour à A : le nouveau code reprend l'état gardé par le préchauffage au lieu de relire
+13 600 jetons ; le prompt est donc lu en deux morceaux au lieu d'un, et une quasi-égalité bascule au 10e caractère de
+la réflexion (même phénomène qu'entre deux découpages du prompt, § 9.3 ; 215 jetons au lieu de 214, même sens).
+
+### 12.4 Ce qui reste
+
+- Résumés et allègements de Lumen (`src/chat.ts`, `tooLong` et `fit`) : ils réécrivent la conversation, qui est
+  relue presque entière (journal du 08/12/2026 : 20 456 jetons en 227 s, puis 19 443 en 210 s, vers 27 000 jetons).
+  Le seuil compte les jetons à l'estimation (≈ 25 % de trop) ; à revoir côté interface.
+- Conversation existante après un redémarrage : seules les consignes ont un socle sur le disque ; l'historique est
+  relu (le premier message du 08/12/2026 : 3 400 jetons d'historique, ≈ 20 s avec les zones). Garder aussi sur le
+  disque le dernier instantané de la conversation ouverte réglerait ce cas.
+- Un redimensionnement relit encore sur le SSD les experts gardés (0,9 s en econome, ≈ 2 s en rapide) : une arène en
+  plusieurs morceaux, ou allouée sans copie (`mx.asarray(…, copy=False)` sur une projection mémoire dont on rend la
+  fin), l'éviterait ; ils sont désormais rares.
+- Empreinte maximale pendant la lecture d'un long résultat d'outil : 17 Gio en econome (plafond 15,2), 24,3 à 25 Gio
+  en rapide (limite de la puce 24,96), avant comme après ces changements : `LECTURE` n'est réservé qu'au-delà de
+  32 768 jetons. À mesurer finement (relevé toutes les 2 s) avant de le réserver plus tôt.
