@@ -49,6 +49,8 @@ import weakref
 import mlx.core as mx
 import numpy as np
 
+from .. import lignes_exactes
+
 # Constantes du modèle (docs/attention.md §5.2)
 TETES_Q, TETES_KV, DIM_TETE = 24, 2, 256
 ECHELLE = DIM_TETE ** -0.5                   # 1/16
@@ -222,14 +224,18 @@ _POIDS_F32: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 
 
 def _lin_f32(lin, x: mx.array) -> mx.array:
-    """y = lin(x) entièrement en float32 (l'indexeur y est sensible : la frontière du top-k)."""
+    """y = lin(x) entièrement en float32 (l'indexeur y est sensible : la frontière du top-k). Vérification MTP
+    (lignes_exactes.mode_exact) : chaque ligne comme seule (noyau d'une ligne de MLX)."""
     if getattr(lin, "W", None) is not None and lin.W.dtype == mx.float32:   # déjà en float32 (poids.EN_FLOAT32)
-        return x @ lin.W.T
-    W = _POIDS_F32.get(lin)
-    if W is None:
-        W = lin.dense()
-        mx.eval(W)
-        _POIDS_F32[lin] = W
+        W = lin.W
+    else:
+        W = _POIDS_F32.get(lin)
+        if W is None:
+            W = lin.dense()
+            mx.eval(W)
+            _POIDS_F32[lin] = W
+    if lignes_exactes.actif(x.shape[0]):
+        return lignes_exactes.gemv(x, W)
     return x @ W.T
 
 
@@ -278,8 +284,9 @@ def _positions_generation(qi: mx.array, K_blocs: mx.array, n: int, budget: int) 
 def _attention_un_jeton(q: mx.array, K: mx.array, V: mx.array) -> mx.array:
     """Un seul jeton : les 12 têtes q d'un groupe passent comme 12 requêtes de leur tête kv (tête h → kv h // 12).
     Même résultat, mais K et V ne sont lus qu'une fois par tête kv : 0,05 ms au lieu de 0,11 à 2 000 jetons."""
-    o = mx.fast.scaled_dot_product_attention(q.reshape(1, TETES_KV, TETES_Q // TETES_KV, DIM_TETE), K, V, scale=ECHELLE)
-    return o.reshape(1, TETES_Q, 1, DIM_TETE)
+    H = q.shape[1]                                   # têtes q (Flash-Next 24, Qwen4-35B-A3B 16)
+    o = mx.fast.scaled_dot_product_attention(q.reshape(1, TETES_KV, H // TETES_KV, DIM_TETE), K, V, scale=ECHELLE)
+    return o.reshape(1, H, 1, DIM_TETE)
 
 
 def _attention_prompt_clairsemee(q, K, V, qi, K_blocs, p0: int, budget: int, traces) -> mx.array:
@@ -324,33 +331,13 @@ def qsa(x: mx.array, p: dict, cache: CacheQSA, *, blocs_max: int | None = None, 
     """
     budget = BLOCS_MAX if blocs_max is None else blocs_max
     T = x.shape[0]
-    p0 = cache.longueur
-    n = p0 + T
-    x = x.astype(mx.float32)
-    tourner = _rotation(rope, p0, T)
-
-    # 1. Projections ; attn_q : par tête [q (256) | porte (256)]
-    qg = p["attn_q"](x).reshape(T, TETES_Q, 2, DIM_TETE)
-    q, porte = qg[:, :, 0, :], qg[:, :, 1, :]
-    k = p["attn_k"](x).reshape(T, TETES_KV, DIM_TETE)
-    v = p["attn_v"](x).reshape(T, TETES_KV, DIM_TETE)
-    k_brut = _lin_f32(p["indexer.k_proj"], x)                                  # (T, 128), stockée dès le début
-
-    # 2. RMSNorm par tête avant la RoPE ; 3. RoPE aux positions p0 … n − 1. Disposition (1, têtes, T, 256).
-    q = tourner(mx.fast.rms_norm(q, p["attn_q_norm"], EPS).transpose(1, 0, 2)[None])
-    k = tourner(mx.fast.rms_norm(k, p["attn_k_norm"], EPS).transpose(1, 0, 2)[None])
-    v = v.transpose(1, 0, 2)[None]
-
-    # 4. Cache (écriture par tranche dans le tableau pré-alloué)
-    cache._reserver(T)
-    cache.K[:, :, p0:n, :] = k.astype(DTYPE_KV)
-    cache.V[:, :, p0:n, :] = v.astype(DTYPE_KV)
-    cache.k_brut[p0:n] = k_brut
-    cache.longueur = n
-    q = q.astype(DTYPE_KV)
+    x, q, porte, p0, n, tourner = _projeter_ecrire(x, p, cache, rope)
 
     # 5. Positions vues et 6. attention GQA (24 têtes q sur 2 têtes kv, sans répétition)
-    if n // BLOC <= budget:
+    if lignes_exactes.actif(T):
+        # Vérification MTP : chaque ligne exactement comme le jeton seul qu'elle remplace (_attention_lignes)
+        o = _attention_lignes(x, q, p, cache, p0, budget, rope, tourner, traces)
+    elif n // BLOC <= budget:
         # Chaque ligne voit au plus `budget` blocs complets : l'indexeur les garde tous, c'est l'attention dense.
         if T == 1:
             o = _attention_un_jeton(q, cache.K[:, :, :n], cache.V[:, :, :n])
@@ -374,5 +361,82 @@ def qsa(x: mx.array, p: dict, cache: CacheQSA, *, blocs_max: int | None = None, 
             o = _attention_prompt_clairsemee(q, cache.K[:, :, :n], cache.V[:, :, :n], qi, K_blocs, p0, budget, traces)
 
     # 7. Porte de sortie sigmoïde (élément par élément), puis projection 6144 → 2560
-    o = _porte(o[0].transpose(1, 0, 2), porte).reshape(T, TETES_Q * DIM_TETE)       # (T, 24, 256) → (T, 6144)
+    o = _porte(o[0].transpose(1, 0, 2), porte).reshape(T, -1)              # (T, H, 256) → (T, H·256)
     return p["attn_output"](o).astype(mx.float32)
+
+
+def _projeter_ecrire(x: mx.array, p: dict, cache: CacheQSA, rope: np.ndarray | None, requetes: bool = True):
+    """Étapes 1 à 4 de qsa : projections, normes, RoPE, écriture de K, V et des clés brutes au cache. Rend (x float32,
+    q (1, 24, T, 256) en DTYPE_KV, porte (T, 24, 256), p0, n, rotation) ; requetes=False (cache de la tête MTP) : ni
+    q ni porte (None), seulement l'écriture."""
+    T = x.shape[0]
+    p0 = cache.longueur
+    n = p0 + T
+    x = x.astype(mx.float32)
+    tourner = _rotation(rope, p0, T)
+
+    # 1. Projections ; attn_q : par tête [q (256) | porte (256)]
+    q = porte = None
+    if requetes:
+        qg = p["attn_q"](x).reshape(T, -1, 2, DIM_TETE)                       # têtes q : la forme de attn_q
+        q, porte = qg[:, :, 0, :], qg[:, :, 1, :]
+    k = p["attn_k"](x).reshape(T, TETES_KV, DIM_TETE)
+    v = p["attn_v"](x).reshape(T, TETES_KV, DIM_TETE)
+    k_brut = _lin_f32(p["indexer.k_proj"], x)                                  # (T, 128), stockée dès le début
+
+    # 2. RMSNorm par tête avant la RoPE ; 3. RoPE aux positions p0 … n − 1. Disposition (1, têtes, T, 256).
+    if requetes:
+        q = tourner(mx.fast.rms_norm(q, p["attn_q_norm"], EPS).transpose(1, 0, 2)[None])
+    k = tourner(mx.fast.rms_norm(k, p["attn_k_norm"], EPS).transpose(1, 0, 2)[None])
+    v = v.transpose(1, 0, 2)[None]
+
+    # 4. Cache (écriture par tranche dans le tableau pré-alloué)
+    cache._reserver(T)
+    cache.K[:, :, p0:n, :] = k.astype(DTYPE_KV)
+    cache.V[:, :, p0:n, :] = v.astype(DTYPE_KV)
+    cache.k_brut[p0:n] = k_brut
+    cache.longueur = n
+    if requetes:
+        q = q.astype(DTYPE_KV)
+    return x, q, porte, p0, n, tourner
+
+
+def ecrire_kv(x: mx.array, p: dict, cache: CacheQSA, rope: np.ndarray | None = None) -> None:
+    """Les T lignes suivantes du cache (K, V, clés brutes de l'indexeur) pour les entrées x (T, 2560), sans calculer
+    l'attention : lignes du cache de la tête MTP (architectures/qwen4exp_mtp.py), qui ne servent qu'à ses brouillons."""
+    _projeter_ecrire(x, p, cache, rope, requetes=False)
+
+
+def _attention_lignes(x, q, p, cache: CacheQSA, p0: int, budget: int, rope, tourner, traces) -> mx.array:
+    """Vérification MTP (lignes_exactes.mode_exact) : l'attention des T lignes (positions p0 … p0 + T − 1), chacune
+    calculée EXACTEMENT comme qsa la calcule pour un jeton seul à sa position : les mêmes noyaux, sur les mêmes
+    tranches du cache (les lignes suivantes, déjà écrites, restent hors de la tranche). Les clés de blocs de l'indexeur
+    sont mises à jour ligne après ligne, comme jeton après jeton (même découpage des calculs). → (1, 24, T, 256)."""
+    T = q.shape[2]
+    n_final = cache.longueur
+    qi = None
+    sorties = []
+    try:
+        for t in range(T):
+            n = p0 + t + 1
+            q1 = q[:, :, t : t + 1]
+            if n // BLOC <= budget:
+                sorties.append(_attention_un_jeton(q1, cache.K[:, :, :n], cache.V[:, :, :n]))
+                if traces is not None:
+                    traces.append(mx.arange(n_final)[None, :] < n)
+                continue
+            cache._longueur = n                         # l'état qu'aurait le cache après ce jeton seul
+            cache._maj_cles_blocs(p["indexer.k_norm"], rope)
+            if qi is None:
+                qi = _requetes_indexeur(x, p, p0, tourner)                     # (T, 4, 128), ligne par ligne exacte
+            pos = _positions_generation(qi[t : t + 1], cache.K_blocs[: n // BLOC], n, budget)
+            sorties.append(_attention_un_jeton(q1, mx.take(cache.K, pos, axis=2), mx.take(cache.V, pos, axis=2)))
+            if traces is not None:
+                vus = mx.zeros((n_final,), dtype=mx.bool_)
+                vus[pos] = True
+                traces.append(vus[None, :])
+    finally:
+        cache._longueur = n_final
+    if traces is not None and T > 1:
+        traces[-T:] = [mx.concatenate(traces[-T:], axis=0)]
+    return mx.concatenate(sorties, axis=2)

@@ -33,6 +33,7 @@ entre la carte, la RAM et le SSD).
 from __future__ import annotations
 
 import importlib.util
+import os
 import traceback
 from pathlib import Path
 from typing import Sequence
@@ -97,19 +98,89 @@ class Qwen4Exp(Architecture):
     def __init__(self, journal=print):
         self.journal = journal                    # messages du chargement (durée, mémoire, préchauffage)
         self.modele = None
+        self.mtp = None                           # tête MTP (qwen4exp_mtp.py), si chargée
+        self.mtp_raison = ""
 
     # ---------- chargement
 
     def charger(self, gguf, F=None, plan: Plan | None = None) -> None:
         """Ouvre le modèle (Modele : en-tête, diagnostic du catalogue, arène des experts) puis charge sa partie dense
         et préchauffe le cache d'experts. F est ignoré (calcul_interne). Un fichier illisible est refusé par
-        catalogue.ModeleNonPrisEnCharge (Modele), une machine sans MLX par calcul.CalculIndisponible."""
+        catalogue.ModeleNonPrisEnCharge (Modele), une machine sans MLX par calcul.CalculIndisponible.
+        Tête MTP (décembre 2026) : si Plan.mtp et qu'un fichier « mtp-*.gguf » est rattaché au modèle (catalogue :
+        champ « mtp »), elle est chargée (qwen4exp_mtp.py) et sa taille est prise sur l'arène des experts ; sinon le
+        modèle est servi sans MTP, la raison dans mtp_raison."""
         plan = plan if plan is not None else Plan()
         Modele = _classe_modele()
         self.F = F
+        chemin_mtp, self.mtp_raison = self._fichier_mtp(gguf, plan)
+        couche_mtp = self._couche_nextn(gguf) if plan.mtp and not chemin_mtp and not self.mtp_raison.startswith(
+            "vérification") else None
+        if couche_mtp is not None:
+            reserve = sum(t.nb_octets for n, t in gguf.tenseurs.items() if n.startswith(f"blk.{couche_mtp}.")) / 2**30
+            self.mtp_raison = ""
+        else:
+            reserve = os.path.getsize(chemin_mtp) / 2**30 if chemin_mtp else 0.0
+        reserve = {"reserve_gio": reserve} if reserve else {}
         self._adopter(Modele(str(gguf.fichiers[0]), memoire=plan.memoire,
-                             budget_experts_gio=plan.budget_experts_gio, gguf=gguf))
+                             budget_experts_gio=plan.budget_experts_gio, gguf=gguf, **reserve))
         self.charger_partie_dense(self.journal)
+        if chemin_mtp:
+            self.brancher_mtp(chemin_mtp)
+        elif couche_mtp is not None:
+            self.brancher_mtp(None, couche_mtp)
+
+    @staticmethod
+    def _couche_nextn(gguf) -> int | None:
+        """La couche MTP du GGUF lui-même (« nextn », format de llama.cpp : Qwen4-35B-A3B), si elle est lisible et que
+        la vérification exacte est possible ; sinon None."""
+        from ..catalogue import couches
+        m = gguf.meta
+        try:
+            n = int(m.get(f"{m.get('general.architecture')}.nextn_predict_layers", 0) or 0)
+            l = couches(m)
+        except (KeyError, TypeError, ValueError):                 # en-tête incomplet (miniatures, tests) : pas de tête
+            return None
+        if n < 1 or f"blk.{l}.nextn.eh_proj.weight" not in gguf.tenseurs:
+            return None
+        from .. import lignes_exactes
+        return None if lignes_exactes.disponible() else l
+
+    @staticmethod
+    def _fichier_mtp(gguf, plan: Plan) -> tuple[str | None, str]:
+        """(fichier de la tête MTP à charger, ou None ; raison sinon)."""
+        if not plan.mtp:
+            return None, "coupée (--mtp non)"
+        try:
+            from ..catalogue import decrire
+            fichier = decrire(gguf.fichiers[0]).get("mtp")
+        except Exception as e:                                     # catalogue illisible : servi sans MTP
+            return None, f"fichier de la tête introuvable ({e})"
+        if not fichier:
+            return None, "pas de fichier « mtp-*.gguf » dans le dossier du modèle"
+        from .. import lignes_exactes
+        raison = lignes_exactes.disponible()
+        if raison:
+            return None, raison
+        return str(fichier), ""
+
+    def brancher_mtp(self, chemin_mtp: str | None, couche: int | None = None) -> None:
+        """Charge la tête MTP (qwen4exp_mtp.TeteMTPQwen4Exp : fichier à part, ou couche « nextn » du GGUF) et la
+        branche sur le modèle (crochet de chaque passe) ; refusée (fichier illisible, autres dimensions) : le modèle
+        reste servi sans MTP, la raison dans mtp_raison."""
+        from ..catalogue import ModeleNonPrisEnCharge
+        from .qwen4exp_mtp import TeteMTPQwen4Exp
+        try:
+            if chemin_mtp:
+                tete = TeteMTPQwen4Exp(self.modele, chemin_mtp, self.journal)
+            else:
+                tete = TeteMTPQwen4Exp.couche_nextn(self.modele, couche, self.journal)
+        except (ModeleNonPrisEnCharge, OSError, ValueError, KeyError) as e:
+            self.mtp, self.mtp_raison = None, str(e)
+            self.journal(f"MTP désactivé : {e}")
+            return
+        self.modele.mtp, self.modele.crochet_mtp = tete, tete.lire
+        self.mtp, self.mtp_raison = tete, ""
 
     @classmethod
     def envelopper(cls, modele, journal=print) -> "Qwen4Exp":
@@ -153,6 +224,26 @@ class Qwen4Exp(Architecture):
             raise ValueError(f"qwen4exp : rope.dimension_sections = {list(sections)} : les images ne se lisent ici "
                              f"qu'avec [11, 11, 10, 0] sur 64 dimensions (blocs/qsa.py)")
         return verifier_images(images, int(meta["qwen4exp.embedding_length"]), "qwen4exp")
+
+    # ---------- décodage spéculatif (tête MTP : qwen4exp_mtp.py ; vérification exacte : modele.Modele.verifier)
+
+    def verifier(self, ids: Sequence[int], etat: Etat):
+        from ..lignes_exactes import NT_EXACT
+        if len(ids) > NT_EXACT:
+            return super().verifier(ids, etat)
+        return self.modele.verifier([int(i) for i in ids], etat)
+
+    def retenir(self, etat: Etat, n: int) -> None:
+        if getattr(self, "_avant_verification", None) is not None:          # repli générique d'Architecture
+            return super().retenir(etat, n)
+        self.modele.retenir(etat, n)
+
+    @property
+    def octets_par_jeton_extra(self) -> int:
+        """Octets par jeton du cache de la tête MTP (une couche QSA de plus) : contexte.mesurer les ajoute."""
+        if self.mtp is None:
+            return 0
+        return 2 * (256 + 256) * 2 + 128 * 4 + 128 * 4 // 4
 
     # ---------- mémoire
 

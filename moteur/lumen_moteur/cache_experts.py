@@ -29,6 +29,13 @@ Cache des experts en mémoire, lus sur le SSD à la demande (docs/mlx-et-ssd.md)
     tampon). Ces lectures n'évincent rien du cache : les experts « chauds » de la génération restent en place.
     Hors long prompt, la mémoire des zones est prêtée au cache, découpée en places de chaque classe.
 
+  - Lecture d'avance (décembre 2026, lecture_avance.py) : anticiper(l, ids, limite) lit EN FOND (FILS_AVANCE fils à
+    part) des experts que la couche l demandera probablement, dans des places RÉSERVÉES de leur classe (AVANCE_PAR_CLASSE,
+    hors du LRU et jamais dans les zones tampon). Une demande qui en trouve un attend la fin de sa lecture (celles pas
+    encore commencées passent dans ses lectures urgentes), puis il entre dans le LRU et la classe reprend une place
+    réservée au bout froid du LRU (comme l'aurait fait le défaut évité). Ceux qu'aucune demande ne prend sont abandonnés
+    (places rendues) sans avoir rien évincé. stats()["lecture_avance"] : lancées, utiles, perdues, annulées.
+
 Variable LUMEN_PLACES_UNIFORMES=1 (diagnostic, mesures) : une seule taille de place, celle du plus gros expert de
 toutes les couches, comme avant le 26/11/2026.
 
@@ -57,6 +64,9 @@ CONTOURNER_CACHE_SYSTEME = True   # lectures des experts hors du cache de fichie
 ALIGNEMENT = 256          # chaque matrice d'une place commence à un multiple de 256 octets (lectures alignées du GPU)
 MIN_PLACES = 16           # places au moins par classe
 MARGE = 16                # la plus grande classe : au moins `nombre` (512) + MARGE places (voir _place_libre)
+AVANCE_PAR_CLASSE = 24    # lecture d'avance (lecture_avance.py) : places réservées par classe, hors du LRU (un expert lu
+                          # d'avance et jamais demandé n'évince donc rien du cache) ; au plus 1/16 des places de la classe
+FILS_AVANCE = 4           # fils des lectures d'avance (le SSD sature dès 4 ; les demandes ont leurs 16 fils à elles)
 
 
 def _aligner(n: int) -> int:
@@ -76,6 +86,7 @@ class _Classe:
         self.quota = 0                            # places du cache (hors zones prêtées)
         self.libres: list[int] = []               # numéros de place libres (le prochain servi en fin de liste)
         self.lru: OrderedDict[tuple[int, int], int] = OrderedDict()   # du plus ancien au plus récent
+        self.avance: list[int] = []               # places libres réservées à la lecture d'avance (hors du LRU)
 
 
 class ExpertsEnCache:
@@ -147,6 +158,10 @@ class ExpertsEnCache:
         self._verrou = threading.Lock()
         self._fils = ThreadPoolExecutor(fils, thread_name_prefix="experts")
         self._fils_fond = ThreadPoolExecutor(4, thread_name_prefix="experts-fond")   # préchauffage en fond
+        self._fils_avance = ThreadPoolExecutor(FILS_AVANCE, thread_name_prefix="experts-avance")
+        # Lecture d'avance (anticiper) : (couche, expert) → (classe, place réservée, lectures) ; pas encore demandés
+        self._vol: dict[tuple[int, int], tuple[int, int, list]] = {}
+        self.avance = {"lancees": 0, "utiles": 0, "perdues": 0, "annulees": 0, "attente_s": 0.0}
         self._fond: threading.Thread | None = None
         self._stop_fond = threading.Event()
         self.trouves = self.lus = 0
@@ -183,7 +198,18 @@ class ExpertsEnCache:
         self._plat = self._vue.reshape(-1)                                     # vue à plat (aucune copie)
         for c, d in zip(self.classes, debut):
             c.libres = [(d + i * c.taille) // self.unite for i in range(c.quota - 1, -1, -1)]
+        self._vol.clear()
         self.rendre_zones()                                                    # hors long prompt : places du cache
+        # Places de la lecture d'avance : prises dans le cache lui-même (jamais dans les zones tampon, reprises par les
+        # longs prompts), sans toucher à la garantie d'emprunt de la plus grande classe (_besoin)
+        limite = self.debut_zones // self.unite
+        for c in self.classes:
+            n_av = min(AVANCE_PAR_CLASSE, c.quota // 16)
+            if c is self.classes[-1] and len(self.classes) > 1:
+                n_av = min(n_av, max(0, len(c.libres) - self._besoin()))
+            c.avance = [p for p in c.libres if p < limite][:n_av]
+            for p in c.avance:
+                c.libres.remove(p)
 
     def _besoin(self) -> int:
         """Places qu'il faut à la plus grande classe pour qu'une demande (jusqu'aux 512 experts d'une couche) trouve
@@ -273,12 +299,16 @@ class ExpertsEnCache:
         comme adopter pour la lecture couche par couche). Sans cela, un segment de 65 à 256 jetons (5 000 à 11 000
         experts lus) vidait le cache d'econome de ses experts chauds : génération suivante 3 à 9 % plus lente."""
         with self._verrou:
-            places, travaux = [], []
-            demandes = {(l, e) for e in ids}
+            places, travaux, attendre = [], [], []
+            demandes = {(l, e) for e in ids} | set(self._vol)          # jamais évincé : en cours de lecture d'avance
             self.usage[l, ids] += 1
             for e in ids:
                 cle = (l, e)
                 chaud = not froid or e in chauds
+                if cle in self._vol:                                    # lu d'avance (lecture_avance.py) : il entre
+                    place = self._adopter_avance(cle, demandes, travaux, attendre)   # dans le cache
+                    places.append(place)
+                    continue
                 j = self._ou.get(cle)
                 if j is not None:
                     lru = self.classes[j].lru
@@ -296,7 +326,87 @@ class ExpertsEnCache:
                 places.append(place)
             if travaux:
                 list(self._fils.map(self._lire, travaux))
+            if attendre:
+                t0 = time.perf_counter()
+                for f in attendre:
+                    f.result()
+                self.avance["attente_s"] += time.perf_counter() - t0
+            self._recycler_avance(l)
             return places
+
+    # ---------- lecture d'avance des experts de la couche suivante (lecture_avance.py, décembre 2026)
+
+    def anticiper(self, l: int, ids, limite: int) -> int:
+        """Lance EN FOND (FILS_AVANCE fils, à part de ceux des demandes) la lecture d'au plus `limite` experts de `ids`
+        (couche l, le plus probable d'abord) absents du cache, chacun dans une place réservée de sa classe (hors du
+        LRU : un expert lu d'avance et jamais demandé n'évince rien). Une demande qui le trouve (places_de) attend la
+        fin de sa lecture, puis il entre dans le cache comme un autre ; sinon sa place est rendue (_recycler_avance).
+        Rend le nombre de lectures lancées. Les places des experts de la demande en cours ne sont jamais touchées."""
+        lances = 0
+        with self._verrou:
+            c = self.classes[self._classe_de[l]]
+            for e in ids:
+                if lances >= limite or not c.avance:
+                    break
+                cle = (l, int(e))
+                if cle in self._ou or cle in self._vol:
+                    continue
+                place = c.avance.pop()
+                lectures = [self._fils_avance.submit(self._lire, (place, l, int(e), k)) for k in range(3)]
+                self._vol[cle] = (self._classe_de[l], place, lectures)
+                lances += 1
+            self.avance["lancees"] += lances
+        return lances
+
+    def _adopter_avance(self, cle, demandes, travaux: list, attendre: list) -> int:
+        """Sous le verrou : l'expert `cle`, lu d'avance, entre dans le cache à sa place (ses lectures pas encore
+        commencées sont annulées et passent dans les lectures urgentes de la demande) ; la classe récupère une place
+        réservée en reprenant la plus ancienne du LRU (ou une libre), comme l'aurait fait le défaut évité."""
+        j, place, lectures = self._vol.pop(cle)
+        l, e = cle
+        for k, f in enumerate(lectures):
+            if f.cancel():
+                travaux.append((place, l, e, k))
+            else:
+                attendre.append(f)
+        self._ranger(cle, j, place)
+        self.lus += 1                                                   # lu sur le SSD, mais d'avance
+        self.avance["utiles"] += 1
+        # La classe récupère une place réservée, prise dans le cache lui-même et JAMAIS dans les zones tampon (un long
+        # prompt les reprend, puis rendre_zones les rend au cache : la place serait alors à deux endroits à la fois)
+        c, limite = self.classes[j], self.debut_zones // self.unite
+        libre = next((i for i in range(len(c.libres) - 1, -1, -1) if c.libres[i] < limite), None)
+        if libre is not None:
+            c.avance.append(c.libres.pop(libre))
+        else:
+            for ancien, p in c.lru.items():
+                if ancien not in demandes and p < limite:
+                    del self._ou[ancien]
+                    del c.lru[ancien]
+                    c.avance.append(p)
+                    break
+        return place
+
+    def _recycler_avance(self, l: int | None = None, attendre: bool = False) -> None:
+        """Sous le verrou : les lectures d'avance des couches ≤ l (toutes si l est None) qu'aucune demande n'a prises
+        sont abandonnées (mauvaise prédiction) : annulées si elles n'ont pas commencé, et leur place rendue une fois
+        la lecture finie (attendre=True : on attend les lectures commencées)."""
+        for cle in [k for k in self._vol if l is None or k[0] <= l]:
+            j, place, lectures = self._vol[cle]
+            annulees = [f.cancel() for f in lectures]
+            if attendre:
+                for f, a in zip(lectures, annulees):
+                    if not a:
+                        f.result()
+            if all(a or f.done() for f, a in zip(lectures, annulees)):
+                del self._vol[cle]
+                self.classes[j].avance.append(place)
+                self.avance["perdues" if not any(annulees) else "annulees"] += 1
+
+    def finir_anticipations(self) -> None:
+        """Fin d'une passe (et avant toute opération sur l'arène entière) : plus aucune lecture d'avance en vol."""
+        with self._verrou:
+            self._recycler_avance(None, attendre=True)
 
     def charger(self, l: int, ids: list[int], froid: bool = False, chauds=()) -> dict[str, tuple[mx.array, mx.array, mx.array]]:
         """Même résultat que Experts.charger : {"gate"|"up"|"down": (codes, échelles, biais)} dans l'ordre de `ids`.
@@ -326,6 +436,7 @@ class ExpertsEnCache:
     def liberer_zones(self) -> None:
         """Avant un long prompt : les zones tampon, prêtées au cache pendant la génération, lui sont reprises (les
         experts qui y étaient sont oubliés). Aucun calcul en cours ne doit lire l'arène."""
+        self.finir_anticipations()
         debut = self.debut_zones // self.unite
         with self._verrou:
             for c in self.classes:
@@ -333,6 +444,7 @@ class ExpertsEnCache:
                     del c.lru[cle]
                     del self._ou[cle]
                 c.libres = [place for place in c.libres if place < debut]
+                c.avance = [place for place in c.avance if place < debut]          # (jamais dans les zones)
 
     def rendre_zones(self) -> None:
         """Après un long prompt (et au départ) : la mémoire des zones tampon sert de places de cache en plus, découpée
@@ -343,7 +455,8 @@ class ExpertsEnCache:
         grande = self.classes[-1]
         nombres = self._decouper(self.zones * self.octets_zone, garantie=max(0, self._besoin() - grande.quota))
         with self._verrou:
-            deja = {p for c in self.classes for p in c.libres} | {p for c in self.classes for p in c.lru.values()}
+            deja = ({p for c in self.classes for p in c.libres} | {p for c in self.classes for p in c.lru.values()}
+                    | {p for c in self.classes for p in c.avance} | {v[1] for v in self._vol.values()})
             pos = self.debut_zones
             for n, c in zip(nombres, self.classes):
                 nouvelles = [(pos + i * c.taille) // self.unite for i in range(n)]
@@ -419,6 +532,7 @@ class ExpertsEnCache:
         (évincés en dernier). Lecture parallèle sur le SSD (~6,7 Go/s). Rend le nombre d'experts lus."""
         if usage.shape != self.usage.shape:                                    # profil d'un autre modèle : ignoré
             return 0
+        self.finir_anticipations()
         travaux, n = [], 0
         for j, c in enumerate(self.classes):
             if not c.libres:
@@ -446,6 +560,7 @@ class ExpertsEnCache:
         (le serveur attend la fin de la génération en cours). Rend les durées et les nombres d'experts."""
         t0 = time.perf_counter()
         self.arreter_fond()
+        self.finir_anticipations()
         if profil is not None and profil.shape == self.usage.shape:
             self._profil = profil
         with self._verrou:
@@ -525,10 +640,13 @@ class ExpertsEnCache:
         total = self.trouves + self.lus
         return {"places": self.places, "occupees": len(self._ou), "trouves": self.trouves, "lus": self.lus,
                 "taux": self.trouves / total if total else 0.0, "classes": len(self.classes),
-                "places_par_classe": [len(c.lru) + len(c.libres) for c in self.classes]}
+                "places_par_classe": [len(c.lru) + len(c.libres) for c in self.classes],
+                "lecture_avance": dict(self.avance)}
 
     def fermer(self) -> None:
         self.arreter_fond()
+        self.finir_anticipations()
+        self._fils_avance.shutdown()
         self._fils_fond.shutdown()
         self._fils.shutdown()
         for lecteur in self._lecteurs.values():

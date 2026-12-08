@@ -26,6 +26,13 @@ commencée à r0 = place + décalage → (r0, r0 + ligne, r0 + colonne), le text
 dans Etat.rope, table (3, capacité) des positions de TOUS les jetons lus, créée à la première image (avant : texte seul,
 position = place), et Etat.decalage. Les couches QSA la lisent (blocs/qsa.py : attention, indexeur, clés de blocs) ;
 GDN, hyper-connexions et MoE ne voient pas les positions. Sans image, rien ne change (Etat.rope reste None).
+
+Décodage spéculatif (décembre 2026) : verifier(ids, etat) lit les n + 1 jetons d'un brouillon de la tête MTP
+(architectures/qwen4exp_mtp.py) en UNE passe, chaque ligne au bit près comme la passe d'un jeton seul (lignes_exactes.py,
+attention ligne après ligne, PLE jeton après jeton) ; retenir(etat, n) ramène l'état aux n premiers (récurrence GDN
+refaite à partir de l'état d'avant, longueurs des caches QSA, état PLE gardé, tête MTP prévenue). crochet_mtp reçoit le
+résidu final de chaque passe (cache de la tête). Lecture d'avance (lecture_avance.py) : en génération, chaque MoE lit
+aussi le routeur de la couche suivante et lance en fond la lecture de ses premiers choix absents du cache.
 """
 from __future__ import annotations
 
@@ -39,6 +46,7 @@ import numpy as np
 
 from .blocs.entree_sortie import plongements, tete
 from .blocs.gdn import EtatGDN, gdn
+from .blocs.gdn import reprendre as reprendre_gdn
 from .blocs.hyper import combiner_mix, combiner_rapide, hc_mix_rapide
 from .blocs.moe import moe, moe_couche, moe_couche_generique
 from .blocs.ple import EtatPLE, TablePLE, ple
@@ -46,7 +54,7 @@ from .blocs.qsa import CacheQSA, qsa
 from .cache_experts import ExpertsEnCache
 from .catalogue import ModeleNonPrisEnCharge, couches, diagnostic
 from .gguf import ouvrir
-from . import noyaux
+from . import lignes_exactes, noyaux
 from .noyaux import NT_MAX
 from .poids import Lineaire, Poids
 from .preparation import chemin_profil
@@ -85,11 +93,13 @@ class Etat:
     ids: list[int] = field(default_factory=list)
     rope: np.ndarray | None = None   # images : (3, capacité) int32, positions (t, h, w) des jetons lus ; None : texte seul
     decalage: int = 0                # images : position RoPE − place du prochain jeton de texte
+    mtp: object | None = None        # état de la tête MTP (architectures/qwen4exp_mtp.EtatMTP : son cache, son état
+                                     # caché) ; None sans tête. Il a copie() et tableaux(), comme le reste.
 
     def copie(self) -> "Etat":
         rope = None if self.rope is None else self.rope[:, : self.longueur].copy()
         e = Etat([c.copie() for c in self.couches], self.ple.copie(), self.longueur, list(self.ids), rope,
-                 self.decalage)
+                 self.decalage, None if self.mtp is None else self.mtp.copie())
         mx.eval(e.tableaux())          # copie calculée tout de suite (voir tableaux)
         return e
 
@@ -103,12 +113,14 @@ class Etat:
                 a = getattr(c, nom, None)
                 if isinstance(a, mx.array):
                     sortie.append(a)
+        if self.mtp is not None:
+            sortie.extend(self.mtp.tableaux())
         return sortie
 
 
 class Modele:
     def __init__(self, chemin: str, compact: bool = True, budget_experts_gio: float | None = None,
-                 memoire: str = "rapide", gguf=None):
+                 memoire: str = "rapide", gguf=None, reserve_gio: float = 0.0):
         # 14 Gio pour Flash-Next (et non 16) : à 16, le moteur atteignait 23–24 Go avec les instantanés de conversation,
         # au bord des 25 Go que macOS laisse à la puce graphique ; le système échangeait sur disque et tout ralentissait
         # (×3 mesuré). Un modèle dont la partie dense est plus petite reçoit la différence (budget_par_defaut).
@@ -121,10 +133,21 @@ class Modele:
         memoire : « rapide » ou « econome » (MODES_MEMOIRE).
         gguf : le fichier `chemin` déjà ouvert par gguf.ouvrir (architectures/qwen4exp.py : __main__ l'a ouvert pour
                le tokeniseur), pour ne pas relire l'en-tête ; None : ouvert ici.
+        reserve_gio : mémoire prise sur l'arène des experts de chaque mode (tête MTP, ≈ 0,83 Gio : architectures/
+                      qwen4exp.py) ; l'empreinte totale du mode reste celle d'avant.
         """
         if memoire not in MODES_MEMOIRE:
             raise ValueError(f"réglage de mémoire « {memoire} » inconnu (rapide ou econome)")
         self.memoire = memoire
+        self.reserve_gio = float(reserve_gio)
+        # Tête MTP (architectures/qwen4exp_mtp.py), branchée par architectures/qwen4exp.py : crochet_mtp(R, ids, etat)
+        # reçoit le résidu final (T, 4, 2560) de chaque passe (avancer, verifier) ; retenir le prévient aussi.
+        self.mtp = None
+        self.crochet_mtp = None
+        self._retour = None                      # vérification en cours (verifier → retenir)
+        # Lecture d'avance des experts de la couche suivante (lecture_avance.py), en génération seulement
+        from .lecture_avance import LectureAvance
+        self.lecture_avance = LectureAvance(self)
         mode = MODES_MEMOIRE[memoire]
         self.instantanes = mode["instantanes"]                         # instantanés de conversation (generateur.py)
         self.chemin = chemin
@@ -146,7 +169,15 @@ class Modele:
         # Couches de la passe avant : sans les couches MTP en plus (« blk.48 » de CYBER-FROST, nextn_predict_layers)
         self.nb_couches = couches(m)
         intervalle = int(m[f"{arch}.full_attention_interval"])
-        self.types = ["qsa" if (l + 1) % intervalle == 0 else "gdn" for l in range(self.nb_couches)]
+        recurrentes = m.get(f"{arch}.attention.recurrent_layers")          # Qwen4-35B-A3B : donné couche par couche
+        if recurrentes is not None and len(recurrentes) >= self.nb_couches:
+            self.types = ["gdn" if bool(r) else "qsa" for r in list(recurrentes)[: self.nb_couches]]
+        else:
+            self.types = ["qsa" if (l + 1) % intervalle == 0 else "gdn" for l in range(self.nb_couches)]
+        # Flux du résidu (4 × largeur : Flash-Next 10 240, Qwen4-35B-A3B 8 192) : état de la PLE
+        self.canaux = int(m.get(f"{arch}.hyper_connection.count", 4)) * int(m[f"{arch}.embedding_length"])
+        # Têtes des couches GDN (k, v) : Flash-Next 16 et 48, Qwen4-35B-A3B 16 et 32 (blocs/gdn.py)
+        self.tetes_gdn = (int(m.get(f"{arch}.ssm.group_count", 16)), int(m.get(f"{arch}.ssm.time_step_rank", 48)))
         self.couches_ple = set(int(l) for l in m.get(f"{arch}.ple.layers", []))
         self.contexte_max = int(m[f"{arch}.context_length"])
         # Indexeur de l'attention QSA : actif si compress_ratios vaut 4 pour la couche (Flash-Next). À 0 (CYBER-FROST),
@@ -156,7 +187,7 @@ class Modele:
                         for l in range(self.nb_couches)]
         self.k = int(m.get(f"{arch}.expert_used_count", 10))
         if budget_experts_gio is None:
-            budget_experts_gio = budget_par_defaut(self.gguf, self.nb_couches, mode["experts_gio"])
+            budget_experts_gio = self.budget_nominal(memoire)
         self.budget_experts_gio = budget_experts_gio
         self.poids = Poids(self.gguf, compact=compact)
         # Le profil d'usage des experts (s'il existe) règle aussi la part de chaque taille de place du cache
@@ -190,7 +221,7 @@ class Modele:
         if memoire not in MODES_MEMOIRE:
             raise ValueError(f"réglage de mémoire « {memoire} » inconnu (rapide ou econome)")
         mode = MODES_MEMOIRE[memoire]
-        budget = budget_par_defaut(self.gguf, self.nb_couches, mode["experts_gio"])
+        budget = self.budget_nominal(memoire)
         chemin = self.chemin_profil()
         profil = np.load(chemin) if chemin.exists() else None
         mx.set_cache_limit(mode["pool"])
@@ -209,8 +240,10 @@ class Modele:
                            "base": int(base_sans_arene), "pool": int(reserve_pool)}
 
     def budget_nominal(self, memoire: str | None = None) -> float:
-        """Taille de l'arène des experts d'un mode (Gio), celle d'une conversation courte."""
-        return budget_par_defaut(self.gguf, self.nb_couches, MODES_MEMOIRE[memoire or self.memoire]["experts_gio"])
+        """Taille de l'arène des experts d'un mode (Gio), celle d'une conversation courte (moins reserve_gio : tête
+        MTP)."""
+        base = budget_par_defaut(self.gguf, self.nb_couches, MODES_MEMOIRE[memoire or self.memoire]["experts_gio"])
+        return round(base - getattr(self, "reserve_gio", 0.0), 3)
 
     def preparer_contexte(self, jetons: int, jetons_prompt: int, octets_gardes: int,
                           budget_instantanes: int | None = None, journal=print) -> dict | None:
@@ -254,7 +287,8 @@ class Modele:
     def signature_etat(self) -> str:
         """Ce qui change les nombres d'un état pour les mêmes jetons (en plus du fichier et des sources du moteur)."""
         from .blocs import qsa as _qsa
-        return f"qwen4exp-mlx|blocs={_qsa.BLOCS_MAX}|kv={_qsa.DTYPE_KV}|budgets={self.budgets}"
+        mtp = f"|mtp={self.mtp.chemin.rsplit('/', 1)[-1]}" if self.mtp is not None else ""
+        return f"qwen4exp-mlx|blocs={_qsa.BLOCS_MAX}|kv={_qsa.DTYPE_KV}|budgets={self.budgets}{mtp}"
 
     def exporter_etat(self, etat: Etat) -> tuple[dict, dict]:
         """(tableaux NumPy, description) d'un état SANS image, pour le disque : états GDN tels quels, caches QSA
@@ -273,6 +307,17 @@ class Modele:
                     tableaux[f"{l}.k_brut"], tableaux[f"{l}.K_blocs"] = c.k_brut[:n], c.K_blocs[: c.n_blocs]
                 couches.append({"type": "qsa", "longueur": n, "n_blocs": c.n_blocs})
         tableaux["ple.hist"] = etat.ple.hist
+        mtp = None
+        if etat.mtp is not None and self.mtp is not None and etat.mtp.h is not None:
+            # Tête MTP : ses lignes en attente écrites d'abord, puis son cache et son état caché (signature_etat)
+            em = etat.mtp
+            self.mtp.ecrire_attente(em)
+            n = em.cache.longueur
+            if n and em.cache.K is not None:
+                tableaux["mtp.K"], tableaux["mtp.V"] = em.cache.K[:, :, :n], em.cache.V[:, :, :n]
+                tableaux["mtp.k_brut"], tableaux["mtp.K_blocs"] = em.cache.k_brut[:n], em.cache.K_blocs[: em.cache.n_blocs]
+            tableaux["mtp.h"] = em.h
+            mtp = {"longueur": n, "n_blocs": em.cache.n_blocs}
         mx.eval(list(tableaux.values()))
         sortie = {}
         for k, v in tableaux.items():
@@ -281,6 +326,8 @@ class Modele:
             sortie[k] = np.array(v)
         meta = {"longueur": etat.longueur, "couches": couches,
                 "ple": [-1 if d is None else int(d) for d in etat.ple.derniers]}
+        if mtp is not None:
+            meta["mtp"] = mtp
         return sortie, meta
 
     def importer_etat(self, tableaux: dict, meta: dict) -> Etat:
@@ -301,10 +348,18 @@ class Modele:
                 q.k_brut, q.K_blocs = mx.array(tableaux[f"{l}.k_brut"]), mx.array(tableaux[f"{l}.K_blocs"])
             q._longueur, q.n_blocs = int(c["longueur"]), int(c["n_blocs"])
             couches.append(q)
-        ple = EtatPLE.nouveau()
+        ple = EtatPLE.nouveau(self.canaux)
         ple.derniers = [None if d < 0 else int(d) for d in meta["ple"]]
         ple.hist = mx.array(tableaux["ple.hist"])
         etat = Etat(couches, ple, int(meta["longueur"]))
+        if meta.get("mtp") is not None and self.mtp is not None and "mtp.h" in tableaux:
+            from .architectures.qwen4exp_mtp import EtatMTP
+            q = CacheQSA.nouveau()
+            if meta["mtp"]["longueur"]:
+                q.K, q.V = mx.array(tableaux["mtp.K"]), mx.array(tableaux["mtp.V"])
+                q.k_brut, q.K_blocs = mx.array(tableaux["mtp.k_brut"]), mx.array(tableaux["mtp.K_blocs"])
+            q._longueur, q.n_blocs = int(meta["mtp"]["longueur"]), int(meta["mtp"]["n_blocs"])
+            etat.mtp = EtatMTP(q, mx.array(tableaux["mtp.h"]))
         mx.eval(etat.tableaux())
         return etat
 
@@ -316,8 +371,8 @@ class Modele:
         return chemin_profil(self.chemin)
 
     def etat_neuf(self) -> Etat:
-        couches = [EtatGDN.nouveau() if t == "gdn" else CacheQSA.nouveau() for t in self.types]
-        return Etat(couches, EtatPLE.nouveau())
+        couches = [EtatGDN.nouveau(*self.tetes_gdn) if t == "gdn" else CacheQSA.nouveau() for t in self.types]
+        return Etat(couches, EtatPLE.nouveau(self.canaux))
 
     def _positions(self, etat: Etat, T: int, images) -> tuple[np.ndarray | None, list]:
         """Images (voir l'en-tête) : positions M-RoPE des T jetons à lire, écrites dans etat.rope (créée à la première
@@ -361,6 +416,20 @@ class Modele:
         rope, morceaux = self._positions(etat, len(ids), images)
         if len(ids) > SEUIL_COUCHE and getattr(self.experts, "zones", 0) >= 2:
             return self._avancer_par_couche(ids, etat, tous_les_logits, rope, morceaux)
+        R = self._passe(ids, etat, rope, morceaux)
+        logits = tete(R if tous_les_logits else R[-1:], self.poids.globaux())
+        etat.longueur += len(ids)
+        etat.ids.extend(ids)
+        if self.crochet_mtp is not None:
+            self.crochet_mtp(R, ids, etat)
+        mx.async_eval(logits, *etat.tableaux())                            # état complet calculé dans ce fil
+        return logits
+
+    def _passe(self, ids: list[int], etat: Etat, rope, morceaux, gardes: list | None = None,
+               etats_ple: list | None = None) -> mx.array:
+        """Les couches pour les T jetons `ids` (≤ SEUIL_COUCHE) : rend le résidu final R (T, 4, 2560), avant la tête.
+        gardes, etats_ple : vérification d'un brouillon MTP (verifier) ; les couches GDN y ajoutent de quoi revenir en
+        arrière, la PLE est lue jeton après jeton et chaque état intermédiaire y est ajouté."""
         x0 = self._entree(ids, morceaux)                                   # (T, 2560)
         R = mx.broadcast_to(x0[:, None, :], (x0.shape[0], 4, x0.shape[1]))  # 4 flux identiques
         # Génération (peu de jetons) : les couches s'enchaînent sans mx.eval ; la seule attente par couche est celle
@@ -368,17 +437,30 @@ class Modele:
         generation = len(ids) <= NT_MAX
         xin = inj = None                                                   # mix d'attention déjà fait (fusionné)
         n = self.nb_couches
+        # Lecture d'avance des experts de la couche suivante (lecture_avance.py) : en génération seulement
+        anticipation = self.lecture_avance if generation and self.lecture_avance.actif else None
         for l in range(n):
             p = self.poids.couche(l)
             if l in self.couches_ple:
-                R = ple(R, ids, p, self.table, etat.ple, self.meta)
+                if etats_ple is None:
+                    R = ple(R, ids, p, self.table, etat.ple, self.meta)
+                else:                                                      # vérification : jeton après jeton
+                    lignes = []
+                    for t in range(len(ids)):
+                        lignes.append(ple(R[t : t + 1], ids[t : t + 1], p, self.table, etat.ple, self.meta))
+                        etats_ple.append(etat.ple.copie())
+                    R = mx.concatenate(lignes, axis=0)
                 xin = None
             if xin is None:
                 xin, inj = hc_mix_rapide(R, p["hc_attn_norm"], p["hc_attn_down"], p["hc_attn_up"], p["hc_attn_inject"])
-            y = (gdn(xin, p, etat.couches[l]) if self.types[l] == "gdn"
+            y = (gdn(xin, p, etat.couches[l], gardes) if self.types[l] == "gdn"
                  else qsa(xin, p, etat.couches[l], blocs_max=self.budgets[l], rope=rope))
             R, xin, inj = combiner_mix(R, inj, y, p["hc_ffn_norm"], p["hc_ffn_down"], p["hc_ffn_up"], p["hc_ffn_inject"])
-            ym = moe(xin, p, self.experts, l)
+            if anticipation is None:
+                ym = moe(xin, p, self.experts, l)
+            else:
+                ym = moe(xin, p, self.experts, l, anticipation=anticipation,
+                         suivante=self.poids.couche(l + 1) if l + 1 < n else None)
             if l + 1 < n and (l + 1) not in self.couches_ple:
                 q = self.poids.couche(l + 1)
                 R, xin, inj = combiner_mix(R, inj, ym, q["hc_attn_norm"], q["hc_attn_down"], q["hc_attn_up"],
@@ -389,11 +471,59 @@ class Modele:
                 mx.async_eval(R)                                           # la puce calcule pendant que Python avance
             else:
                 mx.eval(R, xin) if xin is not None else mx.eval(R)
-        logits = tete(R if tous_les_logits else R[-1:], self.poids.globaux())
-        etat.longueur += len(ids)
+        if generation and hasattr(self.experts, "anticiper"):
+            self.lecture_avance.fin_de_passe()                             # lectures inutilisées rendues, réglage
+        return R
+
+    # ---------- vérification d'un brouillon MTP (décembre 2026 ; voir architectures.TeteMTP)
+
+    def verifier(self, ids: list[int], etat: Etat) -> mx.array:
+        """Lit les T = len(ids) jetons (1 à lignes_exactes.NT_EXACT) en UNE passe et rend leurs T lignes de logits
+        (T, 248320), chacune AU BIT PRÈS celle qu'aurait donnée la lecture de ce jeton seul (avancer d'un jeton) :
+        projections par les noyaux d'une ligne de MLX (lignes_exactes.mode_exact), attention ligne après ligne
+        (blocs/qsa.py), PLE jeton après jeton ; les autres opérations (normes, RoPE, routeurs, experts, récurrence GDN)
+        sont déjà les mêmes ligne par ligne (tests/test_lignes_exactes.py ; outils/mesure_opti.py exactitude sur le
+        vrai modèle). Les poids ne sont lus qu'une fois pour les T jetons. Garde de quoi revenir ensuite à l'état après
+        les n premiers (retenir)."""
+        T = len(ids)
+        if not 1 <= T <= lignes_exactes.NT_EXACT:
+            raise ValueError(f"verifier : {T} jetons (1 à {lignes_exactes.NT_EXACT})")
+        p0 = etat.longueur
+        rope, morceaux = self._positions(etat, T, None)
+        gardes, etats_ple = [], []
+        with lignes_exactes.mode_exact():
+            R = self._passe(list(ids), etat, rope, morceaux, gardes, etats_ple)
+            logits = tete(R, self.poids.globaux())
+        etat.longueur += T
         etat.ids.extend(ids)
-        mx.async_eval(logits, *etat.tableaux())                            # état complet calculé dans ce fil
+        self._retour = (etat, p0, T, gardes, etats_ple)
+        if self.crochet_mtp is not None:
+            self.crochet_mtp(R, list(ids), etat)
+        mx.async_eval(logits, *etat.tableaux())
         return logits
+
+    def retenir(self, etat: Etat, n: int) -> None:
+        """Après verifier : etat revient à son état après les n premiers jetons de la passe (1 ≤ n ≤ T), exactement
+        celui qu'aurait donné la lecture de ces n jetons un par un. GDN : récurrence refaite sur les n jetons à partir
+        de l'état d'avant (blocs/gdn.reprendre) ; QSA : longueur ramenée (les lignes suivantes seront réécrites) ; PLE :
+        l'état gardé après le n-ième jeton ; tête MTP : prévenue (son cache, son état caché)."""
+        vu, p0, T, gardes, etats_ple = self._retour or (None, 0, 0, [], [])
+        self._retour = None
+        if vu is not etat or not 1 <= n <= T:
+            raise ValueError("retenir : pas de verifier en cours sur cet état, ou n hors de [1, len(ids)]")
+        if n < T:
+            for g in gardes:
+                reprendre_gdn(g, n)
+            for c in etat.couches:
+                if isinstance(c, CacheQSA):
+                    c.longueur = p0 + n
+            if etats_ple:
+                etat.ple = etats_ple[n - 1].copie()
+            etat.longueur = p0 + n
+            del etat.ids[p0 + n :]
+        if self.mtp is not None:
+            self.mtp.retenir(etat, n)
+        mx.async_eval(*etat.tableaux())
 
     def _avancer_par_couche(self, ids: list[int], etat: Etat, tous_les_logits: bool, rope: np.ndarray | None = None,
                             morceaux: list = ()) -> mx.array:
@@ -414,7 +544,7 @@ class Modele:
         ex.lancer_couche(0, 0)
         Lineaire.garder_deq = True
         try:
-            return self._couches_du_prompt(ids, etat, tous_les_logits, R, bornes, k, rope)
+            logits, R = self._couches_du_prompt(ids, etat, tous_les_logits, R, bornes, k, rope)
         finally:
             ex.rendre_zones()
             Lineaire.garder_deq = False
@@ -422,6 +552,10 @@ class Modele:
                 for v in self.poids.couche(l).values():
                     if isinstance(v, Lineaire):
                         v.oublier()
+        if self.crochet_mtp is not None:                   # hors de garder_deq : la tête ne garde rien de déquantifié
+            self.crochet_mtp(R, ids, etat)
+        mx.async_eval(logits, *etat.tableaux())
+        return logits
 
     def _couches_du_prompt(self, ids, etat, tous_les_logits, R, bornes, k, rope=None) -> mx.array:
         T, n, ex = len(ids), self.nb_couches, self.experts
@@ -465,8 +599,7 @@ class Modele:
         logits = tete(R if tous_les_logits else R[-1:], self.poids.globaux())
         etat.longueur += T
         etat.ids.extend(ids)
-        mx.async_eval(logits, *etat.tableaux())
-        return logits
+        return logits, R
 
     def _avant_moe(self, Rc, ids_c, p, etat, l, rope=None):
         """Un morceau de prompt jusqu'à l'entrée du MoE de la couche l : (PLE), mix, attention, combine, mix (rope :

@@ -44,9 +44,19 @@ import mlx.core as mx
 
 # Dimensions du bloc (docs/attention.md §4.1)
 D = 2560                       # entrée et sortie
-TETES_K, DIM_K = 16, 128       # têtes q/k
-TETES_V, DIM_V = 48, 128       # têtes v (3 par tête k, appariement j % 16)
+TETES_K, DIM_K = 16, 128       # têtes q/k (Flash-Next ; Qwen4-35B-A3B : 16 aussi)
+TETES_V, DIM_V = 48, 128       # têtes v (Flash-Next : 3 par tête k, appariement j % 16 ; Qwen4-35B-A3B : 32)
 CANAUX = 2 * TETES_K * DIM_K + TETES_V * DIM_V   # 10240 canaux de convolution : q | k | v
+# Décembre 2026 : les noyaux reçoivent le nombre de têtes (TK, TV) de la couche (lu dans la forme de ses poids, têtes)
+# ci-dessous) ; les dimensions par tête (128) restent figées : diagnostic du catalogue.
+
+
+def tetes(p: dict) -> tuple[int, int]:
+    """(têtes k, têtes v) d'une couche GDN, d'après ses poids : ssm_a (une valeur par tête v) et la convolution
+    (2·TK·128 + TV·128 canaux)."""
+    tv = int(p["ssm_a"].shape[0])
+    canaux = int(p["ssm_conv1d"].shape[0])
+    return (canaux - tv * DIM_V) // (2 * DIM_K), tv
 PRISES = 4                     # noyau de la convolution
 
 
@@ -60,9 +70,9 @@ class EtatGDN:
         self.S = S             # (48, 128, 128) float32 : S[j, dk, dv]
 
     @staticmethod
-    def nouveau() -> "EtatGDN":
-        return EtatGDN(mx.zeros((PRISES - 1, CANAUX), dtype=mx.float32),
-                       mx.zeros((TETES_V, DIM_K, DIM_V), dtype=mx.float32))
+    def nouveau(tk: int = TETES_K, tv: int = TETES_V) -> "EtatGDN":
+        return EtatGDN(mx.zeros((PRISES - 1, 2 * tk * DIM_K + tv * DIM_V), dtype=mx.float32),
+                       mx.zeros((tv, DIM_K, DIM_V), dtype=mx.float32))
 
     def copie(self) -> "EtatGDN":
         # Les tableaux MLX sont des valeurs : gdn() n'écrit jamais dedans, il les remplace (voir l'en-tête du module).
@@ -87,11 +97,12 @@ inline float softplus_lm(float u) { return u > 20.0f ? u : log1p_lm(metal::exp(u
 
 // Convolution causale de 4 prises pour les canaux c..c+3 au jeton t, puis SiLU. Les lignes d'indice < 0 viennent
 // de l'état (3 entrées brutes précédentes, la plus ancienne en premier) ; w[c, 3] multiplie le jeton courant.
-inline float4 conv_silu_lm(const device float* qkv, const device float* etat, const device float* w, uint c, int t) {
+inline float4 conv_silu_lm(const device float* qkv, const device float* etat, const device float* w, uint c, int t,
+                           uint C) {
     float4 acc = 0.0f;
     for (int i = 0; i < 4; i++) {
         const int src = t - 3 + i;
-        const device float* ligne = src >= 0 ? qkv + src * 10240 : etat + (3 + src) * 10240;
+        const device float* ligne = src >= 0 ? qkv + src * C : etat + (3 + src) * C;
         const float4 xv = *(const device float4*)(ligne + c);
         const float4 wv = float4(w[c * 4 + i], w[c * 4 + 4 + i], w[c * 4 + 8 + i], w[c * 4 + 12 + i]);
         acc = metal::fma(wv, xv, acc);
@@ -101,13 +112,14 @@ inline float4 conv_silu_lm(const device float* qkv, const device float* etat, co
 
 // Nouvel état de convolution, canaux c..c+3 : les 3 dernières lignes BRUTES de [état ; qkv]. Chaque ligne est
 // écrite par un seul jeton (celui qui la lit), ou par le jeton 0 quand elle vient encore de l'ancien état (T < 3).
-inline void etat_conv_lm(const device float* qkv, const device float* etat, device float* sortie, uint c, int t, int nT) {
+inline void etat_conv_lm(const device float* qkv, const device float* etat, device float* sortie, uint c, int t, int nT,
+                        uint C) {
     for (int r = 0; r < 3; r++) {
         const int src = nT - 3 + r;
         if (src >= 0) {
-            if (t == src) *(device float4*)(sortie + r * 10240 + c) = *(const device float4*)(qkv + src * 10240 + c);
+            if (t == src) *(device float4*)(sortie + r * C + c) = *(const device float4*)(qkv + src * C + c);
         } else if (t == 0) {
-            *(device float4*)(sortie + r * 10240 + c) = *(const device float4*)(etat + (3 + src) * 10240 + c);
+            *(device float4*)(sortie + r * C + c) = *(const device float4*)(etat + (3 + src) * C + c);
         }
     }
 }
@@ -118,29 +130,30 @@ _SOURCE_PREP = """
     const uint y = thread_position_in_grid.y;
     const int t = thread_position_in_grid.z;
     const int nT = T;
-    if (y < 16) {
-        const uint cq = y * 128 + lane * 4, ck = 2048 + cq;
-        float4 qv = conv_silu_lm(qkv, conv, wconv, cq, t);
-        float4 kv = conv_silu_lm(qkv, conv, wconv, ck, t);
+    constexpr uint C = 2 * TK * 128 + TV * 128;          // canaux de la convolution : q | k | v
+    if (y < TK) {
+        const uint cq = y * 128 + lane * 4, ck = TK * 128 + cq;
+        float4 qv = conv_silu_lm(qkv, conv, wconv, cq, t, C);
+        float4 kv = conv_silu_lm(qkv, conv, wconv, ck, t, C);
         // normes L2 par tête de 128, epsilon dans la racine ; 1/√128 appliqué à q, une seule fois
         const float nq = 1.0f / metal::precise::sqrt(simd_sum(metal::dot(qv, qv)) + 1e-6f);
         const float nk = 1.0f / metal::precise::sqrt(simd_sum(metal::dot(kv, kv)) + 1e-6f);
         qv *= nq * 0.088388347648318440f;
         kv *= nk;
         const float kq = simd_sum(metal::dot(qv, kv));
-        *(device float4*)(q_out + t * 2048 + cq) = qv;
-        *(device float4*)(k_out + t * 2048 + cq) = kv;
-        if (lane == 0) kq_out[t * 16 + y] = kq;
-        etat_conv_lm(qkv, conv, conv_out, cq, t, nT);
-        etat_conv_lm(qkv, conv, conv_out, ck, t, nT);
+        *(device float4*)(q_out + t * (TK * 128) + cq) = qv;
+        *(device float4*)(k_out + t * (TK * 128) + cq) = kv;
+        if (lane == 0) kq_out[t * TK + y] = kq;
+        etat_conv_lm(qkv, conv, conv_out, cq, t, nT, C);
+        etat_conv_lm(qkv, conv, conv_out, ck, t, nT, C);
     } else {
-        const uint j = y - 16, cv = 4096 + j * 128 + lane * 4;
-        *(device float4*)(v_out + t * 6144 + j * 128 + lane * 4) = conv_silu_lm(qkv, conv, wconv, cv, t);
-        etat_conv_lm(qkv, conv, conv_out, cv, t, nT);
+        const uint j = y - TK, cv = 2 * TK * 128 + j * 128 + lane * 4;
+        *(device float4*)(v_out + t * (TV * 128) + j * 128 + lane * 4) = conv_silu_lm(qkv, conv, wconv, cv, t, C);
+        etat_conv_lm(qkv, conv, conv_out, cv, t, nT, C);
         if (lane == 0) {
             // ssm_a < 0 déjà (−exp(A_log)) : γ = exp(g) ∈ ]0, 1]
-            gam_out[t * 48 + j] = metal::exp(ssm_a[j] * softplus_lm(alpha[t * 48 + j] + dt_bias[j]));
-            bet_out[t * 48 + j] = sigmoide_lm(beta[t * 48 + j]);
+            gam_out[t * TV + j] = metal::exp(ssm_a[j] * softplus_lm(alpha[t * TV + j] + dt_bias[j]));
+            bet_out[t * TV + j] = sigmoide_lm(beta[t * TV + j]);
         }
     }
 """
@@ -160,7 +173,7 @@ _SOURCE_DELTA = """
     const uint j = thread_position_in_grid.y;            // tête v (ordre du GGUF)
     const uint sg = gx / 32, lane = gx % 32;
     const uint part = lane / NC, c0 = lane % NC;
-    const uint kh = j % 16;                              // tête k appariée : j % 16, PAS j / 3
+    const uint kh = j % TK;                              // tête k appariée : j % TK (ordre « tuilé »), PAS j / 3
     const int nT = T;
     int dv[R];
     for (int r = 0; r < R; r++) dv[r] = sg * NC * R + r * NC + c0;
@@ -169,9 +182,9 @@ _SOURCE_DELTA = """
     for (int e = 0; e < E; e++)
         for (int r = 0; r < R; r++) s[r][e] = Sj[e * 128 + dv[r]];
     for (int t = 0; t < nT; t++) {
-        const device float4* kt = (const device float4*)(k + (t * 16 + kh) * 128 + part * E);
-        const device float4* qt = (const device float4*)(q + (t * 16 + kh) * 128 + part * E);
-        const float g = gam[t * 48 + j], b = bet[t * 48 + j], kqs = kq[t * 16 + kh];
+        const device float4* kt = (const device float4*)(k + (t * TK + kh) * 128 + part * E);
+        const device float4* qt = (const device float4*)(q + (t * TK + kh) * 128 + part * E);
+        const float g = gam[t * TV + j], b = bet[t * TV + j], kqs = kq[t * TK + kh];
         float kk[E];
         float ak[R], aq[R];
         for (int r = 0; r < R; r++) { ak[r] = 0.0f; aq[r] = 0.0f; }
@@ -188,8 +201,8 @@ _SOURCE_DELTA = """
         for (uint m = NC; m < 32; m <<= 1)
             for (int r = 0; r < R; r++) { ak[r] += simd_shuffle_xor(ak[r], m); aq[r] += simd_shuffle_xor(aq[r], m); }
         for (int r = 0; r < R; r++) {
-            const float err = v[(t * 48 + j) * 128 + dv[r]] - g * ak[r];          // v − (γS)ᵀk
-            if (part == (uint)r) o[(t * 48 + j) * 128 + dv[r]] = g * aq[r] + b * kqs * err;   // S_nouveauᵀ q
+            const float err = v[(t * TV + j) * 128 + dv[r]] - g * ak[r];          // v − (γS)ᵀk
+            if (part == (uint)r) o[(t * TV + j) * 128 + dv[r]] = g * aq[r] + b * kqs * err;   // S_nouveauᵀ q
             const float be = b * err;
             for (int e = 0; e < E; e++) s[r][e] = fma(kk[e], be, g * s[r][e]);  // γS + k (β err)ᵀ
         }
@@ -204,7 +217,7 @@ _SOURCE_DELTA = """
 
 _SOURCE_SORTIE = """
     const uint lane = thread_position_in_grid.x, j = thread_position_in_grid.y, t = thread_position_in_grid.z;
-    const uint i = t * 6144 + j * 128 + lane * 4;
+    const uint i = t * (TV * 128) + j * 128 + lane * 4;
     const float4 ov = *(const device float4*)(o + i);
     const float inv = 1.0f / metal::precise::sqrt(simd_sum(metal::dot(ov, ov)) / 128.0f + 1e-6f);
     const float4 zv = *(const device float4*)(z + i);
@@ -230,29 +243,34 @@ def _pretraiter(qkv: mx.array, a: mx.array, b: mx.array, p: dict, conv: mx.array
     """→ q (T, 16, 128) normée × 1/√128, k (T, 16, 128) normée, v (T, 48, 128), k·q (T, 16), γ (T, 48), β (T, 48),
     nouvel état de convolution (3, 10240)."""
     T = qkv.shape[0]
+    tk, tv = tetes(p)
     return _PREP(
         inputs=[qkv, conv, p["ssm_conv1d"], a, b, p["ssm_a"], p["ssm_dt.bias"], nT],
-        output_shapes=[(T, TETES_K, DIM_K), (T, TETES_K, DIM_K), (T, TETES_V, DIM_V), (T, TETES_K),
-                       (T, TETES_V), (T, TETES_V), (PRISES - 1, CANAUX)],
+        template=[("TK", tk), ("TV", tv)],
+        output_shapes=[(T, tk, DIM_K), (T, tk, DIM_K), (T, tv, DIM_V), (T, tk),
+                       (T, tv), (T, tv), (PRISES - 1, 2 * tk * DIM_K + tv * DIM_V)],
         output_dtypes=[mx.float32] * 7,
-        grid=(32, TETES_K + TETES_V, T), threadgroup=(32, 8, 1))
+        grid=(32, tk + tv, T), threadgroup=(32, 8, 1))
 
 
 def _delta(q: mx.array, k: mx.array, v: mx.array, gam: mx.array, bet: mx.array, kq: mx.array, S: mx.array,
            nT: mx.array) -> tuple[mx.array, mx.array]:
     """Règle delta sur T jetons → (o (T, 48, 128), nouvel état S (48, 128, 128))."""
-    T = q.shape[0]
+    T, tk = q.shape[0], q.shape[1]
+    tv = v.shape[1]
     return _DELTA(
-        inputs=[q, k, v, gam, bet, kq, S, nT],
-        output_shapes=[(T, TETES_V, DIM_V), (TETES_V, DIM_K, DIM_V)], output_dtypes=[mx.float32, mx.float32],
-        grid=(512, TETES_V, 1), threadgroup=(64, 1, 1))
+        inputs=[q, k, v, gam, bet, kq, S, nT], template=[("TK", tk), ("TV", tv)],
+        output_shapes=[(T, tv, DIM_V), (tv, DIM_K, DIM_V)], output_dtypes=[mx.float32, mx.float32],
+        grid=(512, tv, 1), threadgroup=(64, 1, 1))
 
 
-def gdn(x: mx.array, p: dict, etat: EtatGDN) -> mx.array:
+def gdn(x: mx.array, p: dict, etat: EtatGDN, garde: list | None = None) -> mx.array:
     """x : (T, 2560) float32 ; p = Poids(modele).couche(l) pour une couche GDN (clés : "attn_qkv", "attn_gate",
     "ssm_alpha", "ssm_beta", "ssm_out" → Lineaire ; "ssm_a", "ssm_dt.bias", "ssm_norm" → mx.array float32 ;
     "ssm_conv1d" → mx.array float32 (10240, 4), w[c, k], k = 3 = jeton courant). Met à jour etat (réassigne
-    etat.conv et etat.S) et renvoie (T, 2560) float32."""
+    etat.conv et etat.S) et renvoie (T, 2560) float32.
+    garde : vérification d'un brouillon MTP (modele.Modele.verifier) : on y ajoute (etat, état d'avant, qkv, a, b, p),
+    de quoi revenir ensuite à l'état après les n premiers jetons (reprendre)."""
     x = x.astype(mx.float32)
     T = x.shape[0]
     if T == 0:
@@ -263,12 +281,29 @@ def gdn(x: mx.array, p: dict, etat: EtatGDN) -> mx.array:
     z = p["attn_gate"](x)                                    # (T, 6144)
     b = p["ssm_beta"](x)                                     # (T, 48)
     a = p["ssm_alpha"](x)                                    # (T, 48)
+    if garde is not None:
+        garde.append((etat, etat.conv, etat.S, qkv, a, b, p))
     # 2 à 4. Convolution, SiLU, normes, portes
     q, k, v, kq, gam, bet, conv = _pretraiter(qkv, a, b, p, etat.conv, nT)
     # 5. Récurrence
     o, S = _delta(q, k, v, gam, bet, kq, etat.S, nT)
     # 6. Norme, porte sigmoïde, projection de sortie
-    y = _SORTIE(inputs=[o, z, p["ssm_norm"]], output_shapes=[(T, TETES_V * DIM_V)], output_dtypes=[mx.float32],
-                grid=(32, TETES_V, T), threadgroup=(32, 8, 1))[0]
+    tv = o.shape[1]
+    y = _SORTIE(inputs=[o, z, p["ssm_norm"]], template=[("TV", tv)], output_shapes=[(T, tv * DIM_V)],
+                output_dtypes=[mx.float32], grid=(32, tv, T), threadgroup=(32, 8, 1))[0]
     etat.conv, etat.S = conv, S
     return p["ssm_out"](y)
+
+
+def reprendre(garde: tuple, n: int) -> None:
+    """Après une vérification (gdn(…, garde=…) sur T jetons) : l'état de la couche revient à celui qu'aurait donné la
+    lecture des n premiers jetons seulement (1 ≤ n ≤ T) ; mêmes noyaux, recalculés à partir de l'état d'avant et des
+    projections des n premiers jetons (la récurrence de _DELTA va jeton après jeton : même résultat au bit près)."""
+    etat, conv0, S0, qkv, a, b, p = garde
+    T = qkv.shape[0]
+    if n >= T:
+        return
+    nT = mx.array(n, dtype=mx.int32)
+    q, k, v, kq, gam, bet, conv = _pretraiter(qkv[:n], a[:n], b[:n], p, conv0, nT)
+    _, S = _delta(q, k, v, gam, bet, kq, S0, nT)
+    etat.conv, etat.S = conv, S

@@ -128,7 +128,7 @@ class _NeufOuRemise:
         self.f = f
 
     def __get__(self, obj, cls):
-        return lambda: self.f(cls, obj)
+        return lambda *args: self.f(cls, obj, *args)
 
 
 class EtatPLE:
@@ -139,18 +139,18 @@ class EtatPLE:
     """
 
     RETARD = 9            # (noyau − 1) × dilatation = 3 × 3
-    CANAUX = 10240        # HC × D
+    CANAUX = 10240        # HC × D (Flash-Next ; Qwen4-35B-A3B : 8192, donné par modele.etat_neuf)
 
-    def __init__(self):
+    def __init__(self, canaux: int | None = None):
         self.derniers: list[int | None] = [None, None]
-        self.hist: mx.array = mx.zeros((self.RETARD, self.CANAUX), dtype=mx.float32)
+        self.hist: mx.array = mx.zeros((self.RETARD, canaux or self.CANAUX), dtype=mx.float32)
 
     @_NeufOuRemise
-    def nouveau(cls, obj=None) -> "EtatPLE":
+    def nouveau(cls, obj=None, canaux: int | None = None) -> "EtatPLE":
         if obj is None:
-            return cls()
+            return cls(canaux)
         obj.derniers = [None, None]
-        obj.hist = mx.zeros((cls.RETARD, cls.CANAUX), dtype=mx.float32)
+        obj.hist = mx.zeros((cls.RETARD, canaux or obj.hist.shape[1]), dtype=mx.float32)
         return obj
 
     def copie(self) -> "EtatPLE":

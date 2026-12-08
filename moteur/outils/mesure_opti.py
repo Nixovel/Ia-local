@@ -17,6 +17,12 @@ Mesures du chantier « optimiser les modèles qu'on a » (décembre 2026 : Flash
   segments      SANS serveur : un segment de T jetons après les consignes, lu « à la demande » (experts choisis
                 seulement) ou couche par couche (tous les experts absents), cache remis à neuf avant chaque essai :
                 le seuil modele.SEUIL_COUCHE entre les deux.
+  vitesse       SANS serveur (Flash-Next et sa tête MTP chargés dans ce processus) : jetons/s avant / MTP seul / lecture
+                d'avance seule / les deux, cache d'experts neuf puis chaud, sur des requêtes longues (réflexion comprise,
+                mode Agent avec la vraie requête de Lumen) ; acceptation du MTP, justesse de la lecture d'avance ; textes
+                de tous les réglages comparés (identiques attendus).
+  exactitude    SANS serveur : la vérification d'un brouillon (Modele.verifier, retenir) rend-elle AU BIT PRÈS les
+                logits de la lecture jeton par jeton (contexte court, puis long : indexeur clairsemé) ?
   verification  SANS serveur (modèle chargé dans ce processus, qwen4exp seulement) : coût d'une passe de k jetons
                 (k = 1 à 5, chemin de génération) par rapport à k passes d'un jeton, cache d'experts compris (k
                 jetons, c'est l'union de leurs experts) : ce que coûterait la vérification d'un brouillon MTP.
@@ -462,6 +468,222 @@ def segments(a) -> dict:
             "memoire": a.memoire, "socle": len(socle), "mesures": lignes}
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# vitesse (sans serveur) : MTP et lecture d'avance de Flash-Next, avant / MTP seul / lecture d'avance seule / les deux
+
+QUESTIONS_VITESSE = [
+    ("maths", None, "Combien de nombres entiers entre 1 et 1000 sont divisibles par 3 ou par 7, mais pas par 21 ? "
+                    "Explique ton raisonnement étape par étape."),
+    ("histoire", None, "Écris une histoire d'environ 400 mots sur un gardien de phare et une mouette qui devient son "
+                       "amie."),
+    ("code", None, "Écris en Python une classe LRUCache avec les méthodes get et put en O(1), sans OrderedDict, puis "
+                   "des tests unitaires avec unittest."),
+    ("agent", "lumen", "Explique-moi en détail comment fonctionne une connexion TCP : la poignée de main, le contrôle "
+                       "de flux et la fermeture."),
+]
+CONFIGS = {"avant": (0, False), "mtp": (None, False), "avance": (0, True), "les-deux": (None, True)}
+
+
+def _charger_flashnext(chemin: str, memoire: str, mtp: bool = True):
+    """L'architecture qwen4exp chargée comme le serveur la charge : avec sa tête MTP (si son fichier est là ; l'arène des
+    experts lui cède sa place) ou sans (mtp=False : le moteur d'avant, arène entière)."""
+    from lumen_moteur import architectures as A
+    from lumen_moteur.gguf import ouvrir
+    g = ouvrir(chemin)
+    arch = A.ouvrir(g, None, A.Plan(memoire=memoire, mtp=mtp))
+    return g, arch
+
+
+def _cache_neuf(m) -> None:
+    """Le cache d'experts revient à son état du démarrage (arène neuve, même budget, préchauffée par le profil)."""
+    import gc
+    import mlx.core as mx
+    import numpy as np
+    from lumen_moteur.cache_experts import ExpertsEnCache
+    profil = np.load(m.chemin_profil()) if m.chemin_profil().exists() else None
+    budget = m.budget_experts_gio
+    m.experts.fermer()
+    m.experts = None
+    gc.collect()
+    mx.clear_cache()
+    m.experts = ExpertsEnCache(m.gguf, budget, nb_couches=m.nb_couches, profil=profil)
+    if profil is not None:
+        m.experts.prechauffer(profil)
+
+
+def vitesse(a) -> dict:
+    """Charge Flash-Next (qwen4exp) dans ce processus avec sa tête MTP, puis, pour chaque question (réflexion comprise,
+    mode déterministe) et chaque réglage (--configs : avant = ni MTP ni lecture d'avance, mtp, avance, les-deux), écrit
+    --jetons jetons par le générateur du serveur (GenerateurLumen, celui de Lumen) : d'abord cache d'experts NEUF (remis
+    à son état du démarrage), puis CHAUD (la même requête relancée, cache laissé tel quel). Mêmes conditions pour tous
+    les réglages ; instantanés de conversation vidés avant chaque requête (le prompt est relu). Relève jetons/s (après
+    le premier jeton), acceptation du MTP, justesse et couverture de la lecture d'avance, experts lus, empreinte ; et
+    compare les textes (jetons) de tous les réglages : ils doivent être IDENTIQUES."""
+    import mlx.core as mx
+    import numpy as np
+    from lumen_moteur.gabarit import Gabarit
+    from lumen_moteur.generateur import GenerateurLumen
+    from lumen_moteur.serveur import Echantillonnage, empreinte_octets
+    from lumen_moteur.tokeniseur import Tokeniseur
+
+    chemin = str(Path(a.modele).expanduser())
+    besoin_mtp = any(CONFIGS[c][0] is None for c in a.configs)
+    g, arch = _charger_flashnext(chemin, a.memoire, mtp=besoin_mtp and not a.sans_mtp)
+    m = arch.modele
+    tok, gab = Tokeniseur(g.meta), Gabarit(g.meta)
+    req = json.loads(Path(a.requete).read_text())
+    gen = GenerateurLumen(arch, "mesure", 32768, debut_reponse=tok.ids.get("<|im_start|>"), journal=lambda s: None)
+    arret = {tok.ids["<|im_end|>"], tok.ids["<|endoftext|>"]}
+    print(f"mémoire {a.memoire} : arène {m.budget_experts_gio:g} Gio, MTP {'chargé' if arch.mtp else 'absent : ' + arch.mtp_raison}, "
+          f"empreinte {empreinte_octets() / GIO:.2f} Gio", flush=True)
+    lignes, textes = [], {}
+    for nom, genre, q in QUESTIONS_VITESSE:
+        if nom not in a.questions:
+            continue
+        messages = [{"role": "user", "content": q}]
+        outils = None
+        if genre == "lumen":
+            messages = [{"role": "system", "content": req["system"]},
+                        {"role": "user", "content": f"{_repere(3)}\n\n{q}"}]
+            outils = req["tools"]
+        ids = tok.encoder(gab.rendre(messages, outils=outils, reflexion=True))
+        for config in a.configs:
+            brouillon, avance = CONFIGS[config]
+            m.lecture_avance.voulue = avance if avance else False
+            for cache in a.cache:
+                ex = None                          # aucune référence à l'ancienne arène : jamais deux en mémoire
+                if cache == "neuf":
+                    _cache_neuf(m)
+                gen._instantanes.clear()
+                gen._socles.clear()
+                reg = gen.reglage
+                avant_mtp = (reg.proposes, reg.acceptes)
+                ex = m.experts
+                av0, lus0 = dict(ex.avance), ex.lus
+                ech = Echantillonnage(temperature=0, brouillon=brouillon)
+                t0 = time.perf_counter()
+                sortie, t1 = [], None
+                for t in gen.generer(ids, a.jetons, ech, arret):
+                    if t1 is None:
+                        t1 = time.perf_counter()
+                    sortie.append(t)
+                t2 = time.perf_counter()
+                n = len(sortie)
+                vit = (n - 1) / (t2 - t1) if n > 1 else 0.0
+                p, acc = reg.proposes - avant_mtp[0], reg.acceptes - avant_mtp[1]
+                av = {k: ex.avance[k] - av0.get(k, 0) for k in ("lancees", "utiles", "perdues", "annulees")}
+                lus = ex.lus - lus0
+                ligne = {"question": nom, "config": config, "cache": cache, "jetons_prompt": len(ids), "jetons": n,
+                         "jetons_s": round(vit, 2), "premier_jeton_s": round(t1 - t0, 2),
+                         "mtp_proposes": p, "mtp_acceptes": acc, "acceptation": round(acc / p, 3) if p else None,
+                         "experts_lus_par_jeton": round(lus / max(1, n), 1),
+                         "avance": av, "justesse_avance": round(av["utiles"] / av["lancees"], 3) if av["lancees"] else None,
+                         "couverture_avance": round(av["utiles"] / lus, 3) if lus else None,
+                         "empreinte_gio": round(empreinte_octets() / GIO, 2)}
+                ligne["texte"] = tok.decoder(sortie)
+                ligne["ids"] = sortie
+                lignes.append(ligne)
+                textes.setdefault((nom, cache), {})[config] = sortie
+                print(f"{nom:8s} {config:8s} cache {cache:5s} : {n} jetons, {vit:5.2f} jetons/s"
+                      + (f", MTP {acc}/{p} ({100 * acc / p:.0f} %)" if p else "")
+                      + (f", avance {av['utiles']}/{av['lancees']} servent" if av["lancees"] else "")
+                      + f", {ligne['experts_lus_par_jeton']} experts lus/jeton", flush=True)
+                if a.texte:
+                    print("   ", repr(tok.decoder(sortie)[:200]), flush=True)
+    identiques = {}
+    for (nom, cache), par in textes.items():
+        ref = next(iter(par.values()))
+        identiques[f"{nom}/{cache}"] = all(v == ref for v in par.values())
+        print(f"{nom}/{cache} : textes {'IDENTIQUES' if identiques[f'{nom}/{cache}'] else 'DIFFÉRENTS'} "
+              f"({', '.join(par)})", flush=True)
+    resume = {}
+    for config in a.configs:
+        for cache in a.cache:
+            v = [l["jetons_s"] for l in lignes if l["config"] == config and l["cache"] == cache]
+            if v:
+                resume[f"{config}/{cache}"] = round(float(np.mean(v)), 2)
+    print(json.dumps(resume, ensure_ascii=False), flush=True)
+    return {"test": "vitesse", "heure": datetime.now().isoformat(timespec="seconds"), "modele": chemin,
+            "memoire": a.memoire, "arene_gio": m.budget_experts_gio, "mtp": arch.mtp is not None,
+            "mtp_raison": arch.mtp_raison, "jetons_max": a.jetons, "mesures": lignes, "textes_identiques": identiques,
+            "moyennes_jetons_s": resume, "lecture_avance": m.lecture_avance.resume(),
+            "telechargement_en_cours": _telechargement_en_cours()}
+
+
+def comparer_vitesse(fichiers: list[str]) -> None:
+    """Textes de plusieurs séries « vitesse » (par exemple sans tête MTP chargée, puis avec) : pour chaque question et
+    chaque état du cache, les jetons de tous les réglages de tous les fichiers doivent être identiques."""
+    par: dict = {}
+    for f in fichiers:
+        for l in json.loads(Path(f).read_text())["mesures"]:
+            par.setdefault((l["question"], l["cache"]), []).append((f"{Path(f).stem}:{l['config']}", l["ids"]))
+    tous = 0
+    for (q, c), v in sorted(par.items()):
+        ref = v[0][1]
+        pareils = all(ids == ref for _, ids in v)
+        tous += pareils
+        print(f"{q:9s} cache {c:5s} : {'IDENTIQUES' if pareils else 'DIFFÉRENTS'} ({len(v)} réponses : "
+              f"{', '.join(n for n, _ in v)})")
+    print(f"{tous}/{len(par)} groupes identiques")
+
+
+def _telechargement_en_cours() -> bool:
+    """Un téléchargement (hf download) occupe-t-il le réseau et le SSD pendant la mesure ?"""
+    try:
+        sortie = subprocess.run(["pgrep", "-f", "hf download"], capture_output=True, text=True).stdout
+        return bool(sortie.strip())
+    except OSError:
+        return False
+
+
+def exactitude(a) -> dict:
+    """SANS serveur : la vérification d'un brouillon (Modele.verifier, retenir) donne-t-elle AU BIT PRÈS les logits de
+    la lecture jeton par jeton ? Écrit --jetons jetons un par un (référence), puis les relit par passes de T jetons
+    (motif de T et de n gardés), et compare chaque ligne de logits, et le pas qui suit chaque retenir."""
+    import mlx.core as mx
+    import numpy as np
+    from lumen_moteur.gabarit import Gabarit
+    from lumen_moteur.tokeniseur import Tokeniseur
+
+    g, arch = _charger_flashnext(str(Path(a.modele).expanduser()), a.memoire)
+    m = arch.modele
+    tok, gab = Tokeniseur(g.meta), Gabarit(g.meta)
+    req = json.loads(Path(a.requete).read_text())
+    rapport = {}
+    for nom, messages, outils in (
+            ("court", [{"role": "user", "content": "Écris une fonction Python qui calcule la suite de Fibonacci."}], None),
+            ("long (indexeur clairsemé)", [{"role": "system", "content": req["system"]},
+                                           {"role": "user", "content": "Cherche la météo à Lyon demain."}], req["tools"])):
+        ids = tok.encoder(gab.rendre(messages, outils=outils, reflexion=True))
+        e = m.etat_neuf()
+        z = m.avancer(ids, e)
+        mx.eval(z)
+        base = e.copie()
+        L, s = [np.array(z[-1])], []
+        for _ in range(a.jetons):
+            s.append(int(np.argmax(L[-1])))
+            L.append(np.array(m.avancer([s[-1]], e)[-1]))
+        e2, j, i, lignes, ecarts = base.copie(), 0, 0, 0, 0
+        motif = [(3, 3), (3, 1), (2, 2), (4, 2), (3, 3), (5, 5), (2, 1), (4, 4), (3, 2), (5, 1)]
+        while j < a.jetons - 1:
+            T, n = motif[i % len(motif)]
+            i += 1
+            T = min(T, a.jetons - j)
+            lv = np.array(m.verifier(s[j : j + T], e2))
+            for r in range(T):
+                lignes += 1
+                ecarts += int(not np.array_equal(lv[r], L[j + r + 1]))
+            n = max(1, min(n, T))
+            m.retenir(e2, n)
+            j += n
+        suivant = np.array_equal(np.array(m.avancer([s[j]], e2)[-1]), L[j + 1]) if j < a.jetons else True
+        rapport[nom] = {"jetons_prompt": len(ids), "lignes_verifiees": lignes, "lignes_differentes": ecarts,
+                        "pas_suivant_identique": bool(suivant)}
+        print(nom, json.dumps(rapport[nom], ensure_ascii=False), flush=True)
+    return {"test": "exactitude", "heure": datetime.now().isoformat(timespec="seconds"), "memoire": a.memoire,
+            "resultats": rapport}
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = p.add_subparsers(dest="cmd", required=True)
@@ -504,12 +726,35 @@ def main() -> None:
     ps.add_argument("--requete", default=str(REQUETE_LUMEN))
     ps.add_argument("--tailles", type=int, nargs="+", default=[48, 65, 96, 128, 192, 256, 384])
     ps.add_argument("--json")
+    pz = sp.add_parser("vitesse")
+    pz.add_argument("--modele", default="~/modeles-geants/flash-next-iq3_xxs/"
+                                        "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS-00001-of-00002.gguf")
+    pz.add_argument("--memoire", default="rapide", choices=("rapide", "econome"))
+    pz.add_argument("--requete", default=str(REQUETE_LUMEN))
+    pz.add_argument("--jetons", type=int, default=320)
+    pz.add_argument("--configs", nargs="+", default=list(CONFIGS), choices=list(CONFIGS))
+    pz.add_argument("--questions", nargs="+", default=[q[0] for q in QUESTIONS_VITESSE])
+    pz.add_argument("--cache", nargs="+", default=["neuf", "chaud"], choices=("neuf", "chaud"))
+    pz.add_argument("--texte", action="store_true", help="montrer le début de chaque réponse")
+    pz.add_argument("--sans-mtp", action="store_true", help="ne pas charger la tête MTP (arène entière)")
+    pz.add_argument("--comparer", nargs="+", metavar="JSON", help="comparer les textes de séries déjà faites")
+    pz.add_argument("--json")
+    pe = sp.add_parser("exactitude")
+    pe.add_argument("--modele", default="~/modeles-geants/flash-next-iq3_xxs/"
+                                        "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS-00001-of-00002.gguf")
+    pe.add_argument("--memoire", default="econome", choices=("rapide", "econome"))
+    pe.add_argument("--requete", default=str(REQUETE_LUMEN))
+    pe.add_argument("--jetons", type=int, default=40)
+    pe.add_argument("--json")
     a = p.parse_args()
     if a.cmd == "premier-mot" and a.comparer:
         comparer(*a.comparer)
         return
+    if a.cmd == "vitesse" and a.comparer:
+        comparer_vitesse(a.comparer)
+        return
     sortie = {"aiguille": aiguille, "premier-mot": premier_mot, "verification": verification,
-              "segments": segments, "mtp": mtp}[a.cmd](a)
+              "segments": segments, "mtp": mtp, "vitesse": vitesse, "exactitude": exactitude}[a.cmd](a)
     if a.json:
         Path(a.json).write_text(json.dumps(sortie, ensure_ascii=False, indent=1))
         print(f"→ {a.json}")

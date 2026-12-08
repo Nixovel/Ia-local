@@ -1031,3 +1031,135 @@ Lancé comme Lumen le lance (`--memoire econome`, le réglage de l'utilisateur ;
   **19,1 s → 1,3 à 1,5 s**, tours suivants 1,9 à 2,1 s (`mesures/premier-mot-27b-econome-20261207.json`). Pas encore de
   socle sur le disque pour qwen35 (exporter_etat n'est écrit que pour qwen4exp) : après un redémarrage, la première
   nouvelle conversation relit ses consignes.
+
+## 10. Décembre 2026 (suite) : Flash-Next plus rapide en écrivant (MTP et lecture d'avance)
+
+Demande : « comment le rendre plus rapide ça : réflexion s'écrit à la même vitesse », puis « vasy lance 1 + 2 ». Deux
+chantiers cumulés, **sans changer un seul jeton** en mode déterministe. Outils : `outils/mesure_opti.py vitesse` et
+`exactitude`. Machine : M5, 32 Go, SSD libre (téléchargement de Qwen4 fini), aucun autre modèle chargé ; **sur
+batterie** pendant tous les bancs (AlDente l'avait fait passer sur batterie à 17 h 06) : mêmes conditions pour tous les
+réglages, mais des valeurs absolues un peu plus basses que sur secteur.
+
+### 10.1 Vérification exacte d'un brouillon (`lignes_exactes.py`, `modele.Modele.verifier` / `retenir`)
+
+Le MTP vérifie n + 1 jetons en une passe. Pour que le texte ne change pas, chaque ligne de cette passe doit valoir AU BIT
+PRÈS la passe d'un jeton seul. Ce n'était pas le cas : MLX calcule une ligne seule par ses noyaux « gemv » (matmul) et
+« qmv_fast » / « qmv » (quantized_matmul), et plusieurs lignes par d'autres (gemm, qmv_wide), qui somment dans un autre
+ordre (écarts de 1e-7 à 4e-3 mesurés sur les hyper-connexions, l'indexeur, les Q8_0, Q4_K…) ; refaire la passe d'un
+jeton pour chaque ligne relirait les poids n + 1 fois (≈ 2,2 Go par ligne de plus : 28 ms au lieu de 15 pour 2 lignes).
+
+- `lignes_exactes.gemv` et `qmv` : les T lignes en UN lancement, chacune par le noyau d'une ligne de MLX — les gabarits
+  `GEMVKernel` (gemv.h), `qmv_fast_impl` et `qmv_impl` (quantized.h), **lus dans les en-têtes de la version de MLX
+  installée** (jamais recopiés), seule la grille change. Réglages de MLX pour une ligne retrouvés par comparaison au bit
+  près (BM, BN, SM, SN, TM, TN selon N et K ; qmv_fast si K % 512 = 0). Auto-contrôle au chargement (`disponible()`) :
+  si une autre version de MLX répartissait autrement, le MTP est coupé, avec la raison.
+- Mode exact (`lignes_exactes.mode_exact`) pendant `verifier` : `poids.Lineaire`, les mélanges des hyper-connexions
+  (mêmes graphes compilés, seuls les produits changent), l'indexeur en float32, la porte de l'expert partagé ; attention
+  QSA ligne après ligne (mêmes noyaux, mêmes tranches du cache, clés de blocs mises à jour comme jeton après jeton) ;
+  PLE jeton après jeton. Le reste (normes, RoPE, softmax, routeurs, noyaux des experts, récurrence GDN, nos GEMV sur les
+  blocs GGUF) donne déjà les mêmes nombres ligne par ligne (vérifié).
+- `retenir(etat, n)` : récurrence GDN refaite sur les n premiers jetons à partir de l'état d'avant (`gdn.reprendre`),
+  longueurs des caches QSA ramenées, état PLE gardé après le n-ième jeton, tête MTP prévenue.
+- Preuve (`mesures/exactitude-verification-flashnext-20261207.json`, econome) : 60 jetons écrits un par un, relus par
+  passes de 2 à 5 jetons (10 motifs de jetons gardés) : **83/83 lignes de logits identiques au bit près, contexte court
+  et long (3 325 jetons : indexeur clairsemé)**, et le jeton suivant identique après chaque `retenir`. Miniature :
+  `tests/test_vitesse_flashnext.py` (créneau puce).
+- Coût (cache d'experts chaud, rapide) : vérifier 2 / 3 / 4 / 5 jetons = 1,17 / 1,38 / 1,63 / 1,93 fois un jeton (58 ms),
+  comme le chemin à plusieurs lignes de MLX (1,19 / 1,38 / 1,59 / 1,83) : l'exactitude ne coûte rien.
+
+### 10.2 Tête MTP (`architectures/qwen4exp_mtp.py`)
+
+`mtp-q2_0.gguf` (889 Mo, format de Strata : noms HF, normes brutes « 1 + w », experts gate_up fusionnés) est rattaché
+par le catalogue (champ `mtp` de `--lister`, comme le mmproj). Un fichier « -mtp » ne compte plus comme un modèle : il
+avait détaché le mmproj de Flash-Next. Une couche au format qwen4exp : `fc_hidden · rms(R) + fc_embedding · rms(e)`,
+QSA et MoE du modèle (blocs/qsa, blocs/moe), cache K/V propre (dans `modele.Etat.mtp`, copié avec les instantanés,
+écrit sur le disque avec les socles), 512 experts en mémoire, sortie par son mixeur puis `output.weight` du modèle.
+Une étape de brouillon coûte ≈ 6,5 ms (dont 3,7 ms de lecture de la tête de sortie Q5_K).
+
+- Norme de R **flux par flux** (llama.cpp) plutôt que sur les 10 240 valeurs (vLLM) : premier jeton accepté 80,5 % au
+  lieu de 76,0 % (441 positions, maths / histoire / code) ; pas 2 et 3 : 78 et 83 %. Position RoPE i ou i + 1 : pareil.
+- Mémoire : 0,83 Gio, pris sur l'arène des experts de chaque mode (`Modele(reserve_gio)`) : econome 6,5 → 5,67 Gio,
+  rapide 14 → 13,17 ; empreinte mesurée 12,1-12,7 Gio en econome (12,1-12,5 avant), 19,6-20,3 en rapide (19,4-20,2).
+- Réglage du brouillon (`speculation.Reglage`, commun avec le 27B), deux corrections : acceptation suivie **position
+  par position** (elle baisse avec la position ; une α commune faisait prendre 4 jetons là où 2 payaient le mieux), et
+  temps **remesurés à chaque requête** (`debut_requete`) et jeton seul remesuré tous les 64 tours. Des temps mesurés
+  à cache froid, gardés tels quels, faisaient choisir de mauvaises tailles : premier banc à 13,5 / 14,3 jetons/s en
+  rapide (« code » plus lent qu'avant), 16,9 / 16,5 après la correction, et toutes les questions plus rapides.
+
+### 10.3 Lecture d'avance des experts de la couche suivante (`lecture_avance.py`, `cache_experts.anticiper`)
+
+À la lecture du routeur de la couche l, le moteur lit aussi le routeur de l + 1 appliqué à l'entrée du MoE de l (même
+attente, ≈ 25 µs) ; ses 8 premiers choix absents du cache (au plus 4 par jeton et par couche) sont lus EN FOND (4 fils à
+part) pendant que la puce calcule les experts de l et l'attention de l + 1, dans des **places réservées hors du LRU** (24
+par classe) : un expert lu d'avance et jamais demandé n'évince rien. Une demande qui le trouve attend la fin de sa lecture
+(les lectures pas commencées passent dans ses lectures urgentes) ; il entre alors dans le cache. Jamais dans les zones
+tampon d'un long prompt : un premier essai le permettait, une place se retrouvait à deux endroits après un long prompt et
+les textes changeaient (83/83 lignes différentes en contexte long) ; corrigé, test `test_jamais_deux_fois_la_meme_place`.
+Réglage automatique : pause de 64 jetons si moins de 20 % des lectures d'avance servent. `LUMEN_LECTURE_AVANCE=0` la coupe.
+
+Prédiction (diagnostic, rapide, 120 jetons, 1,1 défaut par couche) : 8 premiers choix → 1,25 lecture par couche, 39 %
+servent, 44 % des défauts évités ; 4 → 0,46, 53 %, 22 % ; 10 → 1,8, 33 %, 52 %. Grille (econome) : 8 / 4 le meilleur.
+Sur PC (RTX 5080), la même idée lisait à travers le LRU et était plus lente (11 à 14 % servaient) : coupée par défaut.
+
+### 10.4 Vitesse (jetons/s, 320 jetons, réflexion comprise, déterministe ; `mesures/vitesse-flashnext-*-20261207.json`)
+
+Quatre requêtes : maths (réflexion), histoire, code, agent (vraie requête de Lumen, mode Agent + Web, 3 300 jetons de
+consignes et d'outils). « avant » et « avance » : moteur sans tête MTP (arène entière) ; « mtp » et « les deux » : tête
+chargée. Cache neuf (arène remise à son état du démarrage) puis chaud (même requête relancée).
+
+| Rapide | maths | histoire | code | agent | **moyenne** |
+|---|---|---|---|---|---|
+| avant (neuf / chaud) | 11,94 / 12,13 | 10,36 / 11,39 | 12,08 / 13,57 | 12,31 / 12,85 | **11,67 / 12,48** |
+| MTP seul | 19,92 / 20,08 | 16,12 / 15,93 | 15,89 / 16,07 | 15,47 / 14,01 | **16,85 / 16,52** |
+| lecture d'avance seule | 12,91 / 12,72 | 13,47 / 12,96 | 13,14 / 13,19 | 13,18 / 13,17 | **13,18 / 13,01** |
+| **les deux** | 20,44 / 20,45 | 17,69 / 17,61 | 16,78 / 16,74 | 14,90 / 14,96 | **17,45 / 17,44** (+50 % / +40 %) |
+
+| Econome | maths | histoire | code | agent | **moyenne** |
+|---|---|---|---|---|---|
+| avant (neuf / chaud) | 10,09 / 10,17 | 10,10 / 10,08 | 9,98 / 9,98 | 9,72 / 9,72 | **9,97 / 9,99** |
+| MTP seul | 12,73 / 12,84 | 11,96 / 12,05 | 10,90 / 10,60 | 11,01 / 11,05 | **11,65 / 11,63** |
+| lecture d'avance seule | 10,93 / 10,91 | 10,96 / 10,96 | 10,95 / 10,93 | 10,57 / 10,58 | **10,85 / 10,85** |
+| **les deux** | 12,17 / 12,57 | 13,23 / 12,10 | 12,54 / 12,52 | 10,73 / 12,27 | **12,17 / 12,37** (+22 % / +24 %) |
+
+- Acceptation du brouillon : 51 à 86 % (rapide), 57 à 88 % (econome).
+- Lecture d'avance : 24 à 38 % des lectures servent en rapide (14 à 33 % des défauts évités), 39 à 53 % en econome
+  (20 à 34 % évités) ; elle compte plus avec le MTP (une vérification lit les experts de 2 à 3 jetons).
+- Experts lus sur le SSD par jeton : rapide 48-110 avant, 59-127 avec MTP (les jetons refusés lisent leurs experts pour
+  rien) ; econome 126-197, 149-231.
+- **Textes : 16/16 groupes identiques** (4 requêtes × cache neuf / chaud × 2 modes ; dans chaque groupe les 4 réglages,
+  y compris entre le moteur sans tête et le moteur avec tête : `outils/mesure_opti.py vitesse --comparer`).
+
+### 10.5 Ce qui reste
+
+- Chemin PC (`qwen4exp_f.py`, F-ggml) : ni tête MTP ni vérification exacte. Il faudrait la tête écrite contre F, une
+  vérification au bit près des noyaux de ggml à plusieurs lignes (CPU et CUDA : à vérifier un par un, sans machine ici)
+  et le retour arrière des états GDN et QSA de qwen4exp_f ; un lot à part entière. Sa lecture d'avance existe
+  (`LUMEN_GGML_ANTICIPES`), coupée par défaut : elle passait par le LRU (à refaire avec des places réservées, comme ici).
+- La tête de sortie (437 Mo) domine une étape de brouillon : une copie 2 bits pour les candidats (comme `argmax_tete`
+  du 27B) en retirerait ≈ 3 ms, contre ≈ 200 Mo de mémoire.
+- Un jeton refusé lit ses experts pour rien (+10 à +20 % de lectures) : les ranger au bout froid du LRU limiterait ce
+  qu'ils évincent.
+
+## 11. Décembre 2026 : qwen4exp générique (Qwen4-35B-A3B)
+
+Demande du coordinateur : lire aussi **Qwen4-35B-A3B** (Unsloth, UD-Q6_K_XL, deux morceaux dont la table n-gram de
+21,8 Go, `mmproj-BF16.gguf`), même architecture GGUF « qwen4exp » : largeur 2048, 40 couches (+ une couche MTP « nextn »
+au format de llama.cpp, blk.40), 256 experts dont 8 (Q6_K, 3 × 860 160 o = 2,58 Mo par expert, 24,6 Gio en tout),
+16 têtes q, GDN de 16 têtes k et 32 têtes v, hyper-connexions de rang 256, partie dense de 2,38 Gio (Q8_0 surtout).
+
+Ce qui a changé (les dimensions par tête restent figées : 256 pour l'attention, 128 pour le GDN et l'indexeur) :
+- `catalogue.DIMENSIONS` ne garde que ces dimensions par tête ; largeur, couches, experts, têtes et rang viennent de
+  l'en-tête (`FLASH_NEXT` garde celles de Flash-Next pour les miniatures des tests) ; `attention.recurrent_layers`
+  donne le type de chaque couche ; tenseurs fusionnés acceptés (`FUSIONS`).
+- `blocs/gdn.py` : nombre de têtes k et v en paramètres des noyaux (lus dans les poids) ; `blocs/qsa.py` : têtes q lues
+  dans la forme de attn_q ; `blocs/ple.py` : largeur de l'état ; `blocs/hyper.py` : vérification exacte aussi pour des
+  projections affines (Q8_0).
+- `poids._defusionner` : `hc_*_down_inject` = [down | inject], `attn_qkv_gate` = [q | k | v | porte],
+  `ssm_beta_alpha` = [β | α] (`Lineaire.lignes`, `colonnes`).
+- Tokeniseur : pré-découpage « qwen4 » = celui de qwen35 (même vocabulaire de 248 320).
+- Tête MTP : `TeteMTPQwen4Exp.couche_nextn` lit aussi la couche nextn du GGUF (eh_proj = [fc_embedding | fc_hidden],
+  mixeur hc_head_*, experts Q8_0 en mémoire, 0,9 Gio pris sur l'arène).
+
+Premier essai (econome, sur batterie) : chargé en 2,4 s, arène 7,5 Gio, empreinte 11,3 Gio ; « Quelle est la capitale
+de la France ? » → « La capitale de la France est Paris. », 19,7 jetons/s (réponse courte, cache froid). Flash-Next
+après ces changements : mêmes textes au jeton près (maths et code, avant et les deux).

@@ -1,0 +1,19 @@
+{
+ "test": "exactitude",
+ "heure": "2026-12-07T18:25:33",
+ "memoire": "econome",
+ "resultats": {
+  "court": {
+   "jetons_prompt": 66,
+   "lignes_verifiees": 83,
+   "lignes_differentes": 0,
+   "pas_suivant_identique": true
+  },
+  "long (indexeur clairsemé)": {
+   "jetons_prompt": 3325,
+   "lignes_verifiees": 83,
+   "lignes_differentes": 0,
+   "pas_suivant_identique": true
+  }
+ }
+}

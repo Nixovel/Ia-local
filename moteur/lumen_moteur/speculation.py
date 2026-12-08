@@ -17,9 +17,10 @@ dépendance au backend de calcul : on ne voit que des logits NumPy.
         EXACTEMENT celle du tirage jeton par jeton. Mieux : un seul tirage est fait par jeton écrit, dans l'ordre,
         comme sans MTP ; avec les mêmes logits (au bit près) et la même graine, la sortie est la MÊME avec et sans
         MTP, quels que soient n et le découpage des tours, en mode déterministe comme avec échantillonnage.
-  Reglage     n automatique (N_MIN à N_MAX jetons de brouillon, ou 0 : jeton par jeton) : taux d'acceptation α d'une
-              position du brouillon (moyenne glissante, a priori 0,75), temps mesurés d'un jeton seul, d'une étape de
-              brouillon et d'une vérification de T jetons ; n maximise E(n) / coût(n), E(n) = 1 + α + … + αⁿ jetons
+  Reglage     n automatique (N_MIN à N_MAX jetons de brouillon, ou 0 : jeton par jeton) : taux d'acceptation α_j de
+              chaque position j du brouillon (moyennes glissantes, a priori 0,75 ; décembre 2026 : par position, et un
+              jeton seul remesuré tous les REFRAIS tours), temps mesurés d'un jeton seul, d'une étape de
+              brouillon et d'une vérification de T jetons ; n maximise E(n) / coût(n), E(n) = 1 + α₁ + α₁α₂ + … jetons
               gardés par tour, coût(n) = vérification de n + 1 jetons + n étapes de brouillon. Si aucun n ne bat le
               jeton par jeton (1 / temps d'un jeton), le tour se fait sans brouillon, avec un essai tous les REESSAI
               tours pour suivre l'acceptation : le MTP ne ralentit jamais la génération. Les premiers tours mesurent
@@ -38,6 +39,10 @@ A_PRIORI = (3.0, 1.0)          # succès et échecs fictifs : α = 0,75 au dépa
 ESSAIS = 2                     # mesures de chaque taille de vérification avant de ne plus l'essayer d'office
 REESSAI = 16                   # sans brouillon (il ne paie pas) : un tour avec brouillon tous les REESSAI tours
 MARGE = 1.02                   # le brouillon doit battre le jeton par jeton d'au moins 2 %
+REFRAIS = 64                   # avec brouillon : un tour jeton par jeton tous les REFRAIS tours, pour que le temps d'un
+                               # jeton seul suive l'état du cache d'experts (Flash-Next, décembre 2026 : mesuré une fois
+                               # au départ, il restait celui d'un cache froid, et le brouillon semblait payer plus qu'il
+                               # ne payait)
 
 
 def distribution(logits: np.ndarray, ech) -> tuple[np.ndarray, np.ndarray]:
@@ -83,6 +88,11 @@ class Reglage:
     def __init__(self, n_min: int = N_MIN, n_max: int = N_MAX):
         self.n_min, self.n_max = n_min, n_max
         self.succes, self.echecs = 0.0, 0.0          # positions du brouillon acceptées, refusées (glissant)
+        # Acceptation POSITION PAR POSITION (décembre 2026) : P(jeton j du brouillon accepté | les j − 1 premiers l'ont
+        # été). Sur Flash-Next, elle baisse avec j (80 %, 78 %, … au pas 1, 2 ; bien moins sur du code) : avec une seule
+        # α, le réglage prenait 4 jetons là où 2 payaient le mieux (code : 15,5 au lieu de 16,4 jetons/s)
+        self.par_position = [[0.0, 0.0] for _ in range(n_max)]   # [succès, échecs] glissants de chaque position
+        self.depuis_pas = 0                         # tours avec brouillon depuis le dernier jeton seul mesuré
         self.t_brouillon: float | None = None       # secondes par étape de brouillon (glissant)
         self.t_verif: dict[int, float] = {}         # T jetons vérifiés → secondes (glissant)
         self.mesures: dict[int, int] = {}
@@ -110,10 +120,21 @@ class Reglage:
             return v0 * (1.0 + 0.1 * (T - t0)) / (1.0 + 0.1 * (t0 - 1))
         return 1.0 + 0.1 * (T - 1)
 
+    def alpha_position(self, j: int) -> float:
+        """P(le jeton j (1, 2, …) du brouillon est accepté | les précédents l'ont été), a priori A_PRIORI."""
+        a, b = A_PRIORI
+        s, e = self.par_position[j - 1] if j - 1 < len(self.par_position) else (0.0, 0.0)
+        return (s + a) / (s + e + a + b)
+
     def esperance(self, n: int) -> float:
-        """Jetons gardés en moyenne par tour avec n jetons de brouillon : 1 + α + … + αⁿ."""
-        a = self.alpha
-        return float(sum(a ** j for j in range(n + 1)))
+        """Jetons gardés en moyenne par tour avec n jetons de brouillon : 1 + α₁ + α₁α₂ + … (acceptation de chaque
+        position, jamais plus que celle de la précédente)."""
+        total, p, prec = 1.0, 1.0, 1.0
+        for j in range(1, n + 1):
+            prec = min(prec, self.alpha_position(j))
+            p *= prec
+            total += p
+        return float(total)
 
     def choisir(self, limite: int | None = None) -> int:
         """n pour le prochain tour, au plus `limite` ; 0 : ce tour se fait jeton par jeton (MTP coupé pour cette
@@ -137,13 +158,24 @@ class Reglage:
             if self.sans_brouillon % REESSAI:
                 self.dernier_n = 0
                 return 0
+        elif self.depuis_pas >= REFRAIS:                     # le brouillon paie : le temps d'un jeton seul est quand
+            self.dernier_n = 0                               # même remesuré de temps en temps
+            return 0
         self.dernier_n = n
         return n
+
+    def debut_requete(self) -> None:
+        """Nouvelle requête (generateur.py) : chaque taille de vérification et le jeton seul seront remesurés une fois
+        dans ses premiers tours (moyennes glissantes gardées). Sur Flash-Next, le coût d'une vérification dépend de
+        l'état du cache d'experts, qui change d'une requête à l'autre (froid, chaud) : des temps mesurés à froid,
+        gardés tels quels, faisaient choisir de mauvaises tailles (banc du 07/12/2026)."""
+        self.mesures = {T: min(c, ESSAIS - 1) for T, c in self.mesures.items()}
 
     def noter_pas(self, t: float) -> None:
         """Un jeton lu seul (tour sans brouillon) en t secondes."""
         self.t_verif[1] = t if 1 not in self.t_verif else 0.8 * self.t_verif[1] + 0.2 * t
         self.mesures[1] = self.mesures.get(1, 0) + 1
+        self.depuis_pas = 0
 
     def noter(self, propose: int, accepte: int, t_brouillon: float, t_verif: float, mesure: bool = True) -> None:
         """Un tour : `propose` jetons de brouillon, `accepte` gardés ; temps du brouillon et de la vérification.
@@ -153,6 +185,12 @@ class Reglage:
             return
         self.succes = self.succes * OUBLI + accepte
         self.echecs = self.echecs * OUBLI + (1 if accepte < propose else 0)
+        for j in range(min(propose, len(self.par_position))):          # positions vues : 1 … accepte + 1
+            if j > accepte:
+                break
+            s, e = self.par_position[j]
+            self.par_position[j] = [s * OUBLI + (1 if j < accepte else 0), e * OUBLI + (1 if j == accepte else 0)]
+        self.depuis_pas += 1
         if mesure:
             par_etape = t_brouillon / propose
             self.t_brouillon = par_etape if self.t_brouillon is None else 0.8 * self.t_brouillon + 0.2 * par_etape
@@ -169,6 +207,7 @@ class Reglage:
                 "proposes": self.proposes, "acceptes": self.acceptes,
                 "acceptation": round(self.acceptes / self.proposes, 4) if self.proposes else None,
                 "alpha": round(self.alpha, 4),
+                "alpha_positions": [round(self.alpha_position(j), 4) for j in range(1, self.n_max + 1)],
                 "ms_brouillon": None if self.t_brouillon is None else round(1000 * self.t_brouillon, 2),
                 "ms_verification": {str(T): round(1000 * v, 2) for T, v in sorted(self.t_verif.items())}}
 

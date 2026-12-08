@@ -403,6 +403,8 @@ class GenerateurLumen:
         t1, n = time.perf_counter(), 0
         tete = self.tete_mtp(ech)
         reg = self.reglage
+        if tete is not None:
+            reg.debut_requete()                           # temps remesurés à chaque requête (speculation.py)
         avant = (reg.proposes, reg.acceptes)
         capacite = min(self.contexte, int(getattr(self.modele, "capacite_max", 0) or self.contexte))
         try:

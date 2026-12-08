@@ -1,10 +1,12 @@
 # Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 """
 Vérifie que notre moteur calcule comme le vrai Strata : mêmes questions, mode déterministe (le mot le plus probable),
-puis comparaison des 32 premiers mots et de leurs probabilités avec la référence relevée par outils/banc.py.
+puis comparaison des 32 premiers mots et de leurs probabilités avec la référence relevée par outils/banc.py. Ou, avec
+--llamacpp, contre un relevé de outils/reference_llamacpp.py (llama-server d'Ollama : Qwen4-35B-A3B, décembre 2026).
 
   .venv/bin/python outils/verifier.py                    (tests « court », « histoire », « code »)
   .venv/bin/python outils/verifier.py --tests court --mots 32
+  .venv/bin/python outils/verifier.py --modele ~/modeles-geants/qwen4-…-00001-of-00002.gguf --llamacpp mesures/llamacpp-….json
 """
 from __future__ import annotations
 
@@ -35,14 +37,66 @@ def log_softmax(z: np.ndarray) -> np.ndarray:
     return z - m - np.log(np.exp(z - m).sum())
 
 
+def contre_llamacpp(a) -> None:
+    """--llamacpp FICHIER : contre un relevé de outils/reference_llamacpp.py (llama-server, déterministe, jetons du
+    prompt et log-probabilités) : notre tokeniseur sur son prompt rendu, puis, sur SES jetons de prompt, chaque mot et
+    sa log-probabilité, en suivant son chemin après un écart (critère de docs/multiplateforme.md § 11 : au moins 90 %
+    de mots identiques, chaque écart une quasi-égalité chez la référence, écart moyen < 0,05)."""
+    donnees = json.loads(Path(a.llamacpp).read_text(encoding="utf-8"))
+    modele = Modele(str(Path(a.modele).expanduser()), memoire=a.memoire)
+    tok = Tokeniseur(modele.meta)
+    modele.charger()
+    total = pareils = quasi = 0
+    tous_ecarts = []
+    for r in donnees["tests"]:
+        if r["id"] not in a.tests:
+            continue
+        nos_ids = tok.encoder(r["prompt_rendu"])
+        meme_tok = nos_ids == r["ids_prompt"] or nos_ids == r["ids_prompt"][1:]
+        etat = modele.etat_neuf()
+        t0 = time.perf_counter()
+        logits = modele.avancer(r["ids_prompt"], etat)
+        t_prompt = time.perf_counter() - t0
+        ecarts, pareil, n = [], 0, 0
+        for i, attendu in enumerate(r["logprobs"][: a.mots]):
+            lp = log_softmax(np.array(logits[-1]))
+            choisi = int(np.argmax(lp))
+            ref_id = int(attendu["id"])
+            n += 1
+            if choisi == ref_id:
+                pareil += 1
+                ecarts.append(abs(float(lp[choisi]) - attendu["logprob"]))
+            else:
+                ref_lp = {t: v for t, v in attendu["top"]}
+                notre = tok.decoder([choisi])
+                proche = notre in ref_lp and attendu["logprob"] - ref_lp[notre] < 0.3
+                quasi += proche
+                print(f"   mot {i} : nous {notre!r} ({lp[choisi]:.3f}) | llama.cpp {attendu['jeton']!r} "
+                      f"({attendu['logprob']:.3f}){' — quasi-égalité' if proche else ''}")
+            logits = modele.avancer([ref_id], etat)
+        total += n
+        pareils += pareil
+        tous_ecarts += ecarts
+        print(f"{r['id']:9s} prompt {len(r['ids_prompt'])} jetons (tokeniseur {'identique' if meme_tok else 'DIFFÉRENT'}) "
+              f"lu en {t_prompt:.1f} s | {pareil}/{n} mots identiques | écart moyen {np.mean(ecarts):.4f}")
+        mx.clear_cache()
+    print(f"TOTAL {pareils}/{total} mots identiques, {quasi} quasi-égalités, écart moyen {np.mean(tous_ecarts):.4f}")
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--modele", default=MODELE)
+    p.add_argument("--llamacpp", help="relevé de outils/reference_llamacpp.py (jetons du prompt, log-probabilités)")
+    p.add_argument("--memoire", default="rapide", choices=("rapide", "econome"))
     p.add_argument("--reference", help="mesures de référence relevées par banc.py --logprobs (par défaut : le plus "
                                        "récent strata-reference-*.json ; llama.cpp pour CYBER-FROST)")
     p.add_argument("--tests", nargs="*", default=["court", "histoire", "code"])
     p.add_argument("--mots", type=int, default=32)
     a = p.parse_args()
+    if a.llamacpp:
+        a.tests = a.tests if a.tests != ["court", "histoire", "code"] else ["court", "histoire", "code", "long"]
+        contre_llamacpp(a)
+        return
 
     ref_chemin = Path(a.reference) if a.reference else sorted((ICI / "mesures").glob("strata-reference-*.json"))[-1]
     donnees = json.loads(ref_chemin.read_text(encoding="utf-8"))

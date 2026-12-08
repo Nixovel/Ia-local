@@ -501,8 +501,12 @@ class TestMiniatures(unittest.TestCase):
             finally:
                 g.fermer()
 
+        # Décembre 2026 : largeur, têtes, experts et rang sont lus dans l'en-tête (Qwen4-35B-A3B : 2048) ; les dimensions
+        # par tête restent figées (catalogue.DIMENSIONS)
         petit = F.planifier("qwen4exp", "Q8_0", couches=1, intervalle=4, couches_ple=(), plongement=256)
-        self.assertEqual(raison(petit), "dimension embedding_length = 256 non prise en charge (le moteur attend 2560)")
+        self.assertIsNone(raison(petit))
+        tete = F.planifier("qwen4exp", "Q8_0", couches=1, intervalle=4, couches_ple=(), dim_tete=128)
+        self.assertEqual(raison(tete), "dimension attention.key_length = 128 non prise en charge (le moteur attend 256)")
         plan = self.plans["qwen4exp-gdn"]
         self.assertEqual(raison(plan, sans={"blk.0.ssm_out.weight"}), "tenseurs manquants : blk.0.ssm_out")
         self.assertRegex(raison(plan, format_force="TQ2_0"), r"^format de poids TQ2_0 non pris en charge")

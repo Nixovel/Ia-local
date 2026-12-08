@@ -36,7 +36,7 @@ Les poids des formats quantifiés sont des octets aléatoires, sauf les échelle
 tirées entre la moitié et la totalité d'un ordre de grandeur choisi pour que les poids décodés restent sous ~1 en
 valeur absolue : jamais de NaN ni d'infini. Tout est déterministe (graine tirée du nom de l'architecture).
 
-qwen4exp : le diagnostic du catalogue refuse toute autre valeur que celles de catalogue.DIMENSIONS, écrites en dur
+qwen4exp : le diagnostic du catalogue refusait toute autre valeur que celles de Flash-Next (catalogue.FLASH_NEXT), écrites en dur
 dans nos blocs (plongement 2560, 24 têtes de 256 dont 2 de clés, GDN de 6144 avec un état de 128 en 16 groupes et
 48 rangs, hyper-connexions 4 × 320, indexeur 4 × 128) ; il refuse aussi un tokeniseur autre que le BPE gpt2
 « qwen35 », un indexeur de pas autre que 0 ou 4, un tenseur manquant et un format que quants.py ne décode pas. Ces
@@ -67,7 +67,7 @@ import regex
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from lumen_moteur.catalogue import DIMENSIONS  # noqa: E402
+from lumen_moteur.catalogue import FLASH_NEXT as DIMENSIONS  # noqa: E402
 from lumen_moteur.gguf import TYPES, ouvrir  # noqa: E402
 from lumen_moteur.quants import DECODEURS  # noqa: E402
 from lumen_moteur.tokeniseur import PRE_DECOUPAGE  # noqa: E402

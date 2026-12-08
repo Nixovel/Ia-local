@@ -38,6 +38,8 @@ Quels modèles le moteur de Lumen sait-il lire ? Rien qu'avec l'en-tête du GGUF
                      discussion ; le moteur le sert par /v1/embeddings et /api/embed (embeddings.py)
         identifiant  voir identifiant_modele ; nom = nom_lumen(identifiant)
         vision       chemin du fichier de vision (mmproj) du modèle, ou null
+        mtp          chemin de sa tête de prédiction multi-jetons à part (« mtp-*.gguf » du dossier, d'architecture
+                     « <architecture>-mtp » : Flash-Next), ou null ; chargée par le moteur (décodage spéculatif)
         fiche        chemin de sa fiche lumen.json, ou null
       Un modèle repris d'Ollama sans lien physique possible (preparation.py : « reference ») n'a que sa fiche dans
       la bibliothèque : il est listé avec le chemin du blob d'Ollama.
@@ -124,14 +126,25 @@ ARCHITECTURES_GGML = ("llama", "qwen2", "qwen35", "gemma4", "inkling2_loop", "qw
 CALCUL_INTERNE = ("qwen4exp",)
 _SYSTEMES = {"Darwin": "Mac", "Linux": "Linux", "Windows": "Windows"}
 BIBLIOTHEQUE = Path("~/.lumen/modeles")       # modèles téléchargés et repris d'Ollama (comme preparation.BIBLIOTHEQUE)
-# Dimensions écrites en dur dans nos blocs (gdn.py, qsa.py, hyper.py) : un modèle qui en a d'autres est refusé.
+# Dimensions écrites en dur dans nos blocs (gdn.py, qsa.py, hyper.py) : un modèle qui en a d'autres est refusé. Les
+# autres (largeur, couches, experts, têtes q, têtes GDN, rang des hyper-connexions, table n-gram) sont lues dans l'en-tête
+# depuis décembre 2026 : Qwen3.8-Flash-Next (2560, 48 couches, 512 experts dont 10, 24 têtes, GDN 16 × 48 têtes) et
+# Qwen4-35B-A3B (2048, 40 couches, 256 experts dont 8, 16 têtes, GDN 16 × 32 têtes) passent par le même code.
 DIMENSIONS = {
-    "embedding_length": 2560, "hyper_connection.count": 4, "hyper_connection.low_rank": 320,
-    "attention.head_count": 24, "attention.head_count_kv": 2, "attention.key_length": 256,
-    "attention.value_length": 256, "ssm.state_size": 128, "ssm.group_count": 16, "ssm.time_step_rank": 48,
-    "ssm.inner_size": 6144, "ssm.conv_kernel": 4, "attention.indexer.head_count": 4,
+    "hyper_connection.count": 4, "attention.head_count_kv": 2, "attention.key_length": 256,
+    "attention.value_length": 256, "ssm.state_size": 128, "ssm.conv_kernel": 4, "attention.indexer.head_count": 4,
     "attention.indexer.key_length": 128,
 }
+# Les dimensions de Qwen3.8-Flash-Next (miniatures des tests : tests/fabrique.py)
+FLASH_NEXT = {
+    **DIMENSIONS, "embedding_length": 2560, "hyper_connection.low_rank": 320, "attention.head_count": 24,
+    "ssm.group_count": 16, "ssm.time_step_rank": 48, "ssm.inner_size": 6144,
+}
+# Tenseurs qui peuvent être fusionnés (convertisseur récent de llama.cpp) : l'un ou l'autre nom (poids._defusionner)
+FUSIONS = {"hc_attn_down": "hc_attn_down_inject", "hc_attn_inject": "hc_attn_down_inject",
+           "hc_ffn_down": "hc_ffn_down_inject", "hc_ffn_inject": "hc_ffn_down_inject",
+           "attn_qkv": "attn_qkv_gate", "attn_gate": "attn_qkv_gate",
+           "ssm_alpha": "ssm_beta_alpha", "ssm_beta": "ssm_beta_alpha"}
 COMMUNS = ("hc_attn_norm", "hc_attn_down", "hc_attn_up", "hc_attn_inject", "hc_ffn_norm", "hc_ffn_down", "hc_ffn_up",
            "hc_ffn_inject", "ffn_gate_inp", "ffn_gate_exps", "ffn_up_exps", "ffn_down_exps", "ffn_gate_shexp",
            "ffn_up_shexp", "ffn_down_shexp", "ffn_gate_inp_shexp")
@@ -273,11 +286,13 @@ def diagnostic(g: Gguf) -> str | None:
     if any(r not in (0, 4) for r in ratios[:n]):
         return f"taille de bloc de l'indexeur {sorted(set(ratios[:n]))} non prise en charge (0 ou 4 attendu)"
     ple = set(int(l) for l in (m.get(f"{arch}.ple.layers") or []))
+    recurrentes = m.get(f"{arch}.attention.recurrent_layers")
     manquants, formats = [], set()
     for l in range(n):
-        cles = COMMUNS + (QSA if (l + 1) % intervalle == 0 else GDN) + (PLE if l in ple else ())
+        qsa = (not bool(recurrentes[l])) if recurrentes is not None and l < len(recurrentes) else (l + 1) % intervalle == 0
+        cles = COMMUNS + (QSA if qsa else GDN) + (PLE if l in ple else ())
         for cle in cles:
-            nom = _nom_tenseur(g, l, cle)
+            nom = _nom_tenseur(g, l, cle) or (_nom_tenseur(g, l, FUSIONS[cle]) if cle in FUSIONS else None)
             if nom is None:
                 manquants.append(f"blk.{l}.{cle}")
             else:
@@ -364,7 +379,7 @@ def _entete(chemin: Path) -> dict:
     entree = {"nom": None, "chemin": str(chemin), "fichiers": [str(f) for f in fichiers],
               "taille": sum(f.stat().st_size for f in fichiers if f.exists()), "modifie": _date(chemin),
               "architecture": None, "titre": None, "contexte": None, "pris_en_charge": False, "raison": None,
-              "embeddings": False, "identifiant": None, "vision": None, "fiche": None}
+              "embeddings": False, "identifiant": None, "vision": None, "mtp": None, "fiche": None}
     try:
         g = ouvrir(chemin, leger=True)
     except FileNotFoundError as e:
@@ -410,11 +425,37 @@ def _vision(chemin: Path, fiche: dict | None, dossier: Path, visions: list[Path]
     return str(min(siennes or visions, key=lambda p: (prep.rang_vision(p.name), p.name)))
 
 
+def _mtp(entree: dict, mtps: list[Path]) -> str | None:
+    """La tête MTP du modèle (fichier « mtp-*.gguf » de son dossier, preparation.est_mtp) : celle dont l'architecture
+    est celle du modèle suivie de « -mtp » (Flash-Next : « qwen4exp-mtp »), la plus petite s'il y en a plusieurs
+    (Strata publie Q2_0, Q4_0 et Q8_0 : le gain du MTP ne paie pas 2 à 4 Go de mémoire de plus)."""
+    arch = entree.get("architecture")
+    if not arch or not mtps:
+        return None
+    siennes = []
+    for p in mtps:
+        try:
+            g = ouvrir(p, leger=True)
+        except (ValueError, OSError):
+            continue
+        try:
+            if g.meta.get("general.architecture") == f"{arch}-mtp":
+                siennes.append(p)
+        finally:
+            g.fermer()
+    return str(min(siennes, key=lambda p: (p.stat().st_size, p.name))) if siennes else None
+
+
+def _mtps_par_nom(dossier: Path) -> list[Path]:
+    prep = _preparation()
+    return sorted(p.absolute() for p in dossier.glob("*.gguf") if prep.est_mtp(p.name) and not p.name.startswith("."))
+
+
 def _completer(entree: dict, chemin: Path, fiche: dict | None, chemin_fiche: Path | None, dossier: Path,
-               visions: list[Path], seul: bool) -> dict:
+               visions: list[Path], seul: bool, mtps: list[Path] = ()) -> dict:
     identifiant = identifiant_modele(chemin, fiche, dossier)
     entree.update(nom=nom_lumen(identifiant), identifiant=identifiant,
-                  vision=_vision(chemin, fiche, dossier, visions, seul),
+                  vision=_vision(chemin, fiche, dossier, visions, seul), mtp=_mtp(entree, list(mtps)),
                   fiche=str(chemin_fiche) if fiche is not None and chemin_fiche is not None else None)
     return entree
 
@@ -439,7 +480,7 @@ def decrire(chemin: str | os.PathLike) -> dict:
     fiche = prep.lire_fiche(chemin)
     seul = len(prep.modeles_du_dossier(chemin.parent)) <= 1
     return _completer(_entete(chemin), chemin, fiche, prep.chemin_fiche(chemin) if fiche else None, chemin.parent,
-                      _visions_par_nom(chemin.parent), seul)
+                      _visions_par_nom(chemin.parent), seul, _mtps_par_nom(chemin.parent))
 
 
 def _en_reference(dossier: Path, noms: list[str]) -> tuple[Path, dict] | None:
@@ -463,9 +504,10 @@ def _lister_dossier(dossier: Path, noms: list[str], vus: set) -> list[dict]:
     prep = _preparation()
     ggufs = [n for n in sorted(noms) if n.endswith(".gguf") and not n.startswith(".") and not _suivant(n)]
     visions = [(dossier / n).absolute() for n in ggufs if prep.est_vision(n)]
+    mtps = [(dossier / n).absolute() for n in ggufs if prep.est_mtp(n)]       # têtes MTP : annexes, comme la vision
     trouves: list[tuple[Path, dict]] = []
     for n in ggufs:
-        if prep.est_vision(n):
+        if prep.est_vision(n) or prep.est_mtp(n):
             continue
         p = (dossier / n).absolute()
         if p.resolve() in vus:
@@ -475,17 +517,22 @@ def _lister_dossier(dossier: Path, noms: list[str], vus: set) -> list[dict]:
         if entree["architecture"] == "clip":                  # projecteur d'images sans « mmproj » dans son nom
             visions.append(p)
             continue
+        if str(entree["architecture"] or "").endswith("-mtp"):   # tête MTP sans « mtp- » dans son nom : une annexe,
+            mtps.append(p)                                       # qui ne compte pas dans « seul » (vision rattachée)
+            continue
         trouves.append((p, entree))
     seul = len(trouves) <= 1
     fiches = []
     for p, entree in trouves:
         fiche = prep.lire_fiche(p)
-        fiches.append(_completer(entree, p, fiche, prep.chemin_fiche(p) if fiche else None, dossier, visions, seul))
+        fiches.append(_completer(entree, p, fiche, prep.chemin_fiche(p) if fiche else None, dossier, visions, seul,
+                                 mtps))
     ref = _en_reference(dossier, noms)
     if ref is not None and ref[0].resolve() not in vus:
         blob, fiche = ref
         vus.add(blob.resolve())
-        fiches.append(_completer(_entete(blob), blob, fiche, dossier / "lumen.json", dossier, visions, seul=True))
+        fiches.append(_completer(_entete(blob), blob, fiche, dossier / "lumen.json", dossier, visions, seul=True,
+                                 mtps=mtps))
     return fiches
 
 
