@@ -114,6 +114,13 @@ def est_vision(nom: str) -> bool:
     return "mmproj" in nom.lower()
 
 
+def est_mtp(nom: str) -> bool:
+    """Tête de prédiction multi-jetons à part (« mtp-q2_0.gguf » de Flash-Next, au format de Strata), annexe d'un
+    modèle comme le mmproj : rattachée au modèle de son dossier (catalogue, champ « mtp »), jamais listée seule."""
+    n = nom.lower()
+    return n.startswith("mtp-") and n.endswith(".gguf")
+
+
 def contient_mot(texte: str, mot: str) -> bool:
     """`mot` est dans `texte` comme un mot entier, casse ignorée : « Q2_K » est dans « x-Q2_K.gguf » mais pas dans
     « x-Q2_K_L.gguf » ni « x-UD-Q2_K_XL.gguf » ; « F16 » n'est pas dans « mmproj-BF16.gguf »."""
@@ -193,7 +200,7 @@ def _ecrire(chemin: Path, fiche: dict) -> None:
 
 def _est_principal(nom: str) -> bool:
     """Fichier qui désigne un modèle : un GGUF, pas caché, pas un fichier de vision, pas un morceau 2..N."""
-    if not nom.endswith(".gguf") or nom.startswith(".") or est_vision(nom):
+    if not nom.endswith(".gguf") or nom.startswith(".") or est_vision(nom) or est_mtp(nom):
         return False
     m = _MORCEAU.match(nom)
     return not m or int(m.group(2)) == 1

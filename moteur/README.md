@@ -124,6 +124,25 @@ sans brouillon, experts lus sur le SSD) :
    - **MTP de Flash-Next (faisabilité, rien téléchargé)** : vérifier 2 / 3 / 4 jetons coûte 1,35 / 1,65 / 2,06 fois un
      jeton (cache d'experts compris).
 
+9. **Flash-Next plus rapide en écrivant : MTP et lecture d'avance** — décembre 2026 (détails : `docs/mlx-et-ssd.md`
+   § 10 ; outils `outils/mesure_opti.py vitesse` et `exactitude`). Les deux sont actifs par défaut et cumulés ; **le
+   texte ne change pas d'un jeton** en mode déterministe (16/16 groupes de réponses identiques, réflexion comprise).
+   - **Vérification exacte** (`lignes_exactes.py`, `Modele.verifier` / `retenir`) : les n + 1 jetons d'un brouillon en
+     une passe, chaque ligne AU BIT PRÈS comme un jeton seul (noyaux d'une ligne de MLX, lus dans ses en-têtes, pour
+     plusieurs lignes à la fois ; attention et PLE ligne après ligne). 83/83 lignes identiques sur le vrai modèle,
+     contexte court et long ; vérifier 2 / 3 jetons coûte 1,17 / 1,38 fois un jeton (cache chaud).
+   - **Tête MTP** (`architectures/qwen4exp_mtp.py`) : `mtp-q2_0.gguf` du dossier du modèle, rattaché par le catalogue
+     (champ `mtp`) ; 0,83 Gio pris sur l'arène des experts (empreinte du mode inchangée) ; brouillon automatique de 1
+     à 4 jetons (`speculation.Reglage`, désormais par position et remesuré à chaque requête) ; `--mtp non` la coupe.
+   - **Lecture d'avance** (`lecture_avance.py`, `cache_experts.anticiper`) : le routeur de la couche suivante, lu en
+     même temps que celui de la couche courante, désigne au plus 4 experts à lire en fond pendant que la puce calcule,
+     dans des places réservées hors du LRU. `LUMEN_LECTURE_AVANCE=0` la coupe.
+   - Vitesse (moyenne de 4 requêtes longues dont la vraie requête Agent de Lumen, 320 jetons, cache neuf / chaud, sur
+     batterie) : **rapide 11,7 / 12,5 → 17,5 / 17,4 jetons/s** (MTP seul 16,9 / 16,5 ; lecture d'avance seule 13,2 /
+     13,0) ; **econome 10,0 / 10,0 → 12,2 / 12,4** (MTP seul 11,7 / 11,6 ; lecture d'avance seule 10,9 / 10,9).
+   - **qwen4exp générique** (`docs/mlx-et-ssd.md` § 11) : largeur, couches, experts, têtes et tenseurs fusionnés lus
+     dans l'en-tête ; Qwen4-35B-A3B (UD-Q6_K_XL) est accepté et répond (premier essai), Flash-Next garde ses textes.
+
 ## Lancer le moteur
 
 ```bash
@@ -159,12 +178,16 @@ cache froid et chaud, prompt de 2 300 jetons, mémoire) : `.venv/bin/python outi
     formats ; MoE Q2_0 historique), `catalogue.py` (ce que le moteur sait lire : diagnostic et liste des modèles) ;
   - `blocs/` : `gdn.py` (Gated DeltaNet), `qsa.py` (attention complète + indexeur), `hyper.py` (4 flux),
     `ple.py` (table n-gram), `moe.py` (experts), `entree_sortie.py` ;
-  - `modele.py` (passe avant, arène d'experts élastique), `generateur.py` (génération, reprise des conversations,
-    socles des consignes sur le disque), `contexte.py` (contexte que permet la mémoire), `tokeniseur.py`,
-    `gabarit.py`, `serveur.py` (API compatible OpenAI, comme Strata), `__main__.py`.
-- `outils/` : `banc.py` (vitesse et réponses d'un serveur), `verifier.py` (mêmes mots que Strata ?), `profil.py`
-  (vitesse du moteur seul, et profil d'usage des experts), `mesure_opti.py` (long prompt et « aiguille », premier mot
-  sur de vraies requêtes de Lumen, coût d'une vérification MTP).
+  - `modele.py` (passe avant, arène d'experts élastique, vérification exacte d'un brouillon MTP), `generateur.py`
+    (génération, reprise des conversations, socles des consignes sur le disque), `contexte.py` (contexte que permet la
+    mémoire), `tokeniseur.py`, `gabarit.py`, `serveur.py` (API compatible OpenAI, comme Strata), `__main__.py` ;
+  - `lignes_exactes.py` (produits de MLX ligne par ligne au bit près, pour la vérification MTP), `lecture_avance.py`
+    (lecture d'avance des experts de la couche suivante), `architectures/qwen4exp_mtp.py` (tête MTP de qwen4exp :
+    fichier de Strata ou couche « nextn » du GGUF).
+- `outils/` : `banc.py` (vitesse et réponses d'un serveur), `verifier.py` (mêmes mots que Strata, ou qu'un relevé de
+  llama.cpp avec `--llamacpp`), `profil.py` (vitesse du moteur seul, et profil d'usage des experts), `mesure_opti.py`
+  (long prompt et « aiguille », premier mot sur de vraies requêtes de Lumen, coût d'une vérification MTP, `vitesse` :
+  avant / MTP / lecture d'avance / les deux, `exactitude` : vérification au bit près).
 - `profils/` : usage des experts par modèle (préchauffage du cache au chargement) : Flash-Next et CYBER-FROST.
 - `mesures/` : résultats du banc (dont la référence de Strata).
 - `docs/` : la carte du modèle et les spécifications (formats de poids, attention, blocs, MLX et SSD).

@@ -30,7 +30,7 @@ from lumen_moteur.catalogue import diagnostic, identifiant_modele, lister, nom_l
 
 MOTEUR = Path(__file__).resolve().parent.parent
 CHAMPS = ["nom", "chemin", "fichiers", "taille", "modifie", "architecture", "titre", "contexte", "pris_en_charge",
-          "raison", "embeddings", "identifiant", "vision", "fiche"]
+          "raison", "embeddings", "identifiant", "vision", "mtp", "fiche"]
 # Les modèles de l'utilisateur au 26/11/2026 (Lumen garde leurs conversations sous ces noms)
 ACTUELS = {
     "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-Q2_0-00001-of-00002.gguf":

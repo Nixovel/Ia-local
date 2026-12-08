@@ -14,13 +14,17 @@ Accès aux poids du modèle pour les blocs de calcul.
   Experts(modele)    .charger(l, ids) → les experts demandés d'une couche, au format affine de MLX, pour mx.gather_qmm.
 
 Les experts ne passent jamais par Poids : ils sont lus à la demande (34 Go, plus que la mémoire du Mac).
+
+Vérification d'un brouillon MTP (lignes_exactes.mode_exact, 2 à NT_EXACT lignes) : Lineaire calcule chaque ligne par le
+noyau d'UNE ligne de MLX (lignes_exactes.gemv, qmv), pour des nombres identiques à ceux d'un jeton seul ; les formats
+lus tels quels (noyaux.gemv) le sont déjà ligne par ligne.
 """
 from __future__ import annotations
 
 import mlx.core as mx
 import numpy as np
 
-from . import noyaux
+from . import lignes_exactes, noyaux
 from .gguf import Gguf
 from .quants import decoder, q2_0_affine, vers_affine
 
@@ -84,6 +88,16 @@ class Lineaire:
                         self._deq = W
                 y = x2.astype(dt) @ W.T
             return y.reshape(*forme[:-1], self.sorties).astype(x.dtype)
+        if lignes_exactes.actif(x.size // self.entrees):
+            # Vérification MTP (modele.Modele.verifier) : chaque ligne calculée par le noyau d'une ligne de MLX
+            forme = x.shape
+            x2 = x.reshape(-1, self.entrees)
+            if self.affine is not None:
+                codes, echelles, biais = self.affine
+                y = lignes_exactes.qmv(x2, codes, echelles, biais, self.groupe, self.bits)
+            else:
+                y = lignes_exactes.gemv(x2, self.W)
+            return y.reshape(*forme[:-1], self.sorties).astype(x.dtype)
         if self.affine is not None:
             codes, echelles, biais = self.affine
             return mx.quantized_matmul(x.astype(echelles.dtype), codes, echelles, biais, transpose=True,
@@ -93,6 +107,35 @@ class Lineaire:
     def oublier(self) -> None:
         """Libère la matrice déquantifiée gardée pendant la lecture d'une couche."""
         self._deq = None
+
+    def colonnes(self, a: int, b: int) -> "Lineaire":
+        """La projection réduite aux entrées a … b − 1 (y = x[a:b] · W[:, a:b]ᵀ) : matrice float, ou affine si a et b
+        tombent sur des groupes (eh_proj de la couche MTP de llama.cpp : [fc_embedding | fc_hidden])."""
+        if self.W is not None:
+            return Lineaire(W=mx.contiguous(self.W[:, a:b]))
+        if self.affine is not None and a % self.groupe == 0 and b % self.groupe == 0:
+            codes, ech, biais = self.affine
+            par_mot = 32 // self.bits                                  # valeurs par entier de 32 bits des codes
+            if a % par_mot == 0 and b % par_mot == 0:
+                return Lineaire(affine=(mx.contiguous(codes[:, a // par_mot : b // par_mot]),
+                                        mx.contiguous(ech[:, a // self.groupe : b // self.groupe]),
+                                        mx.contiguous(biais[:, a // self.groupe : b // self.groupe])),
+                                forme=(self.sorties, b - a), bits=self.bits, groupe=self.groupe)
+        return Lineaire(W=mx.contiguous(self.dense()[:, a:b]).astype(mx.float16))
+
+    def lignes(self, indices) -> "Lineaire":
+        """La projection réduite aux sorties `indices` (une tranche ou une liste de numéros de ligne), dans le même
+        format : les lignes d'une matrice (float, affine ou blocs GGUF) sont indépendantes, rien n'est recalculé.
+        Sert à séparer les tenseurs fusionnés de certains GGUF (Poids._defusionner)."""
+        idx = mx.array(np.arange(self.sorties)[indices].astype(np.int32))
+        n = int(idx.size)
+        prendre = lambda a: mx.contiguous(mx.take(a, idx, axis=0))          # noqa: E731
+        if self.brut is not None:
+            return Lineaire(brut=prendre(self.brut), nom_type=self.nom_type, forme=(n, self.entrees))
+        if self.affine is not None:
+            return Lineaire(affine=tuple(prendre(a) for a in self.affine), forme=(n, self.entrees), bits=self.bits,
+                            groupe=self.groupe)
+        return Lineaire(W=prendre(self.W))
 
     def dense(self) -> mx.array:
         """La matrice entière en float32 (pour les tests)."""
@@ -138,7 +181,7 @@ class Poids:
 
     def couche(self, l: int) -> dict:
         if l not in self._couches:
-            self._couches[l] = self._charger(f"blk.{l}.")
+            self._couches[l] = _defusionner(self._charger(f"blk.{l}."), self.modele.meta)
         return self._couches[l]
 
     def globaux(self) -> dict:
@@ -147,6 +190,42 @@ class Poids:
             self._couches[-1] = self._charger(
                 "", lambda nom: not nom.startswith("blk.") and nom not in ("token_embd.weight", "per_layer_token_embd.weight"))
         return self._couches[-1]
+
+
+# Tenseurs fusionnés de certains GGUF de qwen4exp (convertisseur récent de llama.cpp : Qwen4-35B-A3B d'Unsloth) :
+# séparés au chargement en les clés que lisent nos blocs. Ordres lus dans llama.cpp (src/models/qwen4exp.cpp, pour
+# comprendre seulement) et vérifiés contre lui (outils/reference_llamacpp.py) :
+#   hc_{attn,ffn}_down_inject  [down (rang) | inject (4)]
+#   attn_qkv_gate              [q | k | v (canaux de la convolution) | porte z]
+#   ssm_beta_alpha             ORDRE_BETA_ALPHA (voir plus bas)
+ORDRE_BETA_ALPHA = "beta|alpha"     # « beta|alpha » : [β (têtes v) | α (têtes v)] ; « groupes » : par tête k, [β | α]
+
+
+def _defusionner(p: dict, meta) -> dict:
+    """p (Poids.couche) avec les tenseurs fusionnés remplacés par leurs morceaux (voir plus haut)."""
+    hc = int(meta.get(f"{meta.get('general.architecture', '')}.hyper_connection.count", 4) or 4)
+    for genre in ("attn", "ffn"):
+        f = p.pop(f"hc_{genre}_down_inject", None)
+        if f is not None:
+            p[f"hc_{genre}_down"], p[f"hc_{genre}_inject"] = f.lignes(slice(0, f.sorties - hc)), \
+                f.lignes(slice(f.sorties - hc, f.sorties))
+    f = p.pop("attn_qkv_gate", None)
+    if f is not None:
+        canaux = int(p["ssm_conv1d"].shape[0])                     # q | k | v
+        p["attn_qkv"], p["attn_gate"] = f.lignes(slice(0, canaux)), f.lignes(slice(canaux, f.sorties))
+    f = p.pop("ssm_beta_alpha", None)
+    if f is not None:
+        tv = f.sorties // 2
+        if ORDRE_BETA_ALPHA == "groupes":
+            tk = (int(p["ssm_conv1d"].shape[0]) - tv * 128) // 256
+            par = tv // tk
+            beta = [g * 2 * par + i for g in range(tk) for i in range(par)]
+            p["ssm_beta"], p["ssm_alpha"] = f.lignes(beta), f.lignes([b + par for b in beta])
+        elif ORDRE_BETA_ALPHA == "alpha|beta":
+            p["ssm_alpha"], p["ssm_beta"] = f.lignes(slice(0, tv)), f.lignes(slice(tv, 2 * tv))
+        else:
+            p["ssm_beta"], p["ssm_alpha"] = f.lignes(slice(0, tv)), f.lignes(slice(tv, 2 * tv))
+    return p
 
 
 class Experts:

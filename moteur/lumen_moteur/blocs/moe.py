@@ -25,7 +25,7 @@ from __future__ import annotations
 import mlx.core as mx
 import numpy as np
 
-from .. import noyaux
+from .. import lignes_exactes, noyaux
 
 GROUPE, BITS = 64, 2          # Q2_0 = affine 2 bits, groupe 64 (docs/formats.md §2.7)
 SEUIL_TRI = 64                # nombre de paires (jeton, expert) à partir duquel on trie par expert
@@ -40,6 +40,8 @@ def _silu(x: mx.array) -> mx.array:
 def _projection_f32(lin, x: mx.array) -> mx.array:
     """y = x @ Wᵀ en float32 (routeur : le choix des experts ne doit pas dépendre d'un arrondi float16 de x)."""
     if getattr(lin, "W", None) is not None:
+        if lignes_exactes.actif(x.shape[0]):                     # vérification MTP : chaque ligne comme seule
+            return lignes_exactes.gemv(x.astype(mx.float32), lin.W.astype(mx.float32))
         return x.astype(mx.float32) @ lin.W.astype(mx.float32).T
     return lin(x.astype(mx.float32)).astype(mx.float32)
 
@@ -117,8 +119,11 @@ def _experts(x: mx.array, poids: dict, place: np.ndarray, w: np.ndarray, rangee:
     return mx.sum(yd.astype(mx.float32) * mx.array(w)[:, :, None], axis=1)
 
 
-def moe(x: mx.array, p: dict, experts, l: int) -> mx.array:
-    """Bloc MoE de la couche l : experts routés + expert partagé sous porte sigmoïde scalaire."""
+def moe(x: mx.array, p: dict, experts, l: int, anticipation=None, suivante: dict | None = None) -> mx.array:
+    """Bloc MoE de la couche l : experts routés + expert partagé sous porte sigmoïde scalaire.
+    anticipation, suivante : lecture d'avance (lecture_avance.LectureAvance, poids de la couche l + 1) : le routeur de
+    l + 1 est appliqué à x en même temps que celui de l, et ses premiers choix absents du cache sont lus en fond pendant
+    que la puce calcule (génération seulement ; le résultat de ce bloc ne change pas)."""
     if x.ndim != 2:
         raise ValueError(f"x doit être de forme (T, D), reçu {x.shape}")
     x = x.astype(mx.float32)
@@ -129,12 +134,15 @@ def moe(x: mx.array, p: dict, experts, l: int) -> mx.array:
     en_cache = hasattr(experts, "places_de")
     generation = x.shape[0] <= noyaux.NT_MAX and en_cache
     partage = []
+    predits = []
+    if generation and anticipation is not None and suivante is not None:
+        predits.append(_projection_f32(suivante["ffn_gate_inp"], x))          # (T, 512) : routeur de l + 1 sur x
     if generation:
         # L'expert partagé ne dépend pas du routage : envoyé à la puce juste derrière le routeur, il est calculé
         # pendant que le processeur choisit les experts et prépare leur calcul.
         def lancer_partage():
             partage.append(_partage(x, p))
-            mx.async_eval(partage[0])
+            mx.async_eval(partage[0], *predits)
     else:
         lancer_partage = None
 
@@ -143,6 +151,8 @@ def moe(x: mx.array, p: dict, experts, l: int) -> mx.array:
     if generation and x.shape[0] == 1:
         # Un seul jeton : ses k experts sont distincts, pas besoin d'union
         places = np.asarray(experts.places_de(l, idx[0].tolist()), dtype=np.int32)[None, :]
+        if predits:
+            anticipation.lancer(l + 1, np.array(predits[0]))
         return _routes(x, experts, mx.array(places), mx.array(w), disp) + partage[0]
     union = np.unique(idx)                                     # triée
     place = np.searchsorted(union, idx)                        # (T, k) : emplacement dans l'union
@@ -153,6 +163,8 @@ def moe(x: mx.array, p: dict, experts, l: int) -> mx.array:
         # Génération (et peu de jetons d'un format autre que Q2_0) : calcul direct dans l'arène du cache, par paires
         # (jeton, expert) ; places = numéro de place de chaque expert choisi.
         places = np.asarray(experts.places_de(l, union.tolist(), **froid), dtype=np.int32)[place]
+        if predits:
+            anticipation.lancer(l + 1, np.array(predits[0]))
         y = _routes(x, experts, mx.array(places), mx.array(w), disp)
     else:
         poids = experts.charger(l, union.tolist(), **froid)
@@ -203,7 +215,13 @@ def _partage(x: mx.array, p: dict) -> mx.array:
     """Expert partagé, multiplié par σ(w_sh·x) (un scalaire par jeton)."""
     hs = _silu(p["ffn_gate_shexp"](x).astype(mx.float32)) * p["ffn_up_shexp"](x).astype(mx.float32)
     ys = p["ffn_down_shexp"](hs).astype(mx.float32)
-    porte = mx.sigmoid(x @ p["ffn_gate_inp_shexp"].astype(mx.float32).reshape(-1))          # (T,)
+    w_sh = p["ffn_gate_inp_shexp"].astype(mx.float32).reshape(-1)
+    if lignes_exactes.actif(x.shape[0]):
+        # Vérification MTP : le produit scalaire de chaque ligne comme pour un jeton seul (2 560 valeurs : négligeable)
+        s = mx.concatenate([x[t : t + 1] @ w_sh for t in range(x.shape[0])])
+    else:
+        s = x @ w_sh
+    porte = mx.sigmoid(s)                                                                    # (T,)
     return porte[:, None] * ys
 
 

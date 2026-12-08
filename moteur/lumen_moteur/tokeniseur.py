@@ -49,6 +49,8 @@ NORMAL, INCONNU, CONTROLE, UTILISATEUR, INUTILISE, OCTET = 1, 2, 3, 4, 5, 6
 # Les modules ne sont importés qu'au premier usage. Une famille nouvelle s'ajoute par inscrire().
 REGISTRE: dict[tuple[str, str | None], str] = {
     ("gpt2", "qwen35"): "lumen_moteur.tokeniseurs.qwen35:Qwen35",   # R0 : 207/207 contre Ollama (historique : 205/207)
+    ("gpt2", "qwen4"): "lumen_moteur.tokeniseurs.qwen35:Qwen35",    # Qwen4-35B-A3B : même vocabulaire et même
+                                                                    # pré-découpage (vérifié contre llama.cpp, /tokenize)
     ("gpt2", "qwen2"): "lumen_moteur.tokeniseurs.qwen2:Qwen2",
     ("gpt2", "deepseek-r1-qwen"): "lumen_moteur.tokeniseurs.qwen2:Qwen2",
     ("gpt2", "llama-bpe"): "lumen_moteur.tokeniseurs.llama_bpe:LlamaBpe",

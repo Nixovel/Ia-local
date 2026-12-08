@@ -214,7 +214,9 @@ def mesurer(arch, meta: dict, memoire: str) -> Reglage:
     if not pool:
         from .modele import MODES_MEMOIRE        # qwen4exp : pool de son mode ; qwen35 (F-mlx) : POOL_PUCE, 1 Gio
         pool = MODES_MEMOIRE[memoire]["pool"] if arenes else GIO
-    return Reglage(par_jeton=octets_par_jeton(meta, type_kv), fixes=octets_fixes(meta),
+    # Tête MTP de qwen4exp (architectures/qwen4exp.py) : une couche QSA de plus dans l'état d'une conversation
+    par_jeton = octets_par_jeton(meta, type_kv) + int(getattr(arch, "octets_par_jeton_extra", 0) or 0)
+    return Reglage(par_jeton=par_jeton, fixes=octets_fixes(meta),
                    contexte_max=int(_cle(meta, "context_length", CONTEXTE_MIN) or CONTEXTE_MIN), ram_totale=totale,
                    limite_cablee=int(limite) if limite else None, reserve_pool=pool,
                    base=empreinte - arenes.get(memoire, 0), disponible_debut=disponible, empreinte_debut=empreinte,

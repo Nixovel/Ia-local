@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import mlx.core as mx
 
+from .. import lignes_exactes
+
 HC = 4          # nombre de flux (qwen4exp.hyper_connection.count)
 EPS = 1e-6      # qwen4exp.attention.layer_norm_rms_epsilon
 
@@ -63,25 +65,35 @@ def combiner(R: mx.array, inj: mx.array, y: mx.array) -> mx.array:
 # 97 appels par jeton). Utilisables quand down, up et inject sont des matrices simples (BF16 → float16 : cas du
 # modèle) ; sinon on revient à hc_mix / combiner.
 
-def _mix_brut(R, norme, Wd, Wu, Wi=None):
+def _produit(x, W):
+    """x @ Wᵀ dans le type de W (noyau « gemv » de MLX pour une ligne)."""
+    return x.astype(W.dtype) @ W.T
+
+
+def _produit_exact(x, W):
+    """Le même produit pour 2 à NT_EXACT lignes, chacune au bit près comme seule (lignes_exactes : vérification MTP)."""
+    return lignes_exactes.gemv(x, W)
+
+
+def _mix_brut(R, norme, Wd, Wu, Wi=None, produit=_produit):
     T, hc, d = R.shape
     X = mx.fast.rms_norm(R.astype(mx.float32), None, EPS) * norme.astype(mx.float32).reshape(hc, d)
     x = X.reshape(T, hc * d)
-    lo = _silu((x.astype(Wd.dtype) @ Wd.T).astype(mx.float32) / hc)
-    gt = mx.sigmoid((lo.astype(Wu.dtype) @ Wu.T).astype(mx.float32)).reshape(T, hc, d)
+    lo = _silu(produit(x, Wd).astype(mx.float32) / hc)
+    gt = mx.sigmoid(produit(lo, Wu).astype(mx.float32)).reshape(T, hc, d)
     xin = mx.mean(gt * X, axis=1)
     if Wi is None:
         return xin
-    return xin, 2.0 * mx.sigmoid((x.astype(Wi.dtype) @ Wi.T).astype(mx.float32) / hc)
+    return xin, 2.0 * mx.sigmoid(produit(x, Wi).astype(mx.float32) / hc)
 
 
 def _combiner_brut(R, inj, y):
     return R + inj.astype(mx.float32)[:, :, None] * y.astype(mx.float32)[:, None, :]
 
 
-def _combiner_mix_brut(R, inj, y, norme, Wd, Wu, Wi):
+def _combiner_mix_brut(R, inj, y, norme, Wd, Wu, Wi, produit=_produit):
     R = _combiner_brut(R, inj, y)
-    xin, inj2 = _mix_brut(R, norme, Wd, Wu, Wi)
+    xin, inj2 = _mix_brut(R, norme, Wd, Wu, Wi, produit)
     return R, xin, inj2
 
 
@@ -89,6 +101,13 @@ _mix_c = mx.compile(_mix_brut)
 _mix_tete_c = mx.compile(lambda R, norme, Wd, Wu: _mix_brut(R, norme, Wd, Wu))
 _combiner_c = mx.compile(_combiner_brut)
 _combiner_mix_c = mx.compile(_combiner_mix_brut)
+# Vérification MTP (lignes_exactes.mode_exact, 2 à NT_EXACT lignes) : les mêmes graphes compilés, seuls les produits
+# passent par le noyau d'une ligne de MLX ; les opérations fusionnées autour sont les mêmes (même découpage du graphe :
+# un produit, de MLX ou maison, en est toujours une frontière), donc les mêmes nombres, ligne par ligne.
+_mix_exact_c = mx.compile(lambda R, norme, Wd, Wu, Wi: _mix_brut(R, norme, Wd, Wu, Wi, _produit_exact))
+_mix_tete_exact_c = mx.compile(lambda R, norme, Wd, Wu: _mix_brut(R, norme, Wd, Wu, None, _produit_exact))
+_combiner_mix_exact_c = mx.compile(lambda R, inj, y, norme, Wd, Wu, Wi:
+                                   _combiner_mix_brut(R, inj, y, norme, Wd, Wu, Wi, _produit_exact))
 
 
 def _matrices(*lins):
@@ -116,24 +135,34 @@ def _projeter(spec, tab, x):
     return mx.quantized_matmul(x.astype(ech.dtype), codes, ech, biais, transpose=True, group_size=spec[2], bits=spec[1])
 
 
-def _mix_general(R, norme, specs, tabs):
+def _projeter_exact(spec, tab, x):
+    """_projeter pour 2 à NT_EXACT lignes, chacune comme seule (lignes_exactes : vérification MTP)."""
+    if spec[0] == "W":
+        return lignes_exactes.gemv(x, tab[0])
+    codes, ech, biais = tab
+    return lignes_exactes.qmv(x, codes, ech, biais, spec[2], spec[1])
+
+
+def _mix_general(R, norme, specs, tabs, projeter=_projeter):
     T, hc, d = R.shape
     X = mx.fast.rms_norm(R.astype(mx.float32), None, EPS) * norme.astype(mx.float32).reshape(hc, d)
     x = X.reshape(T, hc * d)
-    lo = _silu(_projeter(specs[0], tabs[0], x).astype(mx.float32) / hc)
-    gt = mx.sigmoid(_projeter(specs[1], tabs[1], lo).astype(mx.float32)).reshape(T, hc, d)
+    lo = _silu(projeter(specs[0], tabs[0], x).astype(mx.float32) / hc)
+    gt = mx.sigmoid(projeter(specs[1], tabs[1], lo).astype(mx.float32)).reshape(T, hc, d)
     xin = mx.mean(gt * X, axis=1)
     if len(specs) == 2:
         return xin
-    return xin, 2.0 * mx.sigmoid(_projeter(specs[2], tabs[2], x).astype(mx.float32) / hc)
+    return xin, 2.0 * mx.sigmoid(projeter(specs[2], tabs[2], x).astype(mx.float32) / hc)
 
 
 _COMPILES: dict = {}
 
 
-def _compile(genre: str, specs: tuple):
-    """Graphe compilé pour ces formats de projections (« mix », « tete » ou « combiner_mix »)."""
-    cle = (genre, specs)
+def _compile(genre: str, specs: tuple, exact: bool = False):
+    """Graphe compilé pour ces formats de projections (« mix », « tete » ou « combiner_mix ») ; exact : produits ligne
+    par ligne (vérification MTP, lignes_exactes), le reste du graphe identique."""
+    cle = (genre, specs, exact)
+    projeter = _projeter_exact if exact else _projeter
     if cle not in _COMPILES:
         tailles = [1 if s[0] == "W" else 3 for s in specs]
 
@@ -147,11 +176,11 @@ def _compile(genre: str, specs: tuple):
         if genre == "combiner_mix":
             def f(R, inj, y, norme, *plats):
                 R = _combiner_brut(R, inj, y)
-                xin, inj2 = _mix_general(R, norme, specs, couper(plats))
+                xin, inj2 = _mix_general(R, norme, specs, couper(plats), projeter)
                 return R, xin, inj2
         else:
             def f(R, norme, *plats):
-                return _mix_general(R, norme, specs, couper(plats))
+                return _mix_general(R, norme, specs, couper(plats), projeter)
         _COMPILES[cle] = mx.compile(f)
     return _COMPILES[cle]
 
@@ -170,6 +199,15 @@ def _general(*lins):
 def hc_mix_rapide(R: mx.array, norme: mx.array, down, up, inject=None):
     """Comme hc_mix (même résultat), en version compilée quand c'est possible."""
     W = _matrices(down, up) if inject is None else _matrices(down, up, inject)
+    if lignes_exactes.actif(R.shape[0]):
+        if W is None:
+            specs, plats = _general(down, up) if inject is None else _general(down, up, inject)
+            if specs is None:
+                raise ValueError("vérification exacte : hyper-connexions en matrices ou en affine seulement")
+            if inject is None:
+                return _compile("tete", specs, exact=True)(R, norme, *plats), None
+            return _compile("mix", specs, exact=True)(R, norme, *plats)
+        return (_mix_tete_exact_c(R, norme, *W), None) if inject is None else _mix_exact_c(R, norme, *W)
     if W is None:
         specs, plats = _general(down, up) if inject is None else _general(down, up, inject)
         if specs is None:
@@ -189,6 +227,13 @@ def combiner_rapide(R: mx.array, inj: mx.array, y: mx.array) -> mx.array:
 def combiner_mix(R: mx.array, inj: mx.array, y: mx.array, norme: mx.array, down, up, inject):
     """combiner(R, inj, y) puis hc_mix du sous-bloc suivant, en un seul graphe compilé : → (R, xin, inj)."""
     W = _matrices(down, up, inject)
+    if lignes_exactes.actif(R.shape[0]):
+        if W is None:
+            specs, plats = _general(down, up, inject)
+            if specs is None:
+                raise ValueError("vérification exacte : hyper-connexions en matrices ou en affine seulement")
+            return _compile("combiner_mix", specs, exact=True)(R, inj, y, norme, *plats)
+        return _combiner_mix_exact_c(R, inj, y, norme, *W)
     if W is None:
         specs, plats = _general(down, up, inject)
         if specs is None:
