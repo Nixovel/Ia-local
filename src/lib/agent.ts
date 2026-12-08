@@ -300,6 +300,25 @@ export function calcSystemPrompt(isole: boolean): string {
   ].join('\n')
 }
 
+/**
+ * Façon de travailler en mode Agent ou Labo (chat.ts, promptSetup) : agir tout de suite plutôt qu'annoncer, prendre des
+ * initiatives pour les actions sûres, et régler sa réflexion d'une étape à l'autre (lib/reflexion.ts, niveauEtape :
+ * « [réflexion : poussée] »). `reflexion` : le modèle sait réfléchir. Texte fixe : le début du prompt reste identique.
+ */
+export function consigneAction(reflexion: boolean): string {
+  return [
+    'Façon de travailler :',
+    "- Agis tout de suite : quand tu décides d'une action, fais l'appel d'outil dans ce même message. Ne termine jamais un message par « je vais… », « j'écris maintenant… » ou « puis je le teste » sans l'appel correspondant : un message sans appel d'outil met fin à ton tour.",
+    "- Prends des initiatives : enchaîne les étapes sûres (écrire un fichier, compiler, lancer les tests, installer un paquet dans le labo, lire un fichier) sans demander la permission. Ne t'arrête que quand la tâche est finie, ou s'il te faut une information ou un accord de l'utilisateur.",
+    ...(reflexion
+      ? [
+          "- Réflexion : au début d'une tâche, réfléchis selon sa difficulté ; ensuite, après chaque résultat d'outil, réfléchis brièvement et agis. Tes notes de réflexion des étapes précédentes te sont rendues : appuie-toi dessus au lieu de tout repenser.",
+          "- Si l'étape suivante demande plus de réflexion (erreur à comprendre, conception délicate), écris seule sur une ligne « [réflexion : poussée] » (ou « [réflexion : moyenne] ») avant tes appels d'outils ; « [réflexion : rapide] » pour revenir à une réflexion courte. Lumen monte aussi d'un cran tout seul après un échec.",
+        ]
+      : []),
+  ].join('\n')
+}
+
 /** Consignes quand les labos sont activés : ce que contient chaque labo et comment tester pour de vrai. */
 export function labSystemPrompt(arch?: string): string {
   const cpu = arch === 'arm64' ? 'ARM 64 bits' : 'x86-64'

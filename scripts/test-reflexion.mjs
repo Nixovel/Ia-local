@@ -3,6 +3,8 @@
  * Réflexion automatique (src/lib/reflexion.ts) et activation de l'outil « Calculer » (wantsCalc, src/lib/intent.ts) :
  * plus d'une centaine de demandes variées, en français et en anglais, avec le niveau attendu.
  *
+ * Vérifie aussi les niveaux choisis à la main, les plafonds, et le niveau des étapes de l'agent (niveauEtape).
+ *
  *   node scripts/test-reflexion.mjs           tous les cas ; code de sortie 1 au moindre écart
  *   node scripts/test-reflexion.mjs --tout    affiche aussi la raison de chaque cas réussi
  *
@@ -63,42 +65,43 @@ const CAS = [
   ["J'ai 2 enfants et 1 chien, je les aime plus que tout", 'aucune'],
   ['Quelle est la population de la France en 2024 ?', 'aucune'],
 
-  // ----- moyenne : explication, rédaction, petit code, image à décrire, document, longue demande
-  ['Explique-moi la photosynthèse', 'moyenne'],
-  ['Pourquoi le ciel est-il bleu ?', 'moyenne'],
-  ['Quelle est la différence entre un virus et une bactérie ?', 'moyenne'],
-  ['Rédige un mail pour décaler ma réunion de demain', 'moyenne'],
-  ["Écris un poème sur l'automne", 'moyenne'],
-  ['Traduis ce paragraphe en anglais : Le chat dort sur le canapé.', 'moyenne'],
+  // ----- rapide : explication, conseil, rédaction, traduction, petit calcul (réflexion courte)
+  // ----- moyenne : petit code, image à décrire, document, longue demande
+  ['Explique-moi la photosynthèse', 'rapide'],
+  ['Pourquoi le ciel est-il bleu ?', 'rapide'],
+  ['Quelle est la différence entre un virus et une bactérie ?', 'rapide'],
+  ['Rédige un mail pour décaler ma réunion de demain', 'rapide'],
+  ["Écris un poème sur l'automne", 'rapide'],
+  ['Traduis ce paragraphe en anglais : Le chat dort sur le canapé.', 'rapide'],
   ['Écris une fonction Python qui inverse une chaîne', 'moyenne'],
   ['Donne-moi une regex pour valider une adresse e-mail', 'moyenne'],
-  ['Comment fonctionne un moteur à combustion ?', 'moyenne'],
-  ['Explain how HTTPS works', 'moyenne'],
-  ['Write a short cover letter for a junior developer job', 'moyenne'],
-  ['Why do cats purr?', 'moyenne'],
+  ['Comment fonctionne un moteur à combustion ?', 'rapide'],
+  ['Explain how HTTPS works', 'rapide'],
+  ['Write a short cover letter for a junior developer job', 'rapide'],
+  ['Why do cats purr?', 'rapide'],
   ['Compare Python et JavaScript pour un débutant', 'moyenne'],
-  ['Quels sont les avantages et inconvénients du télétravail ?', 'moyenne'],
-  ["Corrige l'orthographe de cette phrase : je mangé une pome", 'moyenne'],
+  ['Quels sont les avantages et inconvénients du télétravail ?', 'rapide'],
+  ["Corrige l'orthographe de cette phrase : je mangé une pome", 'rapide'],
   ['Écris une requête SQL qui liste les clients de Paris', 'moyenne'],
   ['Décris cette image', 'moyenne', { images: 1 }],
   ['Que penses-tu de ce texte ?', 'moyenne', { fichiers: ['nouvelle.txt'] }],
-  ['Combien font 2 + 2 ?', 'moyenne'],
+  ['Combien font 2 + 2 ?', 'rapide'],
   ['How do I center a div in CSS?', 'moyenne'],
-  ['Reformule cette phrase de façon plus polie : envoie-moi le fichier', 'moyenne'],
-  ['Donne-moi des conseils pour mieux dormir', 'moyenne'],
+  ['Reformule cette phrase de façon plus polie : envoie-moi le fichier', 'rapide'],
+  ['Donne-moi des conseils pour mieux dormir', 'rapide'],
   ['Write a bash one-liner to count files in a folder', 'moyenne'],
   ['Explique-moi ce code :\n```js\nconst x = [1, 2, 3].map((n) => n * 2)\n```', 'moyenne'],
-  ['Raconte une histoire courte pour un enfant de 5 ans', 'moyenne'],
+  ['Raconte une histoire courte pour un enfant de 5 ans', 'rapide'],
   [LONG, 'moyenne'],
   ["C'est quoi la différence entre let et const en JavaScript ?", 'moyenne'],
-  ['Comment faire une pâte à crêpes ?', 'moyenne'],
-  ['Summarize the plot of Hamlet', 'moyenne'],
+  ['Comment faire une pâte à crêpes ?', 'rapide'],
+  ['Summarize the plot of Hamlet', 'rapide'],
   ['', 'moyenne', { images: 1 }],
-  ['Pourquoi mon wifi ne marche pas ?', 'moyenne'],
-  ['Comment résoudre un conflit avec un collègue ?', 'moyenne'],
-  ['Je veux apprendre le piano, par où commencer ?', 'moyenne'],
+  ['Pourquoi mon wifi ne marche pas ?', 'rapide'],
+  ['Comment résoudre un conflit avec un collègue ?', 'rapide'],
+  ['Je veux apprendre le piano, par où commencer ?', 'rapide'],
   ["Écris un script Python qui calcule la moyenne d'une liste", 'moyenne'],
-  ['Combien font 7 × 8 ?', 'moyenne'],
+  ['Combien font 7 × 8 ?', 'rapide'],
   // Code à écrire sans langage nommé : la réflexion doit s'activer (le « bot » au lieu de « client » venait d'une réponse sans réflexion)
   ['Crée un bot Discord qui répond à !ping', 'moyenne'],
   ['Fais-moi un bot discord', 'moyenne'],
@@ -210,8 +213,8 @@ for (const [texte, attendu, pj] of CAS) {
     console.log(`  ÉCHEC  ${court} : ${j.niveau} (${j.raison}) au lieu de ${attendu}`)
   }
 }
-const parNiveau = Object.fromEntries(['aucune', 'moyenne', 'poussee'].map((n) => [n, CAS.filter((c) => c[1] === n).length]))
-console.log(`  ${CAS.length} demandes (${parNiveau.aucune} aucune, ${parNiveau.moyenne} moyenne, ${parNiveau.poussee} poussée)`)
+const parNiveau = Object.fromEntries(['aucune', 'rapide', 'moyenne', 'poussee'].map((n) => [n, CAS.filter((c) => c[1] === n).length]))
+console.log(`  ${CAS.length} demandes (${parNiveau.aucune} aucune, ${parNiveau.rapide} rapide, ${parNiveau.moyenne} moyenne, ${parNiveau.poussee} poussée)`)
 
 console.log('Outil « Calculer » (wantsCalc)')
 for (const [texte, attendu, fichiers] of CALC) {
@@ -232,8 +235,39 @@ verifier('« toujours » réfléchit au moins moyennement', r.niveauSelonMode('o
 verifier('« toujours » garde poussée', r.niveauSelonMode('on', 'poussee') === 'poussee')
 verifier('« auto » suit le classement', r.niveauSelonMode('auto', 'aucune') === 'aucune' && r.niveauSelonMode('auto', 'poussee') === 'poussee')
 verifier('local : aucune → false', r.thinkPour('aucune') === false)
-verifier('local : moyenne et poussée → true (début de prompt identique)', r.thinkPour('moyenne') === true && r.thinkPour('poussee') === true)
-verifier('en ligne : medium et high', r.thinkPour('moyenne', true) === 'medium' && r.thinkPour('poussee', true) === 'high')
+verifier('local : rapide, moyenne et poussée → true (début de prompt identique)', ['rapide', 'moyenne', 'poussee'].every((n) => r.thinkPour(n) === true))
+verifier('en ligne : low, medium et high', r.thinkPour('rapide', true) === 'low' && r.thinkPour('moyenne', true) === 'medium' && r.thinkPour('poussee', true) === 'high')
+
+console.log('Niveaux choisis à la main, réglages enregistrés')
+for (const n of ['rapide', 'moyenne', 'poussee'])
+  verifier(`manuel « ${n} » passe avant le jugement`, r.niveauSelonMode(n, 'aucune') === n && r.niveauSelonMode(n, 'poussee') === n)
+verifier('anciens réglages gardés : auto, on, off, booléens', r.modeReflexionDe('auto') === 'auto' && r.modeReflexionDe('on') === 'on' && r.modeReflexionDe('off') === 'off' &&
+  r.modeReflexionDe(true) === 'auto' && r.modeReflexionDe(false) === 'off' && r.modeReflexionDe(undefined) === 'auto' && r.modeReflexionDe('poussee') === 'poussee' && r.modeReflexionDe('n’importe') === 'auto')
+verifier('plafonds croissants (aucune 0 < rapide < moyenne < poussée)', r.BUDGET_REFLEXION.aucune === 0 && r.BUDGET_REFLEXION.rapide < r.BUDGET_REFLEXION.moyenne && r.BUDGET_REFLEXION.moyenne < r.BUDGET_REFLEXION.poussee)
+verifier('poussée plafonnée bien sous les 13 936 jetons du 08/12/2026', r.BUDGET_REFLEXION.poussee <= 8192)
+verifier('consignes du message : rapide et poussée seulement', r.noteDuNiveau('rapide') === r.NOTE_RAPIDE && r.noteDuNiveau('poussee') === r.NOTE_POUSSEE && r.noteDuNiveau('moyenne') === '' && r.noteDuNiveau(undefined) === '')
+
+console.log('Étapes de l’agent et du Labo (niveauEtape)')
+const etape = (mode, premier, pas) => r.niveauEtape(mode, premier, pas).niveau
+verifier('1re étape : le niveau de la demande', etape('auto', 'poussee', { etape: 0 }) === 'poussee')
+verifier('étapes suivantes : rapide', etape('auto', 'poussee', { etape: 1 }) === 'rapide' && etape('auto', 'moyenne', { etape: 5 }) === 'rapide')
+verifier('demande jugée simple : les étapes suivantes restent sans réflexion', etape('auto', 'aucune', { etape: 2 }) === 'aucune')
+verifier('« toujours » : jamais sans réflexion', etape('on', 'moyenne', { etape: 2 }) === 'rapide')
+verifier('le modèle demande plus', etape('auto', 'poussee', { etape: 2, demande: 'poussee' }) === 'poussee' && r.niveauEtape('auto', 'poussee', { etape: 2, demande: 'poussee' }).raison === 'demandée par le modèle')
+verifier('le modèle demande moins', etape('auto', 'poussee', { etape: 2, demande: 'aucune' }) === 'aucune')
+verifier('un échec : un cran de plus (moyenne au moins)', etape('auto', 'poussee', { etape: 2, echecs: 1 }) === 'moyenne' && etape('auto', 'aucune', { etape: 2, echecs: 1 }) === 'moyenne')
+verifier('deux échecs de suite : poussée', etape('auto', 'moyenne', { etape: 3, echecs: 2 }) === 'poussee')
+verifier('échec après une demande de moyenne : poussée', etape('auto', 'poussee', { etape: 3, demande: 'moyenne', echecs: 1 }) === 'poussee')
+verifier('« jamais » : aucune, même après un échec', etape('off', 'aucune', { etape: 2, echecs: 3 }) === 'aucune')
+verifier('niveau choisi à la main : 1re étape et plafond', etape('rapide', 'rapide', { etape: 0 }) === 'rapide' && etape('rapide', 'rapide', { etape: 3, echecs: 2 }) === 'rapide' &&
+  etape('moyenne', 'moyenne', { etape: 3, echecs: 2 }) === 'moyenne' && etape('poussee', 'poussee', { etape: 3, echecs: 2 }) === 'poussee')
+
+console.log('Demande du modèle (« [réflexion : poussée] »)')
+const d1 = r.demandeDeReflexion("J'ai une erreur de compilation à comprendre.\n[réflexion : poussée]\n")
+verifier('marqueur lu et retiré', d1.niveau === 'poussee' && d1.texte === "J'ai une erreur de compilation à comprendre.")
+verifier('variantes : Réflexion, sans accent, rapide', r.demandeDeReflexion('[Reflexion: rapide]').niveau === 'rapide' && r.demandeDeReflexion('**[réflexion : moyenne]**').niveau === 'moyenne')
+verifier('le dernier marqueur compte', r.demandeDeReflexion('[réflexion : poussée]\nOK\n[réflexion : rapide]').niveau === 'rapide')
+verifier('pas de marqueur dans une phrase', r.demandeDeReflexion('Je pourrais écrire [réflexion : poussée] ici').niveau === undefined)
 
 // Rapidité : le classement tourne à chaque frappe (puce du composer)
 const t0 = performance.now()

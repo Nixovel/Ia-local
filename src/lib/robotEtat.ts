@@ -36,7 +36,7 @@ export function etatDuStore(s: State): EtatRobot {
   for (let i = msgs.length - 1; i >= 0; i--) {
     const m = msgs[i]
     if (m.role === 'user') {
-      if (m.midTurn) continue
+      if (m.midTurn || m.relance) continue
       break
     }
     if (m.toolCalls?.length) {

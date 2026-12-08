@@ -49,6 +49,10 @@ Générateur : relie le modèle au serveur (protocole Generateur de serveur.py).
     du modèle qui le suit, et l'état revient à celui du dernier jeton gardé (Architecture.retenir). Un seul choix
     (choisir) est fait par jeton écrit, comme sans MTP : la sortie est la même avec et sans MTP, en mode déterministe
     comme avec échantillonnage (même graine).
+  - Jetons imposés (plafond de réflexion, « Répondre directement » : serveur.py) : generer(…, injection=f) appelle f()
+    entre deux jetons, là où le dernier jeton rendu n'est pas encore lu par l'état ; s'il rend des jetons, ils sont lus
+    d'un coup avec ce dernier (comme un petit morceau de prompt, la tête MTP suit), rendus tels quels, puis le choix
+    reprend après eux. Même état, mêmes jetons suivants que si le prompt les avait contenus.
 """
 from __future__ import annotations
 
@@ -377,9 +381,12 @@ class GenerateurLumen:
 
     # ---------- génération
 
+    injection = True        # generer accepte des jetons imposés (serveur.py : plafond de réflexion, /lumen/conclure)
+
     def generer(self, ids: list[int], max_jetons: int, ech: Echantillonnage, arret: set[int],
-                images: list | None = None) -> Iterator[int]:
-        """images : les images placées du prompt (vision/, voir l'en-tête), ou None pour du texte."""
+                images: list | None = None, injection=None) -> Iterator[int]:
+        """images : les images placées du prompt (vision/, voir l'en-tête), ou None pour du texte. injection : fonction
+        appelée entre deux jetons, qui rend des jetons à imposer (voir l'en-tête), ou None."""
         t0 = time.perf_counter()
         images = list(images or [])
         etat = self._reprendre(ids, images)
@@ -453,11 +460,26 @@ class GenerateurLumen:
                     self.journal("ERREUR : probabilités invalides (NaN) : réponse arrêtée")
                     break
                 suivant = choisir(z, ech, rng)
+                impose = False
                 while True:                               # suivant : choisi, pas encore lu par etat
                     n += 1
                     yield suivant
                     if suivant in arret or n >= max_jetons:
                         return
+                    forces = list(injection() or []) if injection is not None else []
+                    forces = forces[: max(0, min(max_jetons - n, capacite - etat.longueur - 2))]
+                    if forces:
+                        # Jetons imposés : lus d'un coup avec `suivant`, rendus tels quels ; le choix reprend après eux
+                        if reserve is not None and reserve < self.contexte and \
+                                etat.longueur + len(forces) + 1 + MARGE_RESERVE >= reserve:
+                            reserve = self._reserver(reservation(etat.longueur + len(forces) + 1, max_jetons - n,
+                                                                 self.contexte), 0, 0, agrandir=False)
+                        z = np.array(self.modele.avancer([suivant] + forces, etat)[-1])
+                        for t in forces:
+                            n += 1
+                            yield t
+                        impose = True
+                        break
                     if reserve is not None and reserve < self.contexte and etat.longueur + MARGE_RESERVE >= reserve:
                         # La réponse arrive au bout de la place réservée : un bloc de plus. Entre deux jetons, rien ne lit
                         # l'arène ; elle ne fait ici que de la place (sous la pression du plafond), jamais l'inverse.
@@ -488,6 +510,8 @@ class GenerateurLumen:
                         yield t
                         if t in arret or n >= max_jetons:
                             return
+                if impose:                                # z : déjà les probabilités après les jetons imposés
+                    continue
                 if np.isfinite(z).all():                  # jeton par jeton (pas de tête, plus de place, ou n = 0)
                     td = time.perf_counter()
                     z = np.array(self.modele.avancer([suivant], etat)[-1])

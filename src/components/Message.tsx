@@ -11,6 +11,7 @@ import { basename, downloadText } from '../lib/files'
 import type { CodeFile } from '../lib/codeblocks'
 import { genreArtefact } from '../lib/artefacts'
 import { useVerif } from '../lib/verifEtat'
+import { LIBELLE_NIVEAU, type NiveauReflexion } from '../lib/reflexion'
 import { Markdown } from './Markdown'
 import { ToolCallView } from './ToolCall'
 import { Button, IconButton, Logo, Tag, useCopy } from './ui'
@@ -23,6 +24,8 @@ const filesKey = (f?: CodeFile[]) => f?.map((x) => x.key + x.filename + x.comple
 
 export const MessageView = memo(
   function MessageView(props: Props) {
+    // Relance cachée de Lumen (annonce sans action, lib/brouillon.ts) : pas un message de l'utilisateur, jamais affichée
+    if (props.msg.relance) return null
     return props.msg.role === 'user' ? <UserMessage {...props} /> : <AssistantMessage {...props} />
   },
   (a, b) => a.msg === b.msg && a.isLast === b.isLast && filesKey(a.files) === filesKey(b.files),
@@ -121,7 +124,9 @@ function AssistantMessage({ msg, convId, files, isLast }: Props) {
           startedAt={msg.createdAt}
           live={!!msg.streaming && !msg.content}
           onSkip={isLast ? () => void answerWithoutThinking(convId) : undefined}
-          poussee={msg.reflexion === 'poussee'}
+          niveau={msg.reflexion}
+          raison={msg.raisonReflexion}
+          coupee={msg.reflexionCoupee}
         />
       )}
 
@@ -479,23 +484,34 @@ const lastLine = (text: string) =>
     .filter(Boolean)
     .pop() ?? ''
 
-/** `poussee` : demande jugée difficile (lib/reflexion.ts), réflexion poussée avec vérification : dit discrètement en tête. */
-function Thinking({ text, seconds, startedAt, live, onSkip, poussee }: { text: string; seconds?: number; startedAt: number; live: boolean; onSkip?: () => void; poussee?: boolean }) {
+/**
+ * `niveau` : niveau de réflexion demandé (lib/reflexion.ts), dit discrètement en tête (« Réflexion rapide »), avec sa
+ * raison pour une étape de l'agent (« après un échec ») ; `coupee` : refermée avant la fin (plafond de l'étape, ou
+ * « Répondre directement » : la réponse s'est écrite à partir de ce brouillon).
+ */
+function Thinking({ text, seconds, startedAt, live, onSkip, niveau, raison, coupee }: {
+  text: string; seconds?: number; startedAt: number; live: boolean; onSkip?: () => void; niveau?: NiveauReflexion; raison?: string; coupee?: 'budget' | 'utilisateur'
+}) {
   // Repliée par défaut, même pendant la réflexion : une ligne d'aperçu suffit.
   const [open, setOpen] = useState(false)
   const now = useNow(live)
   const elapsed = live ? Math.max(0, (now - startedAt) / 1000) : seconds
+  const nom = niveau && niveau !== 'moyenne' && niveau !== 'aucune' ? `Réflexion ${LIBELLE_NIVEAU[niveau]}` : 'Réflexion'
+  const detail = [raison, coupee === 'budget' ? 'plafond atteint, réponse écrite à partir du brouillon' : coupee === 'utilisateur' ? 'arrêtée à votre demande, réponse écrite à partir du brouillon' : '']
+    .filter(Boolean)
+    .join(' · ')
   return (
     <div className={`thinking${open ? ' is-open' : ''}${live ? ' is-live' : ''}`}>
       <div className="thinking-row">
-        <button type="button" className="thinking-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <button type="button" className="thinking-head" onClick={() => setOpen(!open)} aria-expanded={open} title={detail || undefined}>
           <Brain size={14} strokeWidth={1.6} />
-          <span className="thinking-label">{live ? (poussee ? 'Réflexion poussée en cours…' : 'Réflexion en cours…') : poussee ? 'Réflexion poussée' : 'Réflexion'}</span>
+          <span className="thinking-label">{live ? `${nom} en cours…` : nom}</span>
+          {detail && !live ? <span className="caption muted">· {coupee ? 'brouillon gardé' : raison}</span> : null}
           {elapsed ? <span className="mono-sm muted">{formatSeconds(Math.round(elapsed))}</span> : null}
           <ChevronDown size={13} className="chev" />
         </button>
-        {live && onSkip && (
-          <button type="button" className="thinking-skip" onClick={onSkip} title="Arrêter la réflexion et répondre tout de suite">
+        {live && onSkip && coupee !== 'utilisateur' && (
+          <button type="button" className="thinking-skip" onClick={onSkip} title="Arrêter la réflexion et répondre tout de suite, à partir de ce qu'il a déjà réfléchi">
             <FastForward size={12} strokeWidth={1.8} />
             Répondre directement
           </button>

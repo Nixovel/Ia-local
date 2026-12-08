@@ -3,35 +3,59 @@
  * Réflexion automatique : Lumen juge lui-même la difficulté de chaque demande, sans appeler de modèle (motifs locaux,
  * français et anglais, quelques microsecondes), et choisit le niveau de réflexion :
  *  - « aucune » : salutation, remerciement, question simple, conversation, commande (« ouvre Safari ») ;
- *  - « moyenne » : explication, rédaction, traduction, petit code, image à décrire, document joint, longue demande ;
+ *  - « rapide » : explication, conseil, rédaction, traduction, petit calcul (« 7 × 8 ») : réflexion courte ;
+ *  - « moyenne » : code, image à décrire, document joint, longue demande ;
  *  - « poussée » : calcul, maths, dates à calculer, comptage, logique et énigmes, code complexe ou débogage,
  *    planification, image où il faut compter ou lire, demande explicite (« réfléchis bien », « étape par étape »).
- * Le plus haut niveau trouvé l'emporte. Le choix de l'utilisateur passe avant (réglage Réflexion activée ou coupée :
- * niveauSelonMode). Mesuré : Flash-Next compte faux sans réflexion et juste avec.
+ * Le plus haut niveau trouvé l'emporte. Le choix de l'utilisateur passe avant (niveauSelonMode) : réflexion coupée,
+ * « toujours » (au moins moyenne), ou un niveau choisi à la main (rapide, moyenne, poussée). Mesuré : Flash-Next compte
+ * faux sans réflexion et juste avec.
  *
  * Ce que le niveau change dans la requête (thinkPour, et la consigne de chat.ts) :
  *  - aucune → think: false ;
- *  - moyenne → think: true (moteur de Lumen : « medium » pour les gabarits à niveaux comme Qwen3.8, voir ollama.ts) ;
- *    modèles en ligne : « medium » ;
- *  - poussée → think: true ET une consigne de vérification jointe au message de l'utilisateur (NOTE_POUSSEE, chat.ts).
- *    Pas « high » pour le moteur local : sur Qwen3.8, « high » (= xhigh) ajoute une consigne EN TÊTE du prompt ; passer
- *    d'un niveau à l'autre ferait relire consignes, outils et historique (35 s mesurées en mode Agent sur le 27B). La
- *    consigne dans le message garde le début du prompt identique. Modèles en ligne : « high ».
+ *  - rapide, moyenne, poussée → think: true (moteur de Lumen : « medium » pour les gabarits à niveaux comme Qwen3.8,
+ *    voir ollama.ts). Modèles en ligne : « low », « medium » ou « high ».
+ *  - rapide : une consigne de brièveté jointe au message de l'utilisateur (NOTE_RAPIDE) ; poussée : une consigne de
+ *    vérification (NOTE_POUSSEE). Pas « low » ni « high » pour le moteur local : sur Qwen3.8, ces niveaux ajoutent une
+ *    consigne EN TÊTE du prompt ; passer d'un niveau à l'autre ferait relire consignes, outils et historique (35 s
+ *    mesurées en mode Agent sur le 27B). La consigne dans le message garde le début du prompt identique.
+ *  - un plafond de jetons de réflexion par étape (BUDGET_REFLEXION), tenu par le moteur de Lumen (lumen_reflexion) : au
+ *    plafond, il referme lui-même la réflexion et le modèle écrit sa réponse à la suite, avec tout son brouillon en tête.
+ *    Sans 25 minutes de réflexion (13 936 jetons de Flash-Next sur un bot Discord, 08/12/2026).
+ *
+ * Mode Agent et Labo, « comme un humain » (niveauEtape) : la première étape réfléchit selon la difficulté jugée ; les
+ * suivantes (après un résultat d'outil) partent d'une réflexion rapide. Le modèle peut demander plus ou moins pour
+ * l'étape suivante (« [réflexion : poussée] », demandeDeReflexion) ; Lumen monte d'un cran tout seul après un échec
+ * (outil en erreur, test raté, vérification du code qui trouve des erreurs).
  *
  * Aucune dépendance au navigateur : testé par scripts/test-reflexion.mjs.
  */
 import { calcReason, mots, nombresDans, normaliser, operationChiffree, sansCode } from './intent'
 
-export type NiveauReflexion = 'aucune' | 'moyenne' | 'poussee'
-/** Réglage de l'utilisateur pour le modèle (store.ThinkMode) : auto, toujours (on) ou jamais (off). */
-export type ModeReflexion = 'auto' | 'on' | 'off'
+export type NiveauReflexion = 'aucune' | 'rapide' | 'moyenne' | 'poussee'
+/**
+ * Réglage de l'utilisateur pour le modèle (store.ThinkMode) : auto, jamais (off), un niveau choisi à la main (rapide,
+ * moyenne, poussée), ou « toujours » (on : réglage des premières versions, gardé tel quel : au moins moyenne).
+ */
+export type ModeReflexion = 'auto' | 'on' | 'off' | 'rapide' | 'moyenne' | 'poussee'
 export type Jugement = { niveau: NiveauReflexion; raison: string }
 
-const RANG: Record<NiveauReflexion, number> = { aucune: 0, moyenne: 1, poussee: 2 }
+export const NIVEAUX: readonly NiveauReflexion[] = ['aucune', 'rapide', 'moyenne', 'poussee']
+const RANG: Record<NiveauReflexion, number> = { aucune: 0, rapide: 1, moyenne: 2, poussee: 3 }
 export const plusHaut = (a: NiveauReflexion, b: NiveauReflexion): NiveauReflexion => (RANG[a] >= RANG[b] ? a : b)
+export const plusBas = (a: NiveauReflexion, b: NiveauReflexion): NiveauReflexion => (RANG[a] <= RANG[b] ? a : b)
+/** Un cran plus haut (poussée reste poussée). */
+export const monter = (n: NiveauReflexion, crans = 1): NiveauReflexion => NIVEAUX[Math.min(NIVEAUX.length - 1, RANG[n] + crans)]
 
 /** Libellés de l'interface (puce Réflexion, en-tête de la réflexion d'une réponse). */
-export const LIBELLE_NIVEAU: Record<NiveauReflexion, string> = { aucune: 'aucune', moyenne: 'moyenne', poussee: 'poussée' }
+export const LIBELLE_NIVEAU: Record<NiveauReflexion, string> = { aucune: 'aucune', rapide: 'rapide', moyenne: 'moyenne', poussee: 'poussée' }
+
+/** Niveau choisi à la main (puce du compositeur, réglages du modèle) : il passe avant le jugement automatique. */
+export const estManuel = (mode: ModeReflexion): mode is NiveauReflexion & ModeReflexion => mode === 'rapide' || mode === 'moyenne' || mode === 'poussee'
+
+/** Réglage enregistré → mode : les anciennes versions stockaient un booléen (true = ancien défaut → auto). */
+export const modeReflexionDe = (v: unknown): ModeReflexion =>
+  v === 'on' || v === 'off' || v === 'auto' || v === 'rapide' || v === 'moyenne' || v === 'poussee' ? v : v === false ? 'off' : 'auto'
 
 // ---------- Signaux de réflexion poussée (en plus des calculs, dates, comptages et données de intent.ts) ----------
 
@@ -171,7 +195,7 @@ export function niveauReflexion(texte: string, pj: { images?: number; fichiers?:
   if (CODE_COMPLEXE.test(t) || (VERBE_CREER.test(t) && GROS_PROJET.test(t) && PROJET_SERIEUX.test(t)) || code >= 30) return { niveau: 'poussee', raison: 'code complexe' }
   if (PLANIFICATION.test(sans)) return { niveau: 'poussee', raison: 'planification' }
   if (EXPLICITE.test(t)) return { niveau: 'poussee', raison: 'demande de rigueur' }
-  if (calcul) return { niveau: 'moyenne', raison: codeAEcrire ? 'code' : 'calcul simple' }
+  if (calcul) return codeAEcrire ? { niveau: 'moyenne', raison: 'code' } : { niveau: 'rapide', raison: 'calcul simple' }
 
   // ----- aucune : politesse courte (« merci pour l'explication », « bonjour, ça va ? »)
   const longueur = brut.trim().length
@@ -181,32 +205,56 @@ export function niveauReflexion(texte: string, pj: { images?: number; fichiers?:
   // ----- moyenne
   // « Crée un bot Discord qui répond à !ping », « fais un site web pour mon resto » : du code à écrire, même sans langage nommé
   if (code > 0 || CODE_PETIT.test(sans) || (VERBE_CREER.test(t) && GROS_PROJET.test(t))) return { niveau: 'moyenne', raison: 'code' }
-  if (EXPLICATION.test(sans)) return { niveau: 'moyenne', raison: 'explication' }
-  if (REDACTION.test(sans)) return { niveau: 'moyenne', raison: 'rédaction' }
   if (images) return { niveau: 'moyenne', raison: 'image' }
   if (fichiers.length) return { niveau: 'moyenne', raison: 'document joint' }
-  if (longueur >= 220 || brut.trim().split('\n').length > 3) return { niveau: 'moyenne', raison: 'demande longue' }
+  const longue = longueur >= 220 || brut.trim().split('\n').length > 3
+  if (longue) return { niveau: 'moyenne', raison: 'demande longue' }
+
+  // ----- rapide : expliquer, conseiller, rédiger une courte demande : quelques lignes de réflexion suffisent
+  if (EXPLICATION.test(sans)) return { niveau: 'rapide', raison: 'explication' }
+  if (REDACTION.test(sans)) return { niveau: 'rapide', raison: 'rédaction' }
 
   return { niveau: 'aucune', raison: 'question simple' }
 }
 
-/** Le réglage de l'utilisateur passe avant : « jamais » coupe tout, « toujours » réfléchit au moins moyennement. */
+/**
+ * Le réglage de l'utilisateur passe avant : « jamais » coupe tout, « toujours » réfléchit au moins moyennement, un
+ * niveau choisi à la main s'applique tel quel ; « auto » suit le jugement.
+ */
 export function niveauSelonMode(mode: ModeReflexion, niveau: NiveauReflexion): NiveauReflexion {
   if (mode === 'off') return 'aucune'
   if (mode === 'on') return plusHaut('moyenne', niveau)
+  if (estManuel(mode)) return mode
   return niveau
 }
 
 /**
- * Valeur de `think` envoyée au moteur. Local (moteur de Lumen, Strata, PC distant) : true pour moyenne ET poussée, pour
- * garder le début du prompt identique (voir l'en-tête) ; la différence passe par NOTE_POUSSEE. En ligne : « medium » ou
- * « high » (agent/api-en-ligne.ts les traduit en effort de réflexion).
+ * Valeur de `think` envoyée au moteur. Local (moteur de Lumen, Strata, PC distant) : true pour rapide, moyenne et
+ * poussée, pour garder le début du prompt identique (voir l'en-tête) ; la différence passe par les consignes jointes
+ * au message (NOTE_RAPIDE, NOTE_POUSSEE) et par le plafond de réflexion. En ligne : « low », « medium » ou « high »
+ * (agent/api-en-ligne.ts les traduit en effort de réflexion).
  */
-export function thinkPour(niveau: NiveauReflexion, enLigne = false): boolean | 'medium' | 'high' {
+export function thinkPour(niveau: NiveauReflexion, enLigne = false): boolean | 'low' | 'medium' | 'high' {
   if (niveau === 'aucune') return false
   if (!enLigne) return true
-  return niveau === 'poussee' ? 'high' : 'medium'
+  return niveau === 'poussee' ? 'high' : niveau === 'rapide' ? 'low' : 'medium'
 }
+
+/**
+ * Plafond de jetons de réflexion d'une étape, selon son niveau. Flash-Next écrit ≈ 10 jetons/s sur un Mac de 32 Go :
+ * rapide ≈ 1 min 40, moyenne ≈ 5 min, poussée ≈ 14 min au plus (bien moins sur une carte graphique). Au plafond, le
+ * moteur de Lumen referme la réflexion (FIN_REFLEXION_BUDGET) et le modèle répond à la suite, son brouillon en tête ;
+ * un moteur qui ne sait pas le faire est coupé par Lumen un peu plus loin, et la réponse s'écrit à partir du brouillon
+ * (chat.ts).
+ */
+export const BUDGET_REFLEXION: Record<NiveauReflexion, number> = { aucune: 0, rapide: 1024, moyenne: 3072, poussee: 8192 }
+
+/** Phrase que le moteur écrit dans la réflexion, juste avant de la refermer, quand le plafond est atteint. */
+export const FIN_REFLEXION_BUDGET =
+  "Temps de réflexion écoulé pour cette étape : je m'appuie sur ce que j'ai déjà décidé et je passe à la réponse (ou à l'action) maintenant."
+/** Même chose quand l'utilisateur clique « Répondre directement ». */
+export const FIN_REFLEXION_UTILISATEUR =
+  "L'utilisateur veut la réponse tout de suite : je m'appuie sur ce que j'ai déjà décidé et je réponds (ou j'agis) maintenant."
 
 /**
  * Consigne jointe aux messages de l'utilisateur jugés difficiles (niveau « poussée » retenu à l'envoi, Message.reflexion).
@@ -217,3 +265,61 @@ export const NOTE_POUSSEE =
   "(Note de Lumen, pas de l'utilisateur : demande difficile. Raisonne avec soin avant de répondre : pose les données, " +
   'avance étape par étape, compte un par un quand il faut compter, et vérifie ton résultat par une seconde méthode ' +
   "(ou avec l'outil run_python s'il t'est proposé) avant de conclure. Si tu trouves une erreur, corrige-la avant de répondre.)"
+
+/** Consigne jointe aux messages de niveau « rapide » (même règle que NOTE_POUSSEE : elle dépend du message seul). */
+export const NOTE_RAPIDE =
+  "(Note de Lumen, pas de l'utilisateur : réflexion rapide. Réfléchis brièvement, en quelques lignes, puis réponds.)"
+
+/** Consigne d'un message de l'utilisateur selon le niveau retenu à son envoi. */
+export const noteDuNiveau = (n?: NiveauReflexion): string => (n === 'poussee' ? NOTE_POUSSEE : n === 'rapide' ? NOTE_RAPIDE : '')
+
+// ---------- Étapes de l'agent et du Labo : réfléchir « comme un humain »
+
+/**
+ * Où en est le tour : `etape` 0 = la réponse au message de l'utilisateur ; ensuite une étape par résultat d'outil.
+ * `demande` : niveau demandé par le modèle à l'étape d'avant (« [réflexion : poussée] ») ; `echecs` : étapes ratées de
+ * suite juste avant (outil en erreur, test raté, fichier écrit où la vérification trouve des erreurs).
+ */
+export type Pas = { etape: number; demande?: NiveauReflexion; echecs?: number }
+
+/**
+ * Niveau d'une étape. `premier` : niveau de la demande (jugé, ou choisi à la main). La première étape le prend tel
+ * quel ; les suivantes partent d'une réflexion rapide (aucune si la demande était jugée simple), suivent ce que demande
+ * le modèle, et montent d'un cran après un échec (moyenne au moins), de deux après deux échecs de suite (poussée).
+ * Un niveau choisi à la main sert aussi de plafond ; « jamais » coupe tout.
+ */
+export function niveauEtape(mode: ModeReflexion, premier: NiveauReflexion, pas: Pas): { niveau: NiveauReflexion; raison?: string } {
+  if (mode === 'off') return { niveau: 'aucune' }
+  if (pas.etape <= 0) return { niveau: premier }
+  let niveau: NiveauReflexion = premier === 'aucune' && mode !== 'on' ? 'aucune' : 'rapide'
+  let raison = 'étape suivante'
+  if (pas.demande) {
+    niveau = pas.demande
+    raison = 'demandée par le modèle'
+  }
+  const echecs = pas.echecs ?? 0
+  if (echecs >= 2) {
+    niveau = 'poussee'
+    raison = `après ${echecs} échecs`
+  } else if (echecs === 1) {
+    niveau = plusHaut(monter(niveau), 'moyenne')
+    raison = 'après un échec'
+  }
+  if (estManuel(mode)) niveau = plusBas(niveau, mode)
+  return { niveau, raison }
+}
+
+/**
+ * Niveau demandé par le modèle pour l'étape suivante : une ligne « [réflexion : poussée] » (ou rapide, moyenne,
+ * aucune / sans) dans sa réponse. Rend le dernier demandé et le texte sans ces lignes (ni affichées, ni renvoyées).
+ */
+export function demandeDeReflexion(texte: string): { niveau?: NiveauReflexion; texte: string } {
+  const re = /^[ \t>*_]*\[\s*(?:r[ée]flexion|reflection|thinking)\s*:\s*(aucune|sans|none|rapide|quick|moyenne|medium|pouss[ée]e|deep|high)\s*\][ \t*_]*(?:\r?\n|$)/gim
+  let niveau: NiveauReflexion | undefined
+  const propre = texte.replace(re, (_, mot: string) => {
+    const m = mot.toLowerCase()
+    niveau = m === 'aucune' || m === 'sans' || m === 'none' ? 'aucune' : m === 'rapide' || m === 'quick' ? 'rapide' : m === 'moyenne' || m === 'medium' ? 'moyenne' : 'poussee'
+    return ''
+  })
+  return niveau ? { niveau, texte: propre.replace(/\n{3,}/g, '\n\n').trim() } : { texte }
+}

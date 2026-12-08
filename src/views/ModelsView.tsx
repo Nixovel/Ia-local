@@ -4,7 +4,7 @@ import {
   Activity, Brain, Check, Clock, Cpu, Download, HardDrive, Layers, Lightbulb, LoaderCircle, MemoryStick, MessageSquare, PanelLeft, Play, RefreshCw, Scale,
   Search, Sparkles, Square, Target, Trash, X, Zap, type LucideIcon,
 } from 'lucide-react'
-import { thinkModeOf, toast, useStore } from '../store'
+import { thinkModeOf, toast, useStore, type ThinkMode } from '../store'
 import { isPcModel, isRemoteModel, isStrataModel, ollama, type ModelInfo, type RunningModel } from '../lib/ollama'
 import { PcDistantVue } from '../components/PcDistant'
 import { useMemoireMoteur } from '../lib/moteurMemoire'
@@ -890,10 +890,12 @@ const MEMORY = [
   { id: 'max', label: 'Maximale', ctx: 131072, hint: '≈ 200 pages. Très gourmand en mémoire vidéo.' },
 ] as const
 
-const THINK_LEVELS: Level<'off' | 'auto' | 'on'>[] = [
-  { id: 'off', label: 'Rapide', icon: Zap, hint: 'Répond tout de suite, sans réfléchir avant.' },
-  { id: 'auto', label: 'Auto', icon: Lightbulb, hint: 'Lumen juge chaque demande : pas de réflexion pour « salut », moyenne pour expliquer ou rédiger, poussée (avec vérification) pour calculer, compter, déboguer ou planifier.' },
-  { id: 'on', label: 'Approfondie', icon: Brain, hint: 'Réfléchit avant chaque réponse. Plus juste, mais plus lent.' },
+const THINK_LEVELS: Level<ThinkMode>[] = [
+  { id: 'off', label: 'Sans', icon: Zap, hint: 'Répond tout de suite, sans réfléchir avant.' },
+  { id: 'auto', label: 'Auto', icon: Lightbulb, hint: 'Lumen juge chaque demande : pas de réflexion pour « salut », rapide pour expliquer ou rédiger, moyenne pour du code, poussée (avec vérification) pour calculer, compter, déboguer ou planifier. En mode Agent et Labo, les étapes suivantes réfléchissent selon le besoin.' },
+  { id: 'rapide', label: 'Rapide', icon: Brain, hint: 'Quelques lignes de réflexion avant chaque réponse (≈ 1 000 jetons au plus).' },
+  { id: 'moyenne', label: 'Moyenne', icon: Brain, hint: 'Réfléchit le temps qu’il faut avant chaque réponse (≈ 3 000 jetons au plus).' },
+  { id: 'poussee', label: 'Poussée', icon: Brain, hint: 'Réflexion approfondie et vérifiée (≈ 8 000 jetons au plus). Plus juste, mais plus lent. En mode Agent, les étapes suivantes réfléchissent selon le besoin.' },
 ]
 
 const near = (a: number, b: number) => Math.abs(a - b) < 0.011
@@ -1082,13 +1084,16 @@ function SettingsPanel({ name }: { name: string }) {
               <span className="label-sm secondary">Réflexion</span>
             </span>
             <div className="segmented seg-full seg-text">
-              {(['auto', 'on', 'off'] as const).map((m) => (
+              {(['auto', 'off', 'rapide', 'moyenne', 'poussee'] as const).map((m) => (
                 <button type="button" key={m} className={thinkModeOf(st.think) === m ? 'is-on' : ''} onClick={() => set({ think: m })}>
-                  {m === 'auto' ? 'Auto' : m === 'on' ? 'Toujours' : 'Jamais'}
+                  {m === 'auto' ? 'Auto' : m === 'off' ? 'Jamais' : m === 'rapide' ? 'Rapide' : m === 'moyenne' ? 'Moyenne' : 'Poussée'}
                 </button>
               ))}
             </div>
-            <span className="caption muted">Auto : Lumen choisit le niveau à chaque demande (aucune, moyenne, poussée pour les calculs, la logique et le débogage).</span>
+            <span className="caption muted">
+              Auto : Lumen choisit le niveau à chaque demande (aucune, rapide, moyenne, poussée pour les calculs, la logique et le débogage). Un niveau choisi
+              ici passe avant.{thinkModeOf(st.think) === 'on' ? ' Réglage actuel : « Toujours » (au moins moyenne).' : ''}
+            </span>
           </div>
         )}
         <Toggle label="Garder en mémoire" desc="Ne jamais décharger ce modèle de la VRAM" on={st.keepLoaded} onChange={(v) => set({ keepLoaded: v })} />

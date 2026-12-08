@@ -113,6 +113,11 @@ export type ChatRequest = {
   think?: boolean | 'low' | 'medium' | 'high'
   keep_alive?: string | number
   tools?: OutilApi[]
+  /**
+   * Plafond de réflexion (moteur de Lumen, lib/reflexion.ts) : passé `max` jetons de réflexion, le moteur écrit `fin`
+   * dans la réflexion, la referme et le modèle répond à la suite, son brouillon en tête. Ignoré par les autres moteurs.
+   */
+  lumen_reflexion?: { max: number; fin?: string }
 }
 
 export type ChatChunk = {
@@ -341,6 +346,26 @@ export const ollama = {
     for await (const c of ndjson<ChatChunk>(res)) {
       if (c.error) throw new ErreurApi(c.error)
       onChunk(c)
+    }
+  },
+
+  /**
+   * « Répondre directement » : demande au moteur de refermer TOUT DE SUITE la réflexion de la réponse en cours (il écrit
+   * `texte` dans la réflexion, la referme, et le modèle répond à la suite, dans la même génération, son brouillon en
+   * tête : rien n'est relu). Rend false si le moteur ne sait pas le faire (Strata, PC distant, modèle en ligne, ancien
+   * moteur) ou si rien ne réfléchit en ce moment : chat.ts coupe alors la requête et reprend avec le brouillon.
+   */
+  async conclure(model: string, texte?: string): Promise<boolean> {
+    if (!isLumenEngineModel(model)) return false
+    try {
+      const r = await json<{ applique?: boolean }>(
+        '/api/conclure',
+        { method: 'POST', body: JSON.stringify({ model, ...(texte ? { texte } : {}) }), signal: AbortSignal.timeout(5000) },
+        model,
+      )
+      return r.applique === true
+    } catch {
+      return false
     }
   },
 

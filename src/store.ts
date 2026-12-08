@@ -6,7 +6,7 @@ import { ollama, type EtatMoteurs, type ModelInfo, type RunningModel, type Versi
 import { isChatModel, resolveModel, retenirModeles } from './lib/models'
 import type { Strength } from './lib/strengths'
 import type { Variant } from './lib/hardware'
-import type { NiveauReflexion } from './lib/reflexion'
+import { modeReflexionDe, type ModeReflexion, type NiveauReflexion } from './lib/reflexion'
 import { DEFAULT_VOICE_PREFS, type VoicePrefs } from './voice/catalog'
 import { uid } from './lib/format'
 import { demarrerSauvegarde, sauvegarderServeur, type Donnees } from './lib/sauvegarde'
@@ -55,6 +55,12 @@ export type Message = {
   agentStep?: boolean // suite d'un tour d'agent (pas de nouvel en-tête)
   midTurn?: boolean // écrit par l'utilisateur pendant que l'IA travaillait, remis entre deux étapes (sans l'arrêter)
   /**
+   * Message caché de Lumen (pas de l'utilisateur, jamais affiché) : relance le modèle qui a fini sa réponse en annonçant
+   * une action sans la faire (mode Agent ou Labo, lib/brouillon.ts). Gardé dans la conversation : l'historique se
+   * réécrit à l'identique et le moteur garde son cache.
+   */
+  relance?: boolean
+  /**
    * Ce que le modèle a reçu en contexte : historique complet, résumé, ou seulement la fin (« trim » : mémoire pleine,
    * les plus anciens messages oubliés) ; et depuis quel modèle il prend le relais.
    */
@@ -68,6 +74,18 @@ export type Message = {
    * avec lequel elle a été demandée (affiché en tête de sa réflexion).
    */
   reflexion?: NiveauReflexion
+  /** Réponse : pourquoi ce niveau (étape de l'agent : « étape suivante », « après un échec », « demandée par le modèle »). */
+  raisonReflexion?: string
+  /** Réponse : sa réflexion a été refermée avant la fin, plafond de l'étape atteint ou « Répondre directement ». */
+  reflexionCoupee?: 'budget' | 'utilisateur'
+  /** Réponse : niveau que le modèle a demandé pour l'étape suivante (« [réflexion : poussée] », lib/reflexion.ts). */
+  reflexionDemandee?: NiveauReflexion
+  /**
+   * Réponse : notes compactes de sa réflexion (lib/brouillon.ts), fixées à la fin de la réponse et renvoyées au moteur
+   * avec elle dans les requêtes suivantes : l'étape suivante, le message suivant et les corrections du code gardent les
+   * décisions prises en réfléchissant. Absentes des réponses d'avant cette version (historique inchangé pour elles).
+   */
+  notesReflexion?: string
   /**
    * Message de l'utilisateur : l'avait précédé une annulation (ou un rétablissement) d'un changement de la mémoire depuis
    * la carte « Retenu ». La note (lib/memoire.ts, noteAnnulations) est gardée ici : l'historique se réécrit à l'identique.
@@ -116,8 +134,11 @@ export type Project = {
 
 export type HandoffMode = 'full' | 'summary'
 
-/** auto : le modèle ne réfléchit que pour les demandes qui le justifient. */
-export type ThinkMode = 'auto' | 'on' | 'off'
+/**
+ * auto : Lumen juge chaque demande (aucune, rapide, moyenne, poussée) ; off : jamais ; rapide / moyenne / poussée :
+ * niveau choisi à la main (passe avant le jugement) ; on : « toujours » des premières versions (au moins moyenne).
+ */
+export type ThinkMode = ModeReflexion
 
 export type ModelSettings = {
   temperature: number
@@ -139,9 +160,8 @@ export const DEFAULT_SETTINGS: ModelSettings = {
   keepLoaded: false,
 }
 
-/** Les premières versions stockaient un booléen (true = ancien défaut → auto). */
-export const thinkModeOf = (v: unknown): ThinkMode =>
-  v === 'on' || v === 'off' || v === 'auto' ? v : v === false ? 'off' : 'auto'
+/** Les premières versions stockaient un booléen (true = ancien défaut → auto) ; auto / on / off restent valables. */
+export const thinkModeOf = (v: unknown): ThinkMode => modeReflexionDe(v)
 
 // artifact : aperçu en direct d'une page HTML ou d'un SVG de la conversation (components/ArtifactPanel.tsx)
 export type Panel = { type: 'code'; key: string } | { type: 'image'; id: string } | { type: 'artifact'; key: string } | null
@@ -460,7 +480,7 @@ export const useStore = create<State>()(
       appendMessage: (convId, msg) =>
         set((s) => {
           const res = mapConv(s, convId, (c) => ({ ...c, messages: [...c.messages, msg], updatedAt: Date.now() }))
-          return msg.role === 'user' ? { ...res, order: [convId, ...s.order.filter((x) => x !== convId)] } : res
+          return msg.role === 'user' && !msg.relance ? { ...res, order: [convId, ...s.order.filter((x) => x !== convId)] } : res
         }),
 
       patchMessage: (convId, msgId, patch) =>

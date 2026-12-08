@@ -67,6 +67,7 @@ class Analyseur:
     famille = "?"
     DEBUT: str | None = None          # jeton qui ouvre un message : frontière des instantanés de generateur.py
     ARRETS: tuple[str, ...] = ()      # jetons qui arrêtent la génération (plus la fin de texte de l'en-tête)
+    FIN_REFLEXION: str | None = "</think>"     # jeton qui referme la réflexion (plafond, « Répondre directement »)
 
     def __init__(self, tok, meta: dict | None = None):
         self.tok, self.meta = tok, meta or {}
@@ -78,6 +79,11 @@ class Analyseur:
             if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
                 self.arrets.add(v)
         self.source_gabarit: str = self.meta.get("tokenizer.chat_template") or ""
+
+    def fin_reflexion(self) -> int | None:
+        """Le jeton qui referme la réflexion (FIN_REFLEXION), s'il est dans le vocabulaire ; None : le moteur ne sait pas
+        refermer la réflexion de cette famille (plafond et « Répondre directement » ignorés : Lumen coupe lui-même)."""
+        return self.tok.ids.get(self.FIN_REFLEXION) if self.FIN_REFLEXION else None
 
     def reglages_reflexion(self, reflexion: bool | None, niveau: str | None) -> tuple[bool | None, str | None]:
         """Réflexion demandée (think : booléen ou niveau) → (enable_thinking, reasoning_effort) pour le gabarit.

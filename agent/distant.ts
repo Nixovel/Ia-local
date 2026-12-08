@@ -742,9 +742,20 @@ function nettoyerDiscussion(b: Obj, cache?: Map<string, string>, manquantes: str
     stream: true,
     ...(outils.length ? { tools: outils } : {}),
     ...(MODES_REFLEXION.has(b.think) ? { think: b.think } : {}),
+    // Plafond de réflexion (src/lib/reflexion.ts) : un nombre de jetons, et la phrase écrite avant de refermer la réflexion
+    ...(plafondReflexion(b.lumen_reflexion) ?? {}),
     ...(Object.keys(options).length ? { options } : {}),
     ...(garde !== undefined ? { keep_alive: garde } : {}),
   }
+}
+
+/** Plafond de réflexion demandé par un appareil, reconstruit : 64 à 65 536 jetons, phrase de 400 caractères au plus. */
+function plafondReflexion(v: unknown): { lumen_reflexion: { max: number; fin?: string } } | null {
+  const o = v && typeof v === 'object' ? (v as Obj) : null
+  const max = Number(o?.max)
+  if (!o || !Number.isFinite(max) || max < 64) return null
+  const fin = typeof o.fin === 'string' ? o.fin.slice(0, 400) : ''
+  return { lumen_reflexion: { max: Math.min(65_536, Math.round(max)), ...(fin ? { fin } : {}) } }
 }
 
 /** Nom d'un modèle du moteur de Lumen (« lumen/… ») ; null pour tout autre nom. */
