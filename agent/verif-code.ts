@@ -975,6 +975,126 @@ async function verifierShell(f: FichierAVerifier, shell: 'bash' | 'zsh'): Promis
   return { nom: f.nom, langage: shell, verifie: true, outil: `${shell} -n`, diagnostics: diagnostics.slice(0, MAX_DIAGS) }
 }
 
+// ---------- Pièges connus des bibliothèques (fichier entier, lecture du texte) ----------
+/**
+ * Le code sans ses commentaires, remplacés par des espaces (mêmes positions, mêmes lignes) : un « message_content = True »
+ * écrit en commentaire ne compte pas. Chaînes '…', "…", `…` (et '''…''' / """…""" en Python) gardées telles quelles.
+ */
+function masquerCommentaires(code: string, py: boolean): string {
+  const o = code.split('')
+  let i = 0
+  while (i < code.length) {
+    const c = code[i]
+    const triple = py && (code.startsWith('"""', i) || code.startsWith("'''", i)) ? code.slice(i, i + 3) : ''
+    if (triple) {
+      const fin = code.indexOf(triple, i + 3)
+      i = fin < 0 ? code.length : fin + 3
+    } else if (c === '"' || c === "'" || (!py && c === '`')) {
+      i++
+      while (i < code.length && code[i] !== c && (c === '`' || code[i] !== '\n')) i += code[i] === '\\' ? 2 : 1
+      i++
+    } else if ((py && c === '#') || (!py && c === '/' && code[i + 1] === '/')) {
+      while (i < code.length && code[i] !== '\n') o[i++] = ' '
+    } else if (!py && c === '/' && code[i + 1] === '*') {
+      while (i < code.length && !(code[i] === '*' && code[i + 1] === '/')) {
+        if (code[i] !== '\n') o[i] = ' '
+        i++
+      }
+      if (i < code.length) o[i] = o[i + 1] = ' '
+      i += 2
+    } else i++
+  }
+  return o.join('')
+}
+
+const ligneA = (code: string, index: number) => code.slice(0, Math.max(0, index)).split('\n').length
+
+/** Les arguments d'un appel, de la parenthèse ouvrante (index) à sa fermante. */
+function argumentsDe(code: string, ouvrante: number): string {
+  let p = 0
+  for (let i = ouvrante; i < code.length; i++) {
+    if (code[i] === '(') p++
+    else if (code[i] === ')' && --p === 0) return code.slice(ouvrante + 1, i)
+  }
+  return code.slice(ouvrante + 1)
+}
+
+/**
+ * Bots Discord : les intentions (« intents »), l'erreur la plus courante et invisible au compilateur. Sans
+ * message_content / MessageContent, le texte des messages arrive vide : les commandes « ! » ne répondent jamais ; sans
+ * intents du tout, discord.py 2 et discord.js 14 refusent de démarrer.
+ */
+function piegesDiscord(code: string, lang: LangageVerifie): DiagnosticCode[] {
+  const py = lang === 'python'
+  const c = masquerCommentaires(code, py)
+  const out: DiagnosticCode[] = []
+  const portail = 'et active « Message Content Intent » dans le portail développeur Discord (onglet Bot)'
+  if (py) {
+    if (!/^[ \t]*(?:import[ \t]+discord\b|from[ \t]+discord\b)/m.test(c)) return []
+    const creation = /\b(?:commands\.(?:AutoShardedBot|Bot)|discord\.(?:AutoShardedClient|Client|Bot))[ \t]*\(/g
+    let premiere = -1
+    for (const m of c.matchAll(creation)) {
+      if (premiere < 0) premiere = m.index
+      if (!/\bintents\s*=/.test(argumentsDe(c, m.index + m[0].length - 1)))
+        out.push({
+          ligne: ligneA(c, m.index), gravite: 'erreur', code: 'discord-intents',
+          message: `discord.py : « ${m[0].replace(/[ \t]*\($/, '')}(…) » sans intents=… : le bot plantera au démarrage (TypeError)`,
+          aide: 'crée intents = discord.Intents.default(), ajoute intents.message_content = True, puis passe intents=intents',
+        })
+    }
+    // Commandes à préfixe (« !ping ») : un commands.Bot avec command_prefix et ses @bot.command ; pas les commandes slash
+    // (@tree.command d'un app_commands.CommandTree, @bot.tree.command), qui n'ont pas besoin du texte des messages.
+    const prefixe = /\bcommand_prefix\b/.test(c) && /^[ \t]*@[ \t]*\w+\.(?:command|group|hybrid_command|hybrid_group)[ \t]*\(/m.test(c)
+    const litMessages = prefixe || /\b(?:message|msg)\.content\b/.test(c)
+    const permis = /\bIntents\.all\s*\(\s*\)/.test(c) || /\bmessage_content\s*=\s*True\b/.test(c)
+    if (litMessages && !permis && premiere >= 0) {
+      const defaut = c.search(/\bIntents\.default\s*\(/)
+      out.push({
+        ligne: ligneA(c, defaut >= 0 ? defaut : premiere), gravite: 'erreur', code: 'discord-intents',
+        message: "discord.py : l'intention « message_content » n'est pas activée : le bot ne lira pas le texte des messages, ses commandes « ! » ne répondront jamais",
+        aide: `ajoute intents.message_content = True avant de créer le bot, ${portail}`,
+      })
+    }
+    return out
+  }
+  if (!/\brequire\s*\(\s*['"]discord\.js['"]\s*\)|\bfrom\s+['"]discord\.js['"]/.test(c)) return []
+  const client = /\bnew[ \t]+Client[ \t]*\(/.exec(c)
+  if (!client) return []
+  const args = argumentsDe(c, client.index + client[0].length - 1)
+  const ou = (re: RegExp) => {
+    const i = args.search(re)
+    return ligneA(c, client.index + client[0].length + (i >= 0 ? i : 0))
+  }
+  if (!/\bintents\b/.test(args)) {
+    out.push({
+      ligne: ligneA(c, client.index), gravite: 'erreur', code: 'discord-intents',
+      message: 'discord.js : « new Client(…) » sans intents : le bot refusera de démarrer (« Valid intents must be provided »)',
+      aide: 'passe intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent]',
+    })
+    return out
+  }
+  const ecoute = /\.on(?:ce)?[ \t]*\(\s*(?:['"`]messageCreate['"`]|Events\.MessageCreate\b)/.test(c)
+  if (ecoute && !/GuildMessages|GUILD_MESSAGES|DirectMessages|DIRECT_MESSAGES/.test(c))
+    out.push({
+      ligne: ou(/\bintents\b/), gravite: 'erreur', code: 'discord-intents',
+      message: "discord.js : l'intention GuildMessages manque : l'évènement messageCreate n'arrivera jamais",
+      aide: 'ajoute GatewayIntentBits.GuildMessages dans intents',
+    })
+  if (ecoute && /\.content\b/.test(c) && !/MessageContent|MESSAGE_CONTENT/.test(c))
+    out.push({
+      ligne: ou(/\bintents\b/), gravite: 'erreur', code: 'discord-intents',
+      message: "discord.js : l'intention MessageContent manque : message.content sera vide, les commandes « ! » ne répondront jamais",
+      aide: `ajoute GatewayIntentBits.MessageContent dans intents, ${portail}`,
+    })
+  return out
+}
+
+/** Pièges des bibliothèques pour un fichier entier, en plus de l'analyse de son langage. */
+function pieges(f: FichierAVerifier, lang: LangageVerifie | null): DiagnosticCode[] {
+  if (f.complet === false || !lang || !['python', 'javascript', 'typescript'].includes(lang)) return []
+  return piegesDiscord(f.code, lang)
+}
+
 // ---------- Point d'entrée ----------
 /** Vérifie des fichiers (un appel du pont) : chacun avec l'outil de son langage, en parallèle par langage. */
 export async function verifierCode(entree: unknown): Promise<RapportVerif> {
@@ -1004,5 +1124,10 @@ export async function verifierCode(entree: unknown): Promise<RapportVerif> {
         )
       : null,
   ])
-  return { fichiers: resultats.map((r, i) => r ?? { nom: liste[i].nom, langage: liste[i].langage, verifie: false, diagnostics: [] }), ms: Math.round(performance.now() - debut) }
+  const fichiers = resultats.map((r, i): ResultatFichier => {
+    const res = r ?? { nom: liste[i].nom, langage: liste[i].langage, verifie: false, diagnostics: [] }
+    const plus = pieges(liste[i], langageVerifie(liste[i].langage, liste[i].nom))
+    return plus.length ? { ...res, diagnostics: [...res.diagnostics, ...plus].sort((x, y) => x.ligne - y.ligne).slice(0, MAX_DIAGS) } : res
+  })
+  return { fichiers, ms: Math.round(performance.now() - debut) }
 }

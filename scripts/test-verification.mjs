@@ -200,7 +200,7 @@ client.login(process.env.DISCORD_TOKEN);
   verifier('JS : erreur de syntaxe', e.length >= 1 && e[0].code.startsWith('TS1'), e)
 }
 {
-  const e = erreurs(await un('a.ts', 'typescript', "import { Client } from 'discord.js'\nconst n: number = 'a'\nexport const c = new Client({})\n"))
+  const e = erreurs(await un('a.ts', 'typescript', "import { Client } from 'discord.js'\nconst n: number = 'a'\nexport const c = new Client({ intents: [] })\n"))
   verifier('TS : erreur de type gardée, module absent ignoré', e.length === 1 && e[0].code === 'TS2322', e)
 }
 {
@@ -299,10 +299,36 @@ console.log('Interface (src/lib/verification.ts)')
   verifier('plusieurs fichiers : chaque correction va au fichier de même nom', c.remplaces === 2 && c.contenu.indexOf('os.sep') < c.contenu.indexOf('sys.argv'), c.contenu)
 }
 {
-  const r = await vc.verifierCode([{ nom: 'w.py', langage: 'python', code: 'import discord\nclient = discord.Client()\nbot.run("x")\n' }])
+  const r = await vc.verifierCode([{ nom: 'w.py', langage: 'python', code: 'import discord\nclient = discord.Client(intents=discord.Intents.default())\nbot.run("x")\n' }])
   const n = v.noteFichierEcrit(r)
   verifier('fichier écrit par l\'agent : erreurs ajoutées à la sortie de l\'outil', /1 erreur/.test(n) && /ligne 3/.test(n) && /client/.test(n), n)
   verifier('fichier écrit juste : une ligne « aucune erreur »', /aucune erreur/.test(v.noteFichierEcrit(await vc.verifierCode([{ nom: 'w.py', langage: 'python', code: 'print(1)\n' }]))))
+}
+
+console.log('Pièges Discord (intents)')
+{
+  const sansIntention = BOT_JUSTE.replace('intents.message_content = True\n', '')
+  const e = erreurs(await un('bot.py', 'python', sansIntention))
+  verifier('discord.py : commandes « ! » sans message_content, signalé à la ligne de Intents.default()', e.length === 1 && e[0].code === 'discord-intents' && e[0].ligne === 5 && /message_content = True/.test(e[0].aide ?? ''), e)
+  const enCommentaire = BOT_JUSTE.replace('intents.message_content = True', '# intents.message_content = True')
+  verifier('discord.py : « message_content = True » en commentaire ne compte pas', erreurs(await un('bot.py', 'python', enCommentaire)).some((d) => d.code === 'discord-intents'))
+  verifier('discord.py : Intents.all() suffit', erreurs(await un('bot.py', 'python', sansIntention.replace('Intents.default()', 'Intents.all()'))).length === 0)
+  const slash = 'import discord\nfrom discord import app_commands\n\nclient = discord.Client(intents=discord.Intents.default())\ntree = app_commands.CommandTree(client)\n\n@tree.command(name="ping")\nasync def ping(interaction: discord.Interaction):\n    await interaction.response.send_message("pong")\n\nclient.run("x")\n'
+  verifier('discord.py : commandes slash seules, pas besoin de message_content', erreurs(await un('bot.py', 'python', slash)).length === 0)
+  const e2 = erreurs(await un('bot.py', 'python', 'import discord\nclient = discord.Client()\nclient.run("x")\n'))
+  verifier('discord.py : Client() sans intents, signalé (plantage au démarrage)', e2.length === 1 && e2[0].code === 'discord-intents' && e2[0].ligne === 2, e2)
+}
+{
+  const sansContenu = BOT_JS.replace('bot.on', 'client.on').replace(', GatewayIntentBits.MessageContent', '')
+  const e = erreurs(await un('bot.js', 'javascript', sansContenu))
+  verifier('discord.js : message.content lu sans MessageContent, signalé ligne 2', e.length === 1 && e[0].code === 'discord-intents' && e[0].ligne === 2 && /MessageContent/.test(e[0].message), e)
+  const evenements = "const { Client, Events, GatewayIntentBits } = require('discord.js');\nconst client = new Client({\n  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],\n});\nclient.on(Events.MessageCreate, (message) => {\n  if (message.content === '!ping') message.reply('pong');\n});\nclient.login(process.env.DISCORD_TOKEN);\n"
+  verifier('discord.js : Events.MessageCreate avec toutes les intentions, aucune erreur', erreurs(await un('bot.js', 'javascript', evenements)).length === 0)
+  const e2 = erreurs(await un('bot.js', 'javascript', evenements.replace(', GatewayIntentBits.GuildMessages', '').replace(', GatewayIntentBits.MessageContent', '')))
+  verifier('discord.js : GuildMessages et MessageContent manquent, 2 erreurs ligne 3', e2.length === 2 && e2.every((d) => d.code === 'discord-intents' && d.ligne === 3), e2)
+  const e3 = erreurs(await un('bot.mjs', 'javascript', "import { Client } from 'discord.js'\nconst client = new Client({})\nclient.login('x')\n"))
+  verifier('discord.js : new Client sans intents, signalé', e3.length === 1 && e3[0].code === 'discord-intents' && e3[0].ligne === 2, e3)
+  verifier('extrait (pas un fichier entier) : pas de contrôle Discord', (await vc.verifierCode([{ nom: 'extrait', langage: 'js', code: sansContenu, complet: false }])).fichiers[0].diagnostics.every((d) => d.code !== 'discord-intents'))
 }
 
 console.log('Réglages et consigne')

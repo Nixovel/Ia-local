@@ -99,7 +99,7 @@ const TACHES: Tache[] = [
       'et écrit « Connecté en tant que <tag> » dans la console au démarrage. Le jeton vient de process.env.DISCORD_TOKEN.',
     controles: [
       ['intention MessageContent', /MessageContent/],
-      ['évènement messageCreate', /messageCreate/],
+      ['évènement messageCreate', /messageCreate|Events\.MessageCreate/],
       ['!ping et !dire', (c) => c.includes('!ping') && c.includes('!dire')],
       ['jeton', /process\.env\.DISCORD_TOKEN/],
       ['même variable : créée, écoute, connectée', memeVariable(/(?:const|let|var)\s+(\w+)\s*=\s*new\s+(?:Discord\.)?Client\(/g, /\b(\w+)\.(?:on|once|login)\(/g)],
