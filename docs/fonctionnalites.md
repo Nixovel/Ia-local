@@ -42,6 +42,15 @@ la recherche Internet si vous l'activez.
 ## Code, fichiers et aperçus
 
 - **Blocs de code** colorés avec numéros de ligne, boutons **Copier**, **Télécharger** et **Ouvrir dans le panneau**.
+- **Code vérifié avant d'être rendu** : chaque fichier de code d'une réponse (Python, JavaScript, TypeScript, JSON,
+  shell) est lu par une analyse **statique**, sans être exécuté : syntaxe, noms non définis (un `bot` écrit au lieu de
+  `client`), imports manquants, nombre d'arguments, fonction définie deux fois, trous « # ... » ; tsc du projet pour
+  JS/TS, `bash -n` pour le shell. S'il y a des erreurs, Lumen les renvoie au modèle (ligne et message), qui corrige le
+  fichier (deux tours au plus) ; « Code vérifié » ou les erreurs restantes s'affichent sous la réponse. Les fichiers
+  écrits par l'agent (`write_file`) sont vérifiés aussi, le résultat suit la sortie de l'outil. Pour le code, Lumen
+  envoie les réglages recommandés par Qwen en réflexion (0,6 / 0,95 / top_k 20), sauf si vous avez choisi les vôtres,
+  et une consigne système courte. Code : `src/lib/verification.ts`, `agent/verif-code.ts` ; tests :
+  `node scripts/test-verification.mjs` ; banc avant/après : `scripts/banc-code.ts`.
 - **Panneau fichier** : onglets par fichier, versions successives avec diff (+/− lignes surlignées), aperçu HTML/SVG
   (iframe isolée) et Markdown, téléchargement de tous les fichiers en `.zip`.
   Les noms de fichiers sont reconnus dans la ligne d'ouverture (` ```python:api/users.py `), en 1ʳᵉ ligne du code

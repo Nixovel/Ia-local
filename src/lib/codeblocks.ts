@@ -96,7 +96,8 @@ export function fileFromLabel(label: string | undefined, lang: string): string |
   return undefined
 }
 
-type Block = { info: string; code: string; complete: boolean; label?: string; heading?: string }
+/** `debut` / `fin` : lignes du texte où commence le code et où est la clôture (vérification du code : bloc remplacé). */
+type Block = { info: string; code: string; complete: boolean; label?: string; heading?: string; debut: number; fin: number; indent: number }
 
 // Titre Markdown, ligne en gras ou élément numéroté : « ### 3. app.py », « **app.py** », « 2) `models.py` »
 const HEADING = /^(#{1,6}\s|\*\*|__|\d+[.)]\s)/
@@ -104,14 +105,15 @@ const HEADING = /^(#{1,6}\s|\*\*|__|\d+[.)]\s)/
 /** Découpe les blocs ``` / ~~~ d'un texte Markdown (le dernier peut être encore ouvert pendant le streaming). */
 export function extractBlocks(md: string): Block[] {
   const out: Block[] = []
-  let open: { fence: string; info: string; buf: string[]; indent: number; label?: string; heading?: string } | null = null
+  let open: { fence: string; info: string; buf: string[]; indent: number; label?: string; heading?: string; debut: number } | null = null
   let prev: string | undefined // dernière ligne non vide avant le bloc
   let heading: string | undefined // dernier titre depuis le bloc précédent
-  for (const line of md.split('\n')) {
+  const lines = md.split('\n')
+  for (const [n, line] of lines.entries()) {
     if (!open) {
       const m = line.match(/^( {0,3})(`{3,}|~{3,})(.*)$/)
       if (m && !(m[2][0] === '`' && m[3].includes('`'))) {
-        open = { fence: m[2], info: m[3].trim(), buf: [], indent: m[1].length, label: prev, heading }
+        open = { fence: m[2], info: m[3].trim(), buf: [], indent: m[1].length, label: prev, heading, debut: n + 1 }
       } else if (line.trim()) {
         prev = line.trim()
         if (HEADING.test(prev)) heading = prev
@@ -120,7 +122,7 @@ export function extractBlocks(md: string): Block[] {
     }
     const close = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/)
     if (close && close[1][0] === open.fence[0] && close[1].length >= open.fence.length) {
-      out.push({ info: open.info, code: open.buf.join('\n'), complete: true, label: open.label, heading: open.heading })
+      out.push({ info: open.info, code: open.buf.join('\n'), complete: true, label: open.label, heading: open.heading, debut: open.debut, fin: n, indent: open.indent })
       open = null
       prev = undefined
       heading = undefined
@@ -128,7 +130,7 @@ export function extractBlocks(md: string): Block[] {
       open.buf.push(open.indent ? line.replace(new RegExp(`^ {0,${open.indent}}`), '') : line)
     }
   }
-  if (open) out.push({ info: open.info, code: open.buf.join('\n'), complete: false, label: open.label, heading: open.heading })
+  if (open) out.push({ info: open.info, code: open.buf.join('\n'), complete: false, label: open.label, heading: open.heading, debut: open.debut, fin: lines.length, indent: open.indent })
   return out
 }
 

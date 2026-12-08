@@ -1,6 +1,6 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { memo, useEffect, useRef, useState } from 'react'
-import { ArrowLeftRight, Brain, Check, ChevronDown, Clock, Copy, Download, ExternalLink, FastForward, FileCode, ListCollapse, LoaderCircle, Play, RefreshCw, RotateCcw, Square, TriangleExclamationPoint, Volume2 } from 'lucide-react'
+import { ArrowLeftRight, Brain, Check, ChevronDown, Clock, Copy, Download, ExternalLink, FastForward, FileCode, ListCollapse, LoaderCircle, Play, RefreshCw, RotateCcw, ShieldCheck, Square, TriangleExclamationPoint, Volume2 } from 'lucide-react'
 import { useStore, type Message } from '../store'
 import { answerWithoutThinking, regenerate, resolveOverflow } from '../chat'
 import { formatBytes, formatSeconds, formatTime, fr, compact } from '../lib/format'
@@ -10,6 +10,7 @@ import { langLabel } from '../lib/highlight'
 import { basename, downloadText } from '../lib/files'
 import type { CodeFile } from '../lib/codeblocks'
 import { genreArtefact } from '../lib/artefacts'
+import { useVerif } from '../lib/verifEtat'
 import { Markdown } from './Markdown'
 import { ToolCallView } from './ToolCall'
 import { Button, IconButton, Logo, Tag, useCopy } from './ui'
@@ -148,6 +149,8 @@ function AssistantMessage({ msg, convId, files, isLast }: Props) {
       )}
 
       {shown && <Markdown content={shown} files={files} streaming={typing} />}
+
+      <VerifCode msgId={msg.id} />
 
       {msg.toolCalls && msg.toolCalls.length > 0 && (
         <div className="tools">
@@ -393,6 +396,67 @@ function ContextDivider({ ctx, model, convId }: { ctx: NonNullable<Message['cont
         </span>
       </div>
       {open && summary && <div className="ctx-summary">{summary.text}</div>}
+    </div>
+  )
+}
+
+const pluriel = (n: number, mot: string) => `${n} ${mot}${n > 1 ? 's' : ''}`
+
+/**
+ * Vérification du code de la réponse (lib/verification.ts) : en cours, en correction, puis « Code vérifié » ou les
+ * erreurs qui restent (dépliables). Discret : une ligne sous la réponse.
+ */
+function VerifCode({ msgId }: { msgId: string }) {
+  const v = useVerif((s) => s.parMessage[msgId])
+  const [open, setOpen] = useState(false)
+  const live = v?.etat === 'verification' || v?.etat === 'correction'
+  const now = useNow(live)
+  if (!v) return null
+  const outils = v.outils?.length ? `Analyse statique, sans exécuter le code : ${v.outils.join(' ; ')}` : 'Analyse statique, sans exécuter le code'
+  if (live) {
+    const secondes = v.debut ? Math.max(0, Math.floor((now - v.debut) / 1000)) : 0
+    const n = v.restantes?.length ?? 0
+    return (
+      <div className="verif-code is-live" title={outils}>
+        <LoaderCircle size={12} strokeWidth={1.8} className="verif-spin" />
+        <span>
+          {v.etat === 'verification'
+            ? 'Vérification du code…'
+            : `${pluriel(n, 'erreur')} ${n > 1 ? 'trouvées' : 'trouvée'} dans le code : correction${v.corrections ? ' (2e passe)' : ''}…`}
+        </span>
+        {secondes > 0 && <span className="mono-sm muted">{formatSeconds(secondes)}</span>}
+      </div>
+    )
+  }
+  if (v.etat === 'ok')
+    return (
+      <div className="verif-code is-ok" title={outils}>
+        <ShieldCheck size={12} strokeWidth={1.8} />
+        <span>
+          Code vérifié{v.corrections && v.trouvees ? ` · ${pluriel(v.trouvees, 'erreur')} ${v.trouvees > 1 ? 'corrigées' : 'corrigée'} avant affichage` : ''}
+        </span>
+      </div>
+    )
+  const restantes = v.restantes ?? []
+  return (
+    <div className={`verif-code is-err${open ? ' is-open' : ''}`}>
+      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} title={outils}>
+        <TriangleExclamationPoint size={12} strokeWidth={1.8} />
+        <span>
+          {pluriel(restantes.length, 'erreur')} {restantes.length > 1 ? 'restent' : 'reste'} dans le code
+          {v.corrections ? ` (après ${pluriel(v.corrections, 'correction')} automatique${v.corrections > 1 ? 's' : ''})` : ''}
+        </span>
+        <ChevronDown size={12} className="chev" />
+      </button>
+      {open && (
+        <ul>
+          {restantes.map((r, i) => (
+            <li key={i} className="mono-sm">
+              {r}
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   )
 }
