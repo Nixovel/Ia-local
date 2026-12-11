@@ -1,6 +1,6 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { Suspense, useEffect } from 'react'
-import { useStore } from './store'
+import { useStore, type State } from './store'
 import { Sidebar } from './components/Sidebar'
 import { Toasts } from './components/Toasts'
 import { ChatView } from './views/ChatView'
@@ -20,6 +20,13 @@ const ProjectsView = paresseux(() => import('./views/ProjectsView'), 'ProjectsVi
 const MemoireView = paresseux(() => import('./views/MemoireView'), 'MemoireView')
 const SettingsDialog = paresseux(() => import('./components/SettingsDialog'), 'SettingsDialog')
 const Onboarding = paresseux(() => import('./components/Onboarding'), 'Onboarding')
+
+/**
+ * Il se passe quelque chose côté moteur : une réponse s'écrit, un modèle démarre ou se télécharge, ou Lumen ne répond
+ * pas. L'état du moteur est alors relu toutes les 4 s ; sinon toutes les 12 s (rien ne change au repos).
+ */
+const actif = (s: State) =>
+  s.runtime.connected !== true || Object.keys(s.streaming).length > 0 || Object.keys(s.pulls).length > 0 || !!s.runtime.etat?.demarrages.length
 
 export default function App() {
   const hydrated = useStore((s) => s.hydrated)
@@ -69,19 +76,36 @@ export default function App() {
     }
   }, [hydrated])
 
-  // État du runtime : modèles chargés toutes les 4 s, liste complète toutes les 30 s.
+  // État du runtime : modèles chargés toutes les 4 s s'il se passe quelque chose, sinon toutes les 12 s ; liste complète
+  // toutes les 30 s. Rien quand la page est cachée ; relu dès qu'elle revient, et au début d'une génération.
   useEffect(() => {
     if (!hydrated) return
     const { refreshRuntime } = useStore.getState()
     const tick = (full: boolean) => !document.hidden && void refreshRuntime(full)
-    const a = setInterval(() => tick(false), 4000)
+    let dernier = Date.now()
+    const a = setInterval(() => {
+      if (Date.now() - dernier < (actif(useStore.getState()) ? 3900 : 11_900)) return
+      dernier = Date.now()
+      tick(false)
+    }, 4000)
     const b = setInterval(() => tick(true), 30000)
     const onFocus = () => tick(true)
+    const onVisible = () => !document.hidden && tick(false)
+    // Une génération commence : l'état du moteur (démarrage, chargement) est suivi de près tout de suite
+    const fin = useStore.subscribe((s, p) => {
+      if (Object.keys(s.streaming).length > Object.keys(p.streaming).length) {
+        dernier = Date.now()
+        tick(false)
+      }
+    })
     window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', onVisible)
     return () => {
       clearInterval(a)
       clearInterval(b)
+      fin()
       window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onVisible)
     }
   }, [hydrated])
 

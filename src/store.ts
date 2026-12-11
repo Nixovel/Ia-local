@@ -561,6 +561,7 @@ const mapConv = (s: State, id: string, fn: (c: Conversation) => Conversation) =>
 
 /** Relectures de l'état des moteurs en cours (refreshRuntime). */
 let relectures = 0
+const memeJson = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b)
 
 export const useStore = create<State>()(
   persist(
@@ -770,11 +771,29 @@ export const useStore = create<State>()(
         if (relectures > 0 && !full) return
         relectures++
         try {
-          const [v, running, etat] = await Promise.all([ollama.version(), ollama.ps(), ollama.etat()])
-          let models = get().runtime.models
-          if (full || !models.length) models = await ollama.tags()
-          retenirModeles(models)
-          set({ runtime: { connected: true, version: v.version, moteur: v.moteur, models, running, etat } })
+          const avant = get().runtime
+          // La version ne change qu'avec un redémarrage de Lumen : relue avec la liste complète, pas à chaque relecture
+          const leger = !full && avant.connected === true && !!avant.version
+          const [v, running, etat] = await Promise.all([leger ? null : ollama.version(), ollama.ps(), ollama.etat()])
+          let models = avant.models
+          if (full || !models.length) {
+            const lus = await ollama.tags()
+            if (!memeJson(lus, models)) models = lus
+          }
+          if (models !== avant.models) retenirModeles(models)
+          // Mêmes valeurs : mêmes objets (les composants abonnés ne se redessinent pas), et rien du tout si rien n'a changé
+          const runtime: Runtime = {
+            connected: true,
+            version: v ? v.version : avant.version,
+            moteur: v && !memeJson(v.moteur, avant.moteur) ? v.moteur : avant.moteur,
+            models,
+            running: memeJson(running, avant.running) ? avant.running : running,
+            etat: memeJson(etat, avant.etat) ? avant.etat : etat,
+          }
+          const inchange =
+            avant.connected === true && !avant.error && runtime.version === avant.version && runtime.moteur === avant.moteur &&
+            runtime.models === avant.models && runtime.running === avant.running && runtime.etat === avant.etat
+          if (!inchange) set({ runtime })
           if (get().hydrated) {
             const chat = models.filter(isChatModel)
             const choisi = get().selectedModel

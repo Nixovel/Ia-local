@@ -278,7 +278,9 @@ function RuntimeCard() {
   const ici = runtime.running.filter((r) => !isPcModel(r.name))
   const loaded = ici[0] ?? runtime.running[0]
   const gpu = loaded?.size ? loaded.size_vram / loaded.size : 0
-  const live = useLiveUsage(3000)
+  // Mémoire en direct : seulement affichée avec un modèle chargé ; plus souvent pendant une génération
+  const occupe = useStore((s) => Object.keys(s.streaming).length > 0)
+  const live = useLiveUsage(loaded ? (occupe ? 3000 : 8000) : null)
   const models = GiB(ici.reduce((n, r) => n + r.size, 0))
   const other = live ? Math.max(0, live.ramUsedGB - models) : 0
   // Démarrage, veille (arrêt après inactivité), arrêt inattendu : dits tels quels, le moteur redémarre au prochain message
