@@ -172,9 +172,12 @@ export function LabScreen() {
       if (vm.busy || vm.progress) return vm.progress ?? 'Machine Windows : opération en cours…'
       if (vm.phase === 'none') return 'Machine Windows pas encore installée : Réglages → Labos → « Windows complet » → Préparer.'
       if (vm.phase === 'installing') return vm.error ?? `Installation de Windows · ${vm.minutes} min`
+      if (vm.veilleErreur) return vm.veilleErreur
+      if (vm.veille) return 'Machine Windows en veille, sa mémoire rendue au Mac : elle reprend là où elle en était quand le modèle s’en sert (ou « Démarrer »).'
       return 'Machine Windows éteinte : elle démarre toute seule quand le modèle s’en sert.'
     }
     if (lab === 'android') return status && !status.android.emulator ? 'Pas de téléphone virtuel : installez Android Studio.' : 'Téléphone virtuel éteint.'
+    if (status?.labs[lab].veille) return `Labo ${LAB_LABELS[lab]} en veille : il repart tout seul quand le modèle s’en sert (fichiers et paquets gardés).`
     return `Labo ${LAB_LABELS[lab]} arrêté : il démarre tout seul quand le modèle s’en sert.`
   })()
   const canStart =

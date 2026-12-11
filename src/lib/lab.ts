@@ -29,6 +29,9 @@ export type VmStatus = {
   ssh: string
   ports: string
   workspace: string
+  /** En veille : état enregistré sur le disque, QEMU arrêté (reprise au prochain usage). */
+  veille: { depuis: number; octets: number } | null
+  veilleErreur: string | null
 }
 
 export type LabState = {
@@ -40,6 +43,14 @@ export type LabState = {
   workspace: string
   versions: string | null
   busy: string | null
+  /** Arrêté par la mise en veille (depuis cet instant), relancé tout seul au prochain outil. */
+  veille: number | null
+}
+
+/** Mise en veille des machines de Lumen (agent/machines.ts) : délai, et par machine la dernière chose à dire. */
+export type VeilleMachines = {
+  minutes: number
+  machines: Record<string, { nom: string; derniereActivite: number; enCours: boolean; note: { texte: string; a: number; ton: 'info' | 'veille' | 'erreur' } | null }>
 }
 
 export type LabStatus = {
@@ -48,10 +59,11 @@ export type LabStatus = {
   labs: Record<DockerLabId, LabState>
   android: { sdk: string | null; emulator: boolean; image: string | null; device: 'off' | 'booting' | 'on'; starting: boolean; window: boolean; licenses: boolean }
   vm: VmStatus
+  veille?: VeilleMachines
 }
 
 export type LabEvent = {
-  status?: 'docker' | 'build' | 'create' | 'start' | 'emulator' | 'reset' | 'vm-download' | 'vm-iso' | 'vm-install' | 'vm-finalize' | 'vm-boot'
+  status?: 'docker' | 'build' | 'create' | 'start' | 'emulator' | 'reset' | 'vm-download' | 'vm-iso' | 'vm-install' | 'vm-finalize' | 'vm-boot' | 'vm-veille' | 'veille'
   step?: number
   total?: number
   text?: string
@@ -65,6 +77,7 @@ export type LabActionName =
   | 'prepare' | 'update' | 'stop' | 'reset' | 'network' | 'reveal' | 'docker'
   | 'emulator-start' | 'emulator-stop' | 'emulator-reset' | 'emulator-window' | 'android-license'
   | 'windows-license' | 'vm-iso' | 'vm-window' | 'vm-delete'
+  | 'veille' | 'veille-delai' | 'vm-veille-oublier'
 
 async function call(init: RequestInit = {}, retry = true): Promise<Response> {
   const { token } = await agentInfo()
@@ -167,7 +180,10 @@ export function progressLabel(e: LabEvent | null | undefined): string {
     case 'create':
       return 'Création de la machine…'
     case 'start':
-      return 'Démarrage…'
+      return e.text ?? 'Démarrage…'
+    case 'vm-veille':
+    case 'veille':
+      return e.text ?? 'Mise en veille…'
     case 'emulator':
       return e.text ?? 'Démarrage du téléphone virtuel…'
     case 'reset':

@@ -10,6 +10,16 @@
  *  - Après l'installation, un instantané « propre » du disque : « Réinitialiser » y revient en quelques secondes.
  * Fichiers : ~/.lumen/windows-vm (disque, NVRAM UEFI, clé SSH, état), ~/Lumen Labo/windows-vm (copies des fichiers écrits).
  * QEMU tourne détaché : la machine survit aux redémarrages du serveur de Lumen, l'état est relu depuis le disque.
+ *  - Mise en veille (agent/machines.ts) : inutilisée depuis le délai réglé (15 min par défaut), la machine est mise en
+ *    pause et TOUT son état (mémoire de Windows, appareils) est enregistré dans veille.etat (migration QEMU vers un
+ *    fichier, format « mapped-ram » : seules les pages non nulles sont écrites), puis QEMU s'arrête : sa mémoire est
+ *    rendue au Mac. Le premier outil qui s'en sert la relance avec « -incoming » : Windows reprend exactement là où il
+ *    en était (programmes ouverts, console, fichiers non enregistrés), en quelques secondes. Le fichier est supprimé
+ *    dès que l'état est relu, avant que Windows ne reparte : il ne peut jamais resservir sur un disque qui a changé.
+ *    Une simple pause (QMP « stop ») garderait la mémoire ; le ballon dépend d'un pilote dans Windows et ne rend pas
+ *    tout : écartés.
+ * Doublures pour les essais (scripts/test-machines.mjs), jamais la vraie machine : LUMEN_WINVM_DIR (dossier),
+ * LUMEN_WINVM_SSH_PORT, LUMEN_WINVM_PORT_BASE, LUMEN_WINVM_RAM_GO, LUMEN_QEMU (binaire), LUMEN_SSH (client ssh).
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
@@ -23,14 +33,19 @@ import { fileURLToPath } from 'node:url'
 import { clip, exec, sleep, type ExecOptions } from './proc'
 import { editerOctets, EDITION_MAX, LECTURE_MAX, lectureFichier } from './edition'
 import { sortiePourOutil } from './sortie'
+import { activite, connexionsVers, endormirMaintenant, enregistrerMachine, pendant, reveillee } from './machines'
 
 /** `complet` : sortie entière pour l'interface (le modèle lit une version raccourcie) ; `contenu` : fichier après lab_edit_file. */
 type ToolResult = { ok: boolean; output: string; image?: string; complet?: string; contenu?: string }
 type Emit = (o: Record<string, unknown>) => void
 const noop: Emit = () => {}
 
-export const VM_DIR = path.join(os.homedir(), '.lumen', 'windows-vm')
+const ENV = process.env
+/** Essai sur une doublure (dossier à part) : jamais la machine de l'utilisateur. */
+const ESSAI = !!ENV.LUMEN_WINVM_DIR
+export const VM_DIR = ENV.LUMEN_WINVM_DIR || path.join(os.homedir(), '.lumen', 'windows-vm')
 const WORK = path.join(os.homedir(), 'Lumen Labo', 'windows-vm')
+const ID = 'windows-vm'
 const TEMPLATES = fileURLToPath(new URL('../lab/windows-vm', import.meta.url))
 const F = {
   state: path.join(VM_DIR, 'state.json'),
@@ -42,15 +57,18 @@ const F = {
   key: path.join(VM_DIR, 'id_ed25519'),
   pid: path.join(VM_DIR, 'qemu.pid'),
   log: path.join(VM_DIR, 'qemu.log'),
+  /** État complet de la machine en veille (mémoire et appareils), relu à la reprise puis supprimé. */
+  veille: path.join(VM_DIR, 'veille.etat'),
 }
 // Les sockets Unix sont limités à 104 caractères sur macOS
 const QMP_SOCK = (() => {
   const p = path.join(VM_DIR, 'qmp.sock')
-  return p.length < 100 ? p : path.join('/tmp', `lumen-winvm-${process.getuid?.() ?? 0}.sock`)
+  const essai = ESSAI ? `-essai-${createHash('sha256').update(VM_DIR).digest('hex').slice(0, 8)}` : ''
+  return p.length < 100 ? p : path.join('/tmp', `lumen-winvm-${process.getuid?.() ?? 0}${essai}.sock`)
 })()
-export const VM_SSH_PORT = 21022
+export const VM_SSH_PORT = Number(ENV.LUMEN_WINVM_SSH_PORT) || 21022
 /** Ports 8000 à 8004 de la machine, publiés sur l'ordinateur (127.0.0.1:21000 à 21004). */
-export const VM_PORT_BASE = 21000
+export const VM_PORT_BASE = Number(ENV.LUMEN_WINVM_PORT_BASE) || 21000
 const USER = 'lumen'
 const SNAPSHOT = 'propre'
 const DISK_SIZE = '128G' // disque « à la demande » : seule la place réellement utilisée compte (≈ 20 Go)
@@ -81,6 +99,13 @@ type VmFile = {
   network?: boolean
   window?: boolean
   error?: string
+  /**
+   * En veille : l'état complet est dans veille.etat. La reprise relance QEMU avec le même type de machine (versionné :
+   * une mise à jour de QEMU ne change pas la machine), les mêmes processeurs et la même mémoire.
+   */
+  veille?: { at: number; machine: string; cpus: number; memMo: number; qemu: string; octets: number }
+  /** La dernière reprise a échoué (l'état est toujours dans veille.etat). */
+  veilleErreur?: string
 }
 
 async function readState(): Promise<VmFile> {
@@ -102,6 +127,7 @@ async function writeState(patch: (s: VmFile) => void): Promise<VmFile> {
 export const vmSupported = () => isMac && process.arch === 'arm64'
 
 function qemuBin(): string | null {
+  if (ENV.LUMEN_QEMU) return existsSync(ENV.LUMEN_QEMU) ? ENV.LUMEN_QEMU : null
   for (const p of ['/opt/homebrew/bin/qemu-system-aarch64', '/usr/local/bin/qemu-system-aarch64', '/opt/local/bin/qemu-system-aarch64']) if (existsSync(p)) return p
   return null
 }
@@ -148,26 +174,29 @@ function pidAlive(): number | null {
   return pid
 }
 
-/** Démarre QEMU, détaché (la machine survit aux redémarrages de Lumen). */
-async function launch(mode: 'install' | 'normal', st: VmFile) {
+/**
+ * Démarre QEMU, détaché (la machine survit aux redémarrages de Lumen). `reprise` : sortie de veille, QEMU attend son
+ * état (« -incoming defer ») avec le même type de machine, les mêmes processeurs et la même mémoire qu'à la mise en veille.
+ */
+async function launch(mode: 'install' | 'normal', st: VmFile, reprise?: VmFile['veille']) {
   const bin = qemuBin()
   const fw = bin && firmware(bin)
   if (!bin || !fw) throw new Error(NO_QEMU)
   if (pidAlive()) return
   await fs.rm(QMP_SOCK, { force: true })
-  const cpus = Math.max(2, Math.min(6, os.cpus().length - 2))
-  const memGB = Math.max(4, Math.min(8, Math.floor(os.totalmem() / 2 ** 30 / 4)))
+  const cpus = reprise?.cpus ?? Math.max(2, Math.min(6, os.cpus().length - 2))
+  const memMo = reprise?.memMo ?? 1024 * (Number(ENV.LUMEN_WINVM_RAM_GO) || Math.max(4, Math.min(8, Math.floor(os.totalmem() / 2 ** 30 / 4))))
   const fwd = [`hostfwd=tcp:127.0.0.1:${VM_SSH_PORT}-:22`, ...[0, 1, 2, 3, 4].map((i) => `hostfwd=tcp:127.0.0.1:${VM_PORT_BASE + i}-:${8000 + i}`)]
   // restrict=on : la machine n'a plus accès à Internet ni au réseau local (SSH et ports publiés restent accessibles).
   // Jamais pendant l'installation : OpenSSH, PowerShell 7 et LLVM-MinGW s'y téléchargent.
   const offline = st.network === false && mode === 'normal'
   const netdev = ['user', 'id=net0', ...fwd, ...(offline ? ['restrict=on'] : [])].join(',')
   const args = [
-    '-name', 'Lumen Labo Windows',
+    '-name', ESSAI ? 'Lumen Labo Windows (essai)' : 'Lumen Labo Windows',
     // GICv3 émulé par QEMU avec ITS (kernel-irqchip=off) : les interruptions MSI de l'USB, du NVMe et du réseau
     // fonctionnent. Avec le vGIC matériel de macOS (pas d'ITS), Windows plafonne à ≈ 4 Mo/s (mesuré : installation
     // 10 fois plus rapide avec ITS).
-    '-machine', 'virt,highmem=on,kernel-irqchip=off,gic-version=3,its=on', '-accel', 'hvf', '-cpu', 'host', '-smp', String(cpus), '-m', `${memGB}G`,
+    '-machine', `${reprise?.machine ?? 'virt'},highmem=on,kernel-irqchip=off,gic-version=3,its=on`, '-accel', 'hvf', '-cpu', 'host', '-smp', String(cpus), '-m', `${memMo}M`,
     '-drive', `if=pflash,format=raw,readonly=on,file=${qv(fw.code)}`,
     '-drive', `if=pflash,format=raw,file=${qv(F.vars)}`,
     '-device', 'ramfb', // écran du micrologiciel UEFI, repris par Windows (affichage de base)
@@ -187,6 +216,7 @@ async function launch(mode: 'install' | 'normal', st: VmFile) {
       '-drive', `if=none,id=cd0,media=cdrom,readonly=on,file=${qv(st.iso)}`, '-device', 'usb-bot,id=bot0,bus=xhci.0', '-device', 'scsi-cd,bus=bot0.0,drive=cd0,bootindex=1',
       '-drive', `if=none,id=cd1,media=cdrom,readonly=on,file=${qv(F.unattend)}`, '-device', 'usb-bot,id=bot1,bus=xhci.0', '-device', 'scsi-cd,bus=bot1.0,drive=cd1',
     )
+  if (reprise) args.push('-incoming', 'defer')
   const log = await fs.open(F.log, 'w')
   const child = spawn(bin, args, { detached: true, stdio: ['ignore', log.fd, log.fd] })
   let exited: number | null = null
@@ -280,7 +310,7 @@ const sshArgs = () => [
   '-o', 'LogLevel=ERROR', '-o', 'ConnectTimeout=8', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=4',
 ]
 /** Commande à distance : le shell par défaut d'OpenSSH pour Windows est cmd.exe (« cmd /c … »). */
-const ssh = (remote: string, o: ExecOptions = {}) => exec('ssh', [...sshArgs(), `${USER}@127.0.0.1`, remote], o)
+const ssh = (remote: string, o: ExecOptions = {}) => exec(ENV.LUMEN_SSH || 'ssh', [...sshArgs(), `${USER}@127.0.0.1`, remote], o)
 
 const psq = (s: string) => `'${s.replace(/'/g, "''")}'`
 const PRELUDE =
@@ -675,9 +705,14 @@ export function prepareVm(emitRaw: Emit = noop): Promise<void> {
   })
 }
 
-/** Démarre la machine installée et attend que Windows réponde (SSH). */
+/**
+ * Démarre la machine installée et attend que Windows réponde (SSH). En veille : Windows reprend là où il en était
+ * (veille.etat relu), puis son horloge est remise à l'heure.
+ */
 export function startVm(emit: Emit = noop): Promise<void> {
   return once('start', async () => {
+    activite(ID)
+    await inflight.get('veille')?.catch(() => {}) // une mise en veille en cours se termine d'abord
     let st = await readState()
     if (st.phase === 'installing') {
       await checkInstall(true) // l'installation vient peut-être de se terminer : on la finalise
@@ -687,14 +722,174 @@ export function startVm(emit: Emit = noop): Promise<void> {
       if (st.phase === 'installing') throw new Error(`Le labo Windows complet est en cours d'installation (${minutesSince(st.startedAt)} min sur ≈ 15) : réessaie un peu plus tard.`)
       throw new Error(NOT_INSTALLED)
     }
+    if (pidAlive()) await debloquer()
+    let reprise = 0
     if (!pidAlive()) {
-      busy = 'start'
-      say(emit)({ status: 'vm-boot', text: 'Démarrage de Windows…' })
-      await launch('normal', st)
+      st = await readState()
+      if (st.veille && existsSync(F.veille)) {
+        busy = 'resume'
+        reprise = Date.now()
+        await reprendre(st, emit)
+      } else {
+        if (st.veille) await oublierVeille() // état disparu : démarrage normal (comme après une coupure de courant)
+        busy = 'start'
+        say(emit)({ status: 'vm-boot', text: 'Démarrage de Windows…' })
+        await launch('normal', st)
+      }
     }
     busy = busy ?? 'start'
     await waitSsh(emit)
+    if (reprise) {
+      derniereReprise = { a: reprise, duree: Date.now() - reprise }
+      await remettreHeure()
+    }
+    reveillee(ID)
   })
+}
+
+// ---------- Mise en veille : tout l'état de la machine sur le disque, QEMU arrêté (voir l'en-tête) ----------
+/** Dernière sortie de veille (pour le dire dans le résultat de l'outil qui l'a provoquée) et dernière mise en veille. */
+let derniereReprise: { a: number; duree: number } | null = null
+let derniereVeille: { a: number; duree: number; octets: number } | null = null
+export const mesuresVeille = () => ({ reprise: derniereReprise, veille: derniereVeille })
+/** PID du QEMU de Lumen s'il tourne (« Ce qui occupe la mémoire » le reconnaît ainsi, pas à son nom). */
+export const vmPid = () => pidAlive()
+
+type EtatMigration = { status?: string; 'error-desc'?: string; 'total-time'?: number; ram?: { transferred?: number } }
+/** Attend la fin d'une migration (enregistrement ou relecture de l'état) ; erreur si elle échoue ou dure trop. */
+async function attendreMigration(limiteMs: number): Promise<EtatMigration> {
+  const t0 = Date.now()
+  for (;;) {
+    const [m] = await qmp<EtatMigration>([{ execute: 'query-migrate' }], 10_000)
+    if (m?.status === 'completed') return m
+    if (m?.status === 'failed' || m?.status === 'cancelled') throw new Error(m['error-desc'] || `migration ${m.status}`)
+    if (Date.now() - t0 > limiteMs) throw new Error(`plus de ${Math.round(limiteMs / 60_000)} min`)
+    await sleep(250)
+  }
+}
+
+async function placeLibre(dir: string): Promise<number | null> {
+  try {
+    const s = await fs.statfs(dir)
+    return s.bavail * s.bsize
+  } catch {
+    return null
+  }
+}
+
+async function oublierVeille() {
+  await fs.rm(F.veille, { force: true })
+  await fs.rm(`${F.veille}.part`, { force: true })
+  await writeState((s) => {
+    delete s.veille
+    delete s.veilleErreur
+  })
+}
+
+/**
+ * QEMU allumé mais Windows en pause : Lumen s'est arrêté pendant une mise en veille (Windows repart depuis sa mémoire,
+ * l'état enregistré ne sert plus), ou pendant une reprise pas encore lue (QEMU arrêté : la reprise recommence).
+ */
+async function debloquer() {
+  const [s] = await qmp<{ status?: string }>([{ execute: 'query-status' }], 5000).catch(() => [] as { status?: string }[])
+  if (!s?.status || s.status === 'running') return
+  if (s.status === 'inmigrate') return powerOff()
+  await qmp([{ execute: 'migrate_cancel' }], 5000).catch(() => {})
+  await qmp([{ execute: 'cont' }], 5000).catch(() => {})
+  await oublierVeille()
+}
+
+/**
+ * Met la machine en veille : pause, état complet écrit dans veille.etat (.part tant qu'il n'est pas complet), puis QEMU
+ * arrêté. En cas d'échec, Windows repart aussitôt, comme si de rien n'était.
+ */
+export function mettreEnVeille(emitRaw: Emit = noop): Promise<void> {
+  const emit = say(emitRaw)
+  return once('veille', async () => {
+    const st = await readState()
+    if (st.phase !== 'ready' || !pidAlive()) return
+    if ([...inflight.keys()].some((k) => k !== 'veille')) throw new Error('la machine est occupée (démarrage, réinitialisation…)')
+    busy = 'veille'
+    emit({ status: 'vm-veille', text: 'Mise en veille de Windows : sa mémoire est enregistrée sur le disque…' })
+    const [type, liste, taille] = await qmp<unknown>([
+      { execute: 'qom-get', arguments: { path: '/machine', property: 'type' } },
+      { execute: 'query-cpus-fast' },
+      { execute: 'query-memory-size-summary' },
+    ])
+    const machine = String(type).replace(/-machine$/, '')
+    const cpus = Array.isArray(liste) ? liste.length : 0
+    const memMo = Math.round(Number((taille as { 'base-memory'?: number })?.['base-memory']) / 2 ** 20)
+    if (!/^virt-\d+\.\d+$/.test(machine) || !cpus || !(memMo > 0)) throw new Error(`machine inattendue (${machine}, ${cpus} processeurs, ${memMo} Mo)`)
+    // Au pire toute sa mémoire est écrite (les pages nulles ne le sont pas), plus une marge
+    const libre = await placeLibre(VM_DIR)
+    if (libre !== null && libre < memMo * 2 ** 20 + 2 * 2 ** 30)
+      throw new Error(`pas assez de place sur le disque pour enregistrer sa mémoire (${Math.ceil(memMo / 1024) + 2} Go nécessaires, ${(libre / 2 ** 30).toFixed(1)} Go libres)`)
+    const part = `${F.veille}.part`
+    await fs.rm(part, { force: true })
+    const t0 = Date.now()
+    await qmp([
+      // mapped-ram : chaque page à sa place dans le fichier, les pages nulles sautées (fichier creux) ; pas de
+      // limite de débit (128 Mo/s par défaut, pensé pour le réseau)
+      { execute: 'migrate-set-capabilities', arguments: { capabilities: [{ capability: 'mapped-ram', state: true }] } },
+      { execute: 'migrate-set-parameters', arguments: { 'max-bandwidth': 64 * 2 ** 30 } },
+      { execute: 'stop' },
+      { execute: 'migrate', arguments: { uri: `file:${part}` } },
+    ])
+    try {
+      await attendreMigration(15 * 60_000)
+    } catch (e) {
+      await qmp([{ execute: 'migrate_cancel' }], 5000).catch(() => {})
+      await qmp([{ execute: 'cont' }], 5000).catch(() => {})
+      await fs.rm(part, { force: true })
+      throw new Error(`${(e as Error).message} (Windows continue normalement)`)
+    }
+    const octets = (await fs.stat(part)).blocks * 512
+    await fs.rename(part, F.veille)
+    await writeState((s) => {
+      s.veille = { at: Date.now(), machine, cpus, memMo, qemu: qemuVersion ?? '?', octets }
+      delete s.veilleErreur
+    })
+    await powerOff() // QMP « quit » : le disque est refermé proprement, tout le reste est dans veille.etat
+    sshOkAt = 0
+    derniereVeille = { a: Date.now(), duree: Date.now() - t0, octets }
+  })
+}
+
+/**
+ * Relance QEMU en attente de son état, le relit, supprime veille.etat AVANT de laisser repartir Windows (il ne peut
+ * plus resservir sur un disque qui change), puis « cont ». Échec avant la relecture : QEMU arrêté, l'état gardé.
+ */
+async function reprendre(st: VmFile, emit: Emit) {
+  const v = st.veille as NonNullable<VmFile['veille']>
+  say(emit)({ status: 'vm-boot', text: 'Reprise de Windows là où il en était (sortie de veille)…' })
+  let lu = false
+  try {
+    await launch('normal', st, v)
+    await qmp([
+      { execute: 'migrate-set-capabilities', arguments: { capabilities: [{ capability: 'mapped-ram', state: true }] } },
+      { execute: 'migrate-incoming', arguments: { uri: `file:${F.veille}` } },
+    ])
+    await attendreMigration(10 * 60_000)
+    lu = true
+    await oublierVeille()
+    await qmp([{ execute: 'cont' }])
+  } catch (e) {
+    const m = (e as Error).message.split('\n')[0]
+    if (lu) {
+      await qmp([{ execute: 'cont' }], 5000).catch(() => {})
+      throw e
+    }
+    await powerOff()
+    await writeState((s) => void (s.veilleErreur = `Reprise impossible : ${m}`))
+    throw new Error(
+      `Windows n'a pas pu reprendre là où il en était (${m}). Son état est toujours enregistré : réessayez, ou « Oublier la veille » dans Réglages → Labos pour redémarrer Windows sans lui (ce qui n'était pas enregistré dans Windows serait perdu).`,
+    )
+  }
+}
+
+/** Après une veille, l'horloge de Windows est restée à l'heure de la mise en veille : remise à l'heure du Mac. */
+async function remettreHeure() {
+  await ps(`Set-Date -Date ([DateTimeOffset]::FromUnixTimeMilliseconds(${Date.now()}).LocalDateTime)|Out-Null`, { timeout: 20_000 }).catch(() => {})
 }
 
 /** Avant chaque outil de l'agent : machine démarrée et joignable (vérifié au plus toutes les 20 s). */
@@ -740,6 +935,7 @@ export function resetVm(emitRaw: Emit = noop): Promise<void> {
     emit({ status: 'reset', text: 'Retour à Windows tout juste installé…' })
     await powerOff()
     sshOkAt = 0
+    await oublierVeille() // l'état enregistré ne correspond plus au disque remis à neuf
     await qemuImg(['snapshot', '-a', SNAPSHOT, F.disk])
   })
 }
@@ -750,9 +946,9 @@ export function deleteVm(): Promise<void> {
     busy = 'delete'
     progress = 'Suppression de la machine…'
     await powerOff()
-    for (const f of [F.disk, F.vars, F.unattend, F.log, F.pid, QMP_SOCK]) await fs.rm(f, { force: true })
+    for (const f of [F.disk, F.vars, F.unattend, F.log, F.pid, QMP_SOCK, F.veille, `${F.veille}.part`]) await fs.rm(f, { force: true })
     await writeState((s) => {
-      for (const k of ['phase', 'startedAt', 'installedAt', 'versions', 'pwsh', 'error', 'password'] as const) delete s[k]
+      for (const k of ['phase', 'startedAt', 'installedAt', 'versions', 'pwsh', 'error', 'password', 'veille', 'veilleErreur'] as const) delete s[k]
     })
   })
 }
@@ -929,6 +1125,7 @@ async function enregistrerDansVm(texte: string): Promise<string | null> {
 
 export async function vmScreen(): Promise<Buffer | null> {
   if (!pidAlive()) return null
+  activite(ID) // écran regardé (panneau « Écran du labo ») : la machine sert
   const file = path.join(os.tmpdir(), `lumen-vm-${process.pid}-${randomBytes(4).toString('hex')}.png`)
   try {
     await qmp([{ execute: 'screendump', arguments: { filename: file, format: 'png' } }], 15_000)
@@ -942,7 +1139,22 @@ export async function vmScreen(): Promise<Buffer | null> {
 
 const pngSize = (b: Buffer) => (b.length > 24 ? `${b.readUInt32BE(16)} × ${b.readUInt32BE(20)}` : '?')
 
-export async function vmTool(name: string, a: Record<string, unknown>, cwd: string, emit: Emit, shrink: (png: Buffer, max: number) => Promise<Buffer>): Promise<ToolResult> {
+/**
+ * Outils de l'agent dans la machine : jamais mise en veille pendant ce temps ; en veille, elle reprend d'abord (l'outil
+ * attend, le panneau « Écran du labo » montre la reprise) et le résultat le dit en une ligne.
+ */
+export function vmTool(name: string, a: Record<string, unknown>, cwd: string, emit: Emit, shrink: (png: Buffer, max: number) => Promise<Buffer>): Promise<ToolResult> {
+  return pendant(ID, async () => {
+    const t0 = Date.now()
+    const r = await outilVm(name, a, cwd, emit, shrink)
+    const rep = derniereReprise
+    if (!rep || rep.a < t0) return r
+    const note = `[Windows (VM) sorti de veille en ${Math.max(1, Math.round(rep.duree / 1000))} s : programmes et fenêtres tels qu'avant.]\n`
+    return { ...r, output: note + r.output, ...(r.complet ? { complet: note + r.complet } : {}) }
+  })
+}
+
+async function outilVm(name: string, a: Record<string, unknown>, cwd: string, emit: Emit, shrink: (png: Buffer, max: number) => Promise<Buffer>): Promise<ToolResult> {
   const str = (k: string) => (typeof a[k] === 'string' ? (a[k] as string) : '')
   await ensureVm(emit)
   switch (name) {
@@ -1137,7 +1349,8 @@ function qcode(code: string): string | null {
 }
 
 export async function vmInput(ev: ScreenInput): Promise<void> {
-  if (!pidAlive()) throw new Error('La machine Windows est arrêtée.')
+  if (!pidAlive()) throw new Error((await readState()).veille ? 'La machine Windows est en veille : « Démarrer » la reprend là où elle en était.' : 'La machine Windows est arrêtée.')
+  activite(ID)
   const abs = (v: number | undefined) => Math.round(Math.min(1, Math.max(0, v ?? 0)) * 32767)
   const move = [
     { type: 'abs', data: { axis: 'x', value: abs(ev.x) } },
@@ -1187,6 +1400,10 @@ export type VmStatus = {
   ssh: string
   ports: string
   workspace: string
+  /** En veille (état enregistré, QEMU arrêté) : depuis quand et la place prise par l'état sur le disque. */
+  veille: { depuis: number; octets: number } | null
+  /** La dernière reprise a échoué : l'état est gardé (« Oublier la veille » pour redémarrer sans lui). */
+  veilleErreur: string | null
 }
 
 let sshProbe: Promise<boolean> | null = null
@@ -1227,6 +1444,8 @@ export async function vmStatus(): Promise<VmStatus> {
     ssh: `127.0.0.1:${VM_SSH_PORT}`,
     ports: `127.0.0.1:${VM_PORT_BASE}–${VM_PORT_BASE + 4}`,
     workspace: WORK,
+    veille: !alive && st.veille && existsSync(F.veille) ? { depuis: st.veille.at, octets: st.veille.octets } : null,
+    veilleErreur: st.veilleErreur ?? null,
   }
 }
 
@@ -1276,7 +1495,33 @@ export async function vmAction(action: string, value: unknown, emit: Emit): Prom
       await exec('open', [WORK])
       return
     }
+    // Bouton « Mettre en veille » : mêmes garde-fous que la mise en veille automatique (agent/machines.ts)
+    case 'veille':
+      return endormirMaintenant(ID, emit)
+    // Après une reprise impossible : redémarrer Windows sans l'état enregistré (l'interface a demandé confirmation)
+    case 'vm-veille-oublier':
+      if (!pidAlive()) await oublierVeille()
+      return
     default:
       throw new Error(`Action inconnue pour Windows (VM) : ${action}`)
   }
 }
+
+// ---------- Mise en veille automatique (agent/machines.ts) ----------
+enregistrerMachine({
+  id: ID,
+  nom: 'La machine Windows',
+  marque: path.join(VM_DIR, 'activite'),
+  eveillee: async () => !!pidAlive() && (await readState()).phase === 'ready',
+  occupee: async (manuel) => {
+    if (inflight.size) return `une opération est en cours (${busy ?? 'démarrage'})`
+    const st = await readState()
+    if (st.phase !== 'ready') return "son installation n'est pas terminée"
+    if (manuel) return null
+    // L'utilisateur peut s'en servir sans passer par Lumen : fenêtre de QEMU, SSH, navigateur sur un serveur de Windows
+    if (st.window) return 'sa fenêtre QEMU est ouverte (vous y travaillez peut-être directement)'
+    const c = await connexionsVers([VM_SSH_PORT, ...[0, 1, 2, 3, 4].map((i) => VM_PORT_BASE + i)])
+    return c ? `connexion ouverte vers elle (${c})` : null
+  },
+  endormir: (emit) => mettreEnVeille(emit),
+})

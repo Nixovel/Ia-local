@@ -2,7 +2,7 @@
 // Réglages → Labos : machines isolées (Linux, Android, Windows complet) où les modèles testent leurs programmes.
 import { useCallback, useEffect, useState } from 'react'
 import {
-  Check, ExternalLink, FileSearch, FolderOpen, Globe, LoaderCircle, Monitor, Play, Power, RefreshCw, RotateCcw, Smartphone, Square, Terminal, Trash2,
+  Check, ExternalLink, FileSearch, FolderOpen, Globe, LoaderCircle, Monitor, Moon, Play, Power, RefreshCw, RotateCcw, Smartphone, Square, Terminal, Trash2,
   type LucideIcon,
 } from 'lucide-react'
 import { toast, useStore } from '../store'
@@ -45,6 +45,7 @@ export function LabSettings() {
       if ((action === 'prepare' || action === 'update') && lab) toast(`Labo ${lab === 'windows-vm' ? 'Windows complet' : META[lab].name} prêt`, 'success')
       if (action === 'reset' && lab) toast(lab === 'windows-vm' ? 'Machine Windows réinitialisée : retour à Windows tout juste installé.' : `Labo ${META[lab].name} remis à neuf.`, 'success')
       if (action === 'emulator-reset') toast('Téléphone virtuel réinitialisé : il sera effacé à son prochain démarrage.', 'success')
+      if (action === 'veille' && lab) toast(lab === 'windows-vm' ? 'Machine Windows en veille : sa mémoire est rendue au Mac, elle reprendra là où elle en était.' : `Labo ${META[lab].name} en veille.`, 'success')
     } catch (e) {
       const needs = e instanceof LabError ? e.needs : undefined
       toast(
@@ -130,7 +131,7 @@ export function LabSettings() {
                 : lab.container === 'running'
                   ? { tone: 'success', text: 'En marche' }
                   : lab.container === 'stopped'
-                    ? { tone: 'neutral', text: 'Arrêté' }
+                    ? { tone: 'neutral', text: lab.veille ? 'En veille' : 'Arrêté' }
                     : lab.image
                       ? { tone: 'neutral', text: 'Prêt' }
                       : { tone: 'neutral', text: 'À préparer' }
@@ -160,6 +161,14 @@ export function LabSettings() {
                   >
                     <Globe size={13} strokeWidth={1.6} />
                   </button>
+                  {lab.container === 'running' && (
+                    <IconButton
+                      icon={runs[`${id}:veille`] ? LoaderCircle : Moon}
+                      label="Mettre en veille : arrêté jusqu’au prochain usage (fichiers et paquets installés gardés ; refusé si un programme y tourne)"
+                      disabled={busy || !!runs[`${id}:veille`]}
+                      onClick={() => void act(`${id}:veille`, 'veille', id)}
+                    />
+                  )}
                   {lab.container === 'running' ? (
                     <Button small variant="ghost" icon={Square} disabled={busy} onClick={() => void act(id, 'stop', id)}>
                       Arrêter
@@ -175,8 +184,10 @@ export function LabSettings() {
                 </div>
               )
             })}
-            <VmRow vm={st.vm} run={runs['windows-vm']} act={act} />
+            <VmRow vm={st.vm} run={runs['windows-vm']} veilleRun={runs['windows-vm:veille']} act={act} />
           </div>
+
+          {st.veille && <VeilleReglage veille={st.veille} act={act} />}
 
           <VmSetup vm={st.vm} runs={runs} act={act} />
 
@@ -281,13 +292,45 @@ function vmPill(vm: VmStatus, running: boolean): { tone: string; text: string } 
   if (vm.phase === 'none') return { tone: 'neutral', text: 'À installer' }
   if (vm.state === 'on') return { tone: 'success', text: 'En marche' }
   if (vm.state === 'booting') return { tone: 'accent', text: 'Démarrage…' }
+  if (vm.veilleErreur) return { tone: 'danger', text: 'Reprise impossible' }
+  if (vm.veille) return { tone: 'neutral', text: 'En veille' }
   return { tone: 'neutral', text: 'Arrêtée' }
 }
 
-function VmRow({ vm, run, act }: { vm: VmStatus; run?: LabEvent; act: Act }) {
-  const busy = !!run || !!vm.busy
-  const pill = vmPill(vm, !!run)
-  const progress = progressLabel(run) || vm.progress || ''
+const DELAIS: [string, number][] = [['5 min', 5], ['15 min', 15], ['30 min', 30], ['1 h', 60], ['2 h', 120], ['Jamais', 0]]
+
+/** Délai avant la mise en veille des machines de Lumen inutilisées (agent/machines.ts), et ce qui s'est passé. */
+function VeilleReglage({ veille, act }: { veille: NonNullable<LabStatus['veille']>; act: Act }) {
+  const notes = Object.values(veille.machines).filter((m) => m.note && Date.now() - m.note.a < 6 * 3600_000)
+  return (
+    <div className="field-row" style={{ flexDirection: 'column', alignItems: 'flex-start' }}>
+      <span className="toggle-text">
+        <span className="label-sm">Mise en veille des machines inutilisées</span>
+        <span className="caption muted">
+          Windows est enregistré tel quel sur le disque et reprend là où il en était ; un labo n’est arrêté que si rien n’y tourne. Leur mémoire
+          est rendue au Mac (Flash-Next en profite) ; le premier outil qui s’en sert attend la reprise.
+        </span>
+        {notes.map((m) => (
+          <span key={m.nom} className={`caption ${m.note?.ton === 'erreur' ? 'danger' : 'muted'}`}>
+            {m.nom} : {m.note?.texte}
+          </span>
+        ))}
+      </span>
+      <div className="segmented seg-text">
+        {DELAIS.map(([label, min]) => (
+          <button type="button" key={label} className={veille.minutes === min ? 'is-on' : ''} onClick={() => void act('veille:delai', 'veille-delai', null, min)}>
+            {label}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function VmRow({ vm, run, veilleRun, act }: { vm: VmStatus; run?: LabEvent; veilleRun?: LabEvent; act: Act }) {
+  const busy = !!run || !!vm.busy || !!veilleRun
+  const pill = vmPill(vm, !!run || !!veilleRun)
+  const progress = progressLabel(run) || progressLabel(veilleRun) || vm.progress || ''
   const ready = vm.phase === 'ready'
   const showScreen = () => {
     useStore.getState().setSettingsOpen(false)
@@ -325,6 +368,27 @@ function VmRow({ vm, run, act }: { vm: VmStatus; run?: LabEvent; act: Act }) {
       >
         <Globe size={13} strokeWidth={1.6} />
       </button>
+      {ready && vm.state === 'on' && (
+        <IconButton
+          icon={veilleRun ? LoaderCircle : Moon}
+          label="Mettre en veille : Windows est enregistré tel quel sur le disque et sa mémoire rendue au Mac ; il reprend là où il en était au prochain usage"
+          disabled={busy}
+          onClick={() => void act('windows-vm:veille', 'veille', 'windows-vm')}
+        />
+      )}
+      {ready && vm.veilleErreur && vm.state === 'off' && (
+        <Button
+          small
+          variant="ghost"
+          disabled={busy}
+          onClick={() => {
+            if (window.confirm("Oublier l'état enregistré de Windows ?\n\nWindows redémarrera normalement, comme après une coupure de courant : ce qui n'était pas enregistré dans ses programmes sera perdu. Son disque et les fichiers de « Lumen Labo » sont gardés."))
+              void act('windows-vm:oublier', 'vm-veille-oublier', 'windows-vm')
+          }}
+        >
+          Oublier la veille
+        </Button>
+      )}
       {ready && vm.state !== 'off' ? (
         <Button small variant="ghost" icon={Square} disabled={busy} onClick={() => void act('windows-vm', 'stop', 'windows-vm')}>
           Arrêter
@@ -337,7 +401,7 @@ function VmRow({ vm, run, act }: { vm: VmStatus; run?: LabEvent; act: Act }) {
           disabled={busy || !vm.supported || !vm.qemu || (vm.phase === 'installing' && vm.state !== 'off')}
           onClick={() => void act('windows-vm', 'prepare', 'windows-vm')}
         >
-          {ready ? 'Démarrer' : vm.phase === 'installing' ? 'Reprendre' : 'Préparer'}
+          {ready ? (vm.veille ? 'Réveiller' : 'Démarrer') : vm.phase === 'installing' ? 'Reprendre' : 'Préparer'}
         </Button>
       )}
       <IconButton icon={Monitor} label="Voir et piloter l’écran de Windows à côté du chat" disabled={vm.state === 'off'} onClick={showScreen} />

@@ -29,6 +29,8 @@ import { calculer, etatCalcul } from './calcul'
 import { verifierCode } from './verif-code'
 import { DOSSIER_SORTIES, editerFichier, enregistrerSortie, lireFichier, listerDossier } from './fichiers'
 import { collecteur, sortiePourOutil } from './sortie'
+import { demarrerVeille } from './machines'
+import { occupationMemoire } from './occupation'
 
 const TOKEN = randomBytes(24).toString('hex')
 const isMac = process.platform === 'darwin'
@@ -518,6 +520,12 @@ const handler: Connect.NextHandleFunction = async (req, res, next) => {
       if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })
       return send(res, 200, await usage())
     }
+    // « Ce qui occupe la mémoire » (agent/occupation.ts) : lecture seule ; ?detail=1 ajoute programmes et conteneurs
+    if (req.url?.startsWith('/agent/occupation') && req.method === 'GET') {
+      if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })
+      const q = new URL(req.url, 'http://127.0.0.1').searchParams
+      return send(res, 200, await occupationMemoire(q.get('detail') === '1', q.get('frais') === '1'))
+    }
     if (req.url === '/agent/tool' && req.method === 'POST') {
       if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })
       const body = (await readBody(req)) as { name?: string; args?: Record<string, unknown>; cwd?: string }
@@ -536,11 +544,14 @@ const handler: Connect.NextHandleFunction = async (req, res, next) => {
 export function agentBridge(): Plugin {
   return {
     name: 'lumen-agent-bridge',
+    // demarrerVeille : machines de Lumen inutilisées mises en veille (agent/machines.ts), vérifié une fois par minute
     configureServer(server) {
       server.middlewares.use(handler)
+      demarrerVeille()
     },
     configurePreviewServer(server) {
       server.middlewares.use(handler)
+      demarrerVeille()
     },
   }
 }

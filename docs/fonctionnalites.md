@@ -250,6 +250,47 @@ PowerShell, registre, services, programmes Windows récents).
   machine : `~/.lumen/windows-vm`. Affichage de base (écran du micrologiciel `ramfb`, pas de pilote graphique) :
   800 × 600.
 
+## Mise en veille des machines de Lumen
+
+La machine Windows occupe ≈ 15 Go (une grosse part en swap, sur le SSD d'où le moteur lit les experts de Flash-Next) ;
+elle ne reste plus en mémoire pour rien (`agent/machines.ts`).
+
+- **Windows complet** : inutilisé depuis le délai réglé, il est mis en pause et **tout son état** (mémoire, appareils)
+  est enregistré dans `~/.lumen/windows-vm/veille.etat` (migration QEMU vers un fichier, format `mapped-ram` : seules
+  les pages non nulles sont écrites), puis QEMU s'arrête : toute sa mémoire est rendue au Mac. Le premier outil qui
+  s'en sert attend la reprise (`-incoming`, même type de machine versionné, mêmes processeurs et mémoire) : Windows
+  reprend **là où il en était** (programmes, fenêtres, fichiers non enregistrés), son horloge est remise à l'heure, et
+  le résultat de l'outil le dit en une ligne ; l'écran du labo montre la reprise. Le fichier est supprimé dès que
+  l'état est relu, avant que Windows reparte. Reprise impossible : l'état est gardé, « Oublier la veille » redémarre
+  Windows sans lui. « Réinitialiser » et « Supprimer » jettent l'état. Une simple pause (`stop`) garderait la
+  mémoire ; le ballon dépend d'un pilote dans Windows et ne rend pas tout.
+- **Labos Linux et Android** (conteneurs) : `docker stop`, seulement si rien n'y tourne en dehors du démarrage (tini,
+  `sleep infinity`, écran virtuel) : un serveur lancé en arrière-plan garde le labo éveillé. Restent : `/workspace`
+  (dossier de l'ordinateur) et tout le conteneur (paquets installés, `/root`, `/tmp`) ; se perdent : les programmes
+  en cours (il n'y en a pas) et `/dev/shm`. Relancé par le premier outil (≈ 1 s). Au repos, un labo n'occupe que
+  ≈ 10 Mo : le gain vient surtout de la machine Windows.
+- Jamais pendant un outil, une installation ou une réinitialisation ; pas automatiquement si la fenêtre QEMU est
+  ouverte ou si une connexion est ouverte vers la machine (SSH, navigateur sur un de ses serveurs). L'écran du labo
+  regardé ou piloté compte comme un usage. Plusieurs Lumen sur le même ordinateur partagent la dernière activité
+  (fichier `activite`) ; un conteneur n'est géré que par le Lumen dont il monte le dossier `~/Lumen Labo/<labo>`.
+- Réglages → Labos : délai (5 min à 2 h, **15 min par défaut**, ou « Jamais »), bouton « Mettre en veille » (lune) par
+  machine, état « En veille » et « Réveiller », dernière chose notée (« Pas mise en veille : une commande tourne… »).
+  Réglage dans `~/.lumen/machines.json`.
+
+## Ce qui occupe la mémoire
+
+Vue « Modèles locaux », sous les jauges (`agent/occupation.ts`, `GET /agent/occupation`) : pression mémoire, mémoire
+utilisée, swap utilisé et écrit depuis le démarrage (et son débit quand le Mac swappe), et un verdict pour
+**Flash-Next** (« à l'aise », « risque de ralentir » : beaucoup de swap, pression tendue ou peu de mémoire disponible ;
+« ralenti » : le Mac swappe en ce moment ou pression critique). « Détails » liste les plus gros programmes (empreinte
+mémoire, dont compressée ou en swap, regroupés par application) et les conteneurs (regroupés par projet : Wazuh, n8n,
+Supabase…). **Uniquement de l'information** : seules les machines de Lumen ont un bouton « Mettre en veille » (mêmes
+garde-fous) ; pour le reste, au plus un conseil (« Vous pouvez arrêter Wazuh pendant une grosse séance… »). Mesures
+légères : résumé (sysctl, vm_stat, ≈ 10 ms) à l'ouverture puis toutes les 60 s, détail (top, ps, docker ps / stats,
+≈ 2 s, gardé 30 s) seulement une fois ouvert, rien quand l'onglet est caché ; Docker n'est jamais réveillé pour
+regarder. Tests : `node scripts/test-machines.mjs` (doublures : vrai QEMU sur un disque jetable, conteneur jetable
+depuis l'image locale).
+
 ## Compilateur .exe de l'agent
 
 Outil `build_exe`, avec le Labo : « fais-moi un .exe qui… » → le modèle écrit le programme, `build_exe` le compile en

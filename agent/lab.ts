@@ -23,6 +23,7 @@ import { exec, sleep, type Out } from './proc'
 import { editerOctets, EDITION_MAX, LECTURE_MAX, lectureFichier } from './edition'
 import { sortiePourOutil } from './sortie'
 import { parseScreenInput, VM_PORT_BASE, vmAction, vmInput, vmScreen, vmStatus, vmTool, type ScreenInput } from './winvm'
+import { activite, connexionsVers, endormirMaintenant, enregistrerMachine, etatVeille, pendant, reglerVeille, reveillee } from './machines'
 export { parseScreenInput }
 
 export type DockerLab = 'linux' | 'android'
@@ -46,12 +47,29 @@ const PREFS_FILE = path.join(WORK_ROOT, '.lumen-labs.json')
 const LABEL: Record<LabId, string> = { linux: 'Linux', android: 'Android', 'windows-vm': 'Windows (VM)' }
 /** Ports 8000 à 8004 du labo, publiés sur l'ordinateur (127.0.0.1 seulement). */
 export const PORT_BASE: Record<LabId, number> = { linux: 18000, android: 20000, 'windows-vm': VM_PORT_BASE }
-const ctr = (lab: DockerLab) => `lumen-lab-${lab}`
+/**
+ * Nom des conteneurs : « lumen-lab-<labo> ». Essais (scripts/test-machines.mjs) : LUMEN_LABO_PREFIXE donne un autre
+ * préfixe, pour une doublure créée depuis l'image locale ; alors jamais de construction ni de ménage des images.
+ */
+const PREFIXE = process.env.LUMEN_LABO_PREFIXE || 'lumen-lab'
+const ESSAI = PREFIXE !== 'lumen-lab'
+const ctr = (lab: DockerLab) => `${PREFIXE}-${lab}`
+/** Les conteneurs de Lumen (« Ce qui occupe la mémoire » les distingue des autres). */
+export const conteneursLumen = () => DOCKER_LABS.map((lab) => ({ lab, nom: ctr(lab) }))
 const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 
 // ---------- Préférences (Internet par labo, fenêtre du téléphone, versions installées) ----------
-/** androidWipe : téléphone à effacer (remise à zéro) à son prochain démarrage. */
-type Prefs = { androidWindow?: boolean; androidWipe?: boolean; network?: Partial<Record<LabId, boolean>>; versions?: Record<string, string> }
+/**
+ * androidWipe : téléphone à effacer (remise à zéro) à son prochain démarrage. endormis : conteneurs arrêtés par la mise
+ * en veille (agent/machines.ts), et depuis quand : affichés « En veille » plutôt qu'« Arrêté ».
+ */
+type Prefs = {
+  androidWindow?: boolean
+  androidWipe?: boolean
+  network?: Partial<Record<LabId, boolean>>
+  versions?: Record<string, string>
+  endormis?: Partial<Record<DockerLab, number>>
+}
 
 async function readPrefs(): Promise<Prefs> {
   try {
@@ -65,6 +83,9 @@ async function writePrefs(patch: (p: Prefs) => void) {
   patch(p)
   await fs.mkdir(WORK_ROOT, { recursive: true })
   await fs.writeFile(PREFS_FILE, JSON.stringify(p, null, 2))
+}
+async function oublierEndormi(lab: DockerLab) {
+  if ((await readPrefs()).endormis?.[lab]) await writePrefs((p) => void delete p.endormis?.[lab])
 }
 
 // ---------- Docker ----------
@@ -138,19 +159,27 @@ function imageTag(lab: DockerLab): string {
   return `lumen-lab-${lab}:${h.digest('hex').slice(0, 12)}`
 }
 
-type Ctr = { running: boolean; image: string; network: boolean; ports: boolean }
+/** workspace : le dossier de l'ordinateur monté sur /workspace (dit à quel Lumen appartient le conteneur). */
+type Ctr = { running: boolean; image: string; network: boolean; ports: boolean; workspace: string }
 
 async function inspect(lab: DockerLab): Promise<Ctr | null> {
   const r = await docker(['inspect', '--type', 'container', ctr(lab)], { timeout: 10_000 })
   if (r.code !== 0) return null
   try {
-    type Info = { State?: { Running?: boolean }; Config?: { Labels?: Record<string, string> }; NetworkSettings?: { Networks?: Record<string, unknown> }; HostConfig?: { PortBindings?: Record<string, unknown> } }
+    type Info = {
+      State?: { Running?: boolean }
+      Config?: { Labels?: Record<string, string> }
+      NetworkSettings?: { Networks?: Record<string, unknown> }
+      HostConfig?: { PortBindings?: Record<string, unknown> }
+      Mounts?: { Source?: string; Destination?: string }[]
+    }
     const j = (JSON.parse(r.stdout.toString()) as Info[])[0]
     return {
       running: !!j.State?.Running,
       image: String(j.Config?.Labels?.['lumen.image'] ?? ''),
       network: !!j.NetworkSettings?.Networks?.bridge,
       ports: Object.keys(j.HostConfig?.PortBindings ?? {}).length > 0,
+      workspace: String(j.Mounts?.find((m) => m.Destination === '/workspace')?.Source ?? ''),
     }
   } catch {
     return null
@@ -175,6 +204,7 @@ export async function acceptAndroidLicense() {
 const busy = new Map<DockerLab, string>()
 
 async function build(lab: DockerLab, tag: string, emit: Emit, fresh: boolean) {
+  if (ESSAI) throw new Error(`Essai : l'image ${tag} manque, et un essai ne construit rien.`)
   const args = ['build', '--progress=plain', '-t', tag, '-f', path.join(LAB_DIR, `${lab}.Dockerfile`)]
   if (lab === 'android') {
     const lic = licensesDir()
@@ -208,6 +238,7 @@ async function build(lab: DockerLab, tag: string, emit: Emit, fresh: boolean) {
 
 /** Supprime les anciennes images de ce labo (remplacées par une recette plus récente). */
 async function cleanupImages(lab: DockerLab, keep: string) {
+  if (ESSAI) return // les images appartiennent aux vrais labos
   const r = await docker(['images', '--format', '{{.Repository}}:{{.Tag}}', `lumen-lab-${lab}`], { timeout: 15_000 })
   for (const t of r.stdout.toString().split('\n').map((s) => s.trim()))
     if (t && t !== keep && t.startsWith(`lumen-lab-${lab}:`)) await docker(['rmi', t], { timeout: 60_000 })
@@ -261,10 +292,12 @@ export function ensureLab(lab: DockerLab, emit: Emit = noop, opts: { rebuild?: b
       await cleanupImages(lab, tag)
     } else if (!c.running) {
       busy.set(lab, 'start')
-      emit({ status: 'start' })
+      emit({ status: 'start', text: (await readPrefs()).endormis?.[lab] ? 'Sortie de veille du labo…' : undefined })
       const r = await docker(['start', ctr(lab)], { timeout: 60_000 })
       if (r.code !== 0) throw new Error(`Démarrage du labo ${LABEL[lab]} impossible : ${r.out.trim()}`)
     }
+    reveillee(`lab-${lab}`)
+    await oublierEndormi(lab)
     const prefs = await readPrefs()
     if (prefs.network?.[lab] === false) await docker(['network', 'disconnect', 'bridge', ctr(lab)], { timeout: 20_000 })
     if (!prefs.versions?.[tag] || opts.rebuild) {
@@ -555,6 +588,7 @@ export async function labScreen(lab: LabId): Promise<Buffer | null> {
     return isPng(r.stdout) ? r.stdout : null
   }
   if (!(await inspect(lab))?.running) return null
+  activite(`lab-${lab}`) // écran regardé : le labo sert
   const r = await docker(['exec', ctr(lab), 'sh', '-c', SCREEN_CMD], { timeout: 20_000, maxText: 1000 })
   return isPng(r.stdout) ? r.stdout : null
 }
@@ -584,6 +618,7 @@ export async function labInput(lab: LabId, ev: ScreenInput): Promise<void> {
     return
   }
   if (!(await inspect(lab))?.running) throw new Error(`Le labo ${LABEL[lab]} est arrêté.`)
+  activite(`lab-${lab}`)
   const xdo = (...args: string[]) => docker(['exec', '-e', 'DISPLAY=:99', ctr(lab), 'xdotool', ...args], { timeout: 15_000 })
   const btn = ev.button === 'right' ? '3' : ev.button === 'middle' ? '2' : '1'
   if (ev.type === 'click') await xdo('mousemove', String(px), String(py), 'click', ...(ev.double ? ['--repeat', '2'] : []), btn)
@@ -621,6 +656,21 @@ export async function labTool(name: string, a: Record<string, unknown>, cwd: str
     return { ok: true, output: "Capture de l'écran du téléphone virtuel (1080 × 2400, réduite à 1200 px de haut).", image: `data:image/png;base64,${png.toString('base64')}` }
   }
 
+  // Jamais mis en veille pendant un outil ; en veille (conteneur arrêté), relancé d'abord par ensureLab
+  return pendant(`lab-${lab}`, async () => {
+    let relance = false
+    const r = await outilConteneur(lab, name, a, cwd, (o) => {
+      if (o.status === 'start') relance = true
+      emit(o)
+    })
+    if (!relance) return r
+    const note = `[Labo ${LABEL[lab]} relancé : il était en veille ou arrêté (fichiers et paquets installés gardés).]\n`
+    return { ...r, output: note + r.output, ...(r.complet ? { complet: note + r.complet } : {}) }
+  })
+}
+
+async function outilConteneur(lab: DockerLab, name: string, a: Record<string, unknown>, cwd: string, emit: Emit): Promise<ToolResult> {
+  const str = (k: string) => (typeof a[k] === 'string' ? (a[k] as string) : '')
   await ensureLab(lab, emit)
   const c = ctr(lab)
   switch (name) {
@@ -722,6 +772,8 @@ export type LabState = {
   workspace: string
   versions: string | null
   busy: string | null
+  /** Arrêté par la mise en veille, depuis cet instant (relancé tout seul au prochain outil), sinon null. */
+  veille: number | null
 }
 
 export async function labStatus() {
@@ -742,6 +794,7 @@ export async function labStatus() {
       workspace: path.join(WORK_ROOT, lab),
       versions: prefs.versions?.[tag] ?? null,
       busy: busy.get(lab) ?? null,
+      veille: c && !c.running ? (prefs.endormis?.[lab] ?? null) : null,
     }
   }
   const sdk = androidSdk()
@@ -761,6 +814,8 @@ export async function labStatus() {
       licenses: !!licensesDir(),
     },
     vm: await vmStatus(),
+    // Délai de mise en veille et, par machine, dernière activité et dernière chose à dire (agent/machines.ts)
+    veille: await etatVeille(),
   }
 }
 
@@ -779,10 +834,19 @@ export async function labAction(action: string, labArg: unknown, value: unknown,
       return ensureLab(need(), emit, { rebuild: true })
     case 'stop':
       await docker(['stop', '-t', '2', ctr(need())], { timeout: 60_000 })
+      await oublierEndormi(need())
       return
     case 'reset':
       emit({ status: 'reset', text: 'Remise à neuf du labo…' })
       await docker(['rm', '-f', ctr(need())], { timeout: 60_000 }) // les fichiers de « Lumen Labo » sont conservés
+      await oublierEndormi(need())
+      return
+    // Bouton « Mettre en veille » : mêmes garde-fous que la mise en veille automatique (jamais si une commande tourne)
+    case 'veille':
+      return endormirMaintenant(`lab-${need()}`, emit)
+    // Délai de mise en veille des machines de Lumen (minutes, 0 = jamais)
+    case 'veille-delai':
+      await reglerVeille(value)
       return
     case 'network': {
       const l = need()
@@ -821,3 +885,68 @@ export async function labAction(action: string, labArg: unknown, value: unknown,
       throw new Error(`Action inconnue : ${action}`)
   }
 }
+
+// ---------- Mise en veille des conteneurs (agent/machines.ts) ----------
+/*
+ * Ce qui reste après « docker stop » puis « docker start » : le dossier partagé /workspace (sur l'ordinateur) et tout le
+ * reste du conteneur (paquets installés, /root, /tmp, réglages). Ce qui se perd : les programmes qui tournent et
+ * /dev/shm. D'où la règle : jamais d'arrêt tant qu'un programme tourne dans le labo, en dehors de ceux du démarrage
+ * (tini, sleep infinity, l'écran virtuel Xvfb) — un serveur lancé en arrière-plan garde le labo éveillé.
+ */
+const DU_DEMARRAGE = [/^(\/usr\/bin\/)?tini\b/, /^(\/usr\/)?(\/bin\/)?sleep infinity$/, /^(\/usr\/bin\/)?Xvfb :99\b/]
+
+/** Programmes lancés dans le labo (hors démarrage), null si on ne sait pas (dans le doute : pas d'arrêt). */
+export async function programmesDuLabo(nom: string): Promise<string[] | null> {
+  const r = await docker(['top', nom, '-o', 'pid,args'], { timeout: 15_000 })
+  if (r.code !== 0) return null
+  return r.stdout
+    .toString()
+    .split('\n')
+    .slice(1)
+    .map((l) => l.trim().replace(/^\d+\s+/, ''))
+    .filter((args) => args && !DU_DEMARRAGE.some((re) => re.test(args)))
+}
+
+/**
+ * Le conteneur est-il celui de CE Lumen ? Docker est commun à tout l'ordinateur : un autre Lumen (serveur d'essai avec
+ * un autre dossier personnel…) ne doit jamais endormir le labo de l'utilisateur. Reconnu à son dossier /workspace.
+ */
+const aNous = (c: Ctr | null, lab: DockerLab) => !!c && path.resolve(c.workspace) === path.resolve(WORK_ROOT, lab)
+
+/**
+ * Docker tourne-t-il déjà ? Regardé dans la liste des processus, sans appeler docker : la vérification de veille et
+ * « Ce qui occupe la mémoire » ne doivent jamais démarrer la machine des conteneurs (OrbStack peut se lancer tout seul
+ * à la première commande docker).
+ */
+export async function dockerDejaLance(): Promise<boolean> {
+  if (isWin) return true
+  const r = await exec('ps', ['-axo', 'comm='], { timeout: 5000, maxText: 400_000 })
+  return /OrbStack Helper|com\.docker\.(backend|virtualization)|Docker Desktop|dockerd|colima|limactl/.test(r.out)
+}
+
+for (const lab of DOCKER_LABS)
+  enregistrerMachine({
+    id: `lab-${lab}`,
+    nom: `Le labo ${LABEL[lab]}`,
+    marque: path.join(WORK_ROOT, `.activite-${lab}`),
+    eveillee: async () => {
+      if (!(await dockerDejaLance())) return false
+      const c = await inspect(lab)
+      return !!c?.running && aNous(c, lab)
+    },
+    occupee: async (manuel) => {
+      if (inflight.has(lab) || busy.has(lab)) return 'une préparation est en cours'
+      const p = await programmesDuLabo(ctr(lab))
+      if (p === null) return "impossible de savoir ce qui y tourne"
+      if (p.length) return `une commande tourne encore (${p.slice(0, 2).map((x) => x.slice(0, 60)).join(' ; ')})`
+      if (manuel) return null
+      const c = await connexionsVers([0, 1, 2, 3, 4].map((i) => PORT_BASE[lab] + i))
+      return c ? `connexion ouverte vers lui (${c})` : null
+    },
+    endormir: async (emit) => {
+      emit({ status: 'veille', text: `Mise en veille du labo ${LABEL[lab]}…` })
+      const r = await docker(['stop', '-t', '10', ctr(lab)], { timeout: 60_000 })
+      if (r.code !== 0) throw new Error(`arrêt impossible : ${r.out.trim().split('\n')[0]}`)
+      await writePrefs((p) => void (p.endormis = { ...p.endormis, [lab]: Date.now() }))
+    },
+  })
