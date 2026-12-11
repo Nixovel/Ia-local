@@ -10,9 +10,9 @@
  *  - IconeVenue : petite icône d'une conversation venue de l'autre ordinateur (barre latérale).
  */
 import { useState } from 'react'
-import { Laptop, RefreshCw } from 'lucide-react'
+import { RefreshCw } from 'lucide-react'
 import { toast } from '../store'
-import { reglerSynchro, relireSynchro, synchroniserMaintenant, useSynchro, useVenues, type AppareilSynchro, type EtatSynchro } from '../lib/synchro'
+import { reglerSynchro, relireSynchro, synchroniserMaintenant, useSynchro, type AppareilSynchro, type EtatSynchro } from '../lib/synchro'
 import type { Tone } from '../lib/models'
 import { Button, Meter, StatusDot } from './ui'
 
@@ -278,12 +278,4 @@ export function SynchroAppareil<E>({ a, surEtat }: { a: AppareilPc; surEtat: (e:
 }
 
 /** Conversation (ou autre élément) venue de l'autre ordinateur : petite icône discrète, son nom au survol. */
-export function IconeVenue({ id, collection = 'conversations' }: { id: string; collection?: string }) {
-  const nom = useVenues(collection)[id]
-  if (!nom) return null
-  return (
-    <span title={`Venue de « ${nom} »`} aria-label={`Venue de ${nom}`} style={{ display: 'grid', placeItems: 'center', flexShrink: 0, color: 'var(--text-tertiary)' }}>
-      <Laptop size={12} strokeWidth={1.6} />
-    </span>
-  )
-}
+export { IconeVenue } from './IconeVenue'

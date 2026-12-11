@@ -71,7 +71,7 @@ export function FilePanel({ files, selectedKey, autoPreview }: { files: CodeFile
         <IconButton icon={copied ? Check : Copy} label="Copier le fichier" onClick={() => void copy(current.code)} />
         <IconButton icon={Download} label="Télécharger le fichier" onClick={() => downloadText(current.code, basename(current.filename))} />
         {tabs.length > 1 && (
-          <IconButton icon={FileArchive} label="Tout télécharger (.zip)" onClick={() => downloadBlob(zipFiles(latest), 'lumen-fichiers.zip')} />
+          <IconButton icon={FileArchive} label="Tout télécharger (.zip)" onClick={() => void zipFiles(latest).then((b) => downloadBlob(b, 'lumen-fichiers.zip'))} />
         )}
         <IconButton icon={X} label="Fermer le panneau" onClick={() => openPanel(null)} />
       </div>

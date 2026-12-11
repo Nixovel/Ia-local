@@ -1323,6 +1323,8 @@ html.lumen-redim iframe { pointer-events: none; }
 .math-copier:hover { color: var(--text-primary); }
 .math-bloc:hover .math-copier, .math-copier:focus-visible { opacity: 1; }
 .inline-code.math-brut { color: var(--text-secondary); }
+/* Formule pendant le chargement du convertisseur (une fraction de seconde, Formule.tsx) */
+.math-attente { color: var(--text-tertiary); font-family: var(--font-mono); font-size: 0.88em; white-space: pre-wrap; }
 .math-brut.is-bloc {
   display: block; margin: 4px 0 16px; padding: 10px 14px; border-radius: 10px; background: var(--bg-code); border: 1px dashed var(--border-default);
   color: var(--text-secondary); font-family: var(--font-mono); font-size: 13px; line-height: 21px; white-space: pre; overflow-x: auto;

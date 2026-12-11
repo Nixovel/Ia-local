@@ -1,19 +1,25 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
-import { useEffect } from 'react'
+import { Suspense, useEffect } from 'react'
 import { useStore } from './store'
 import { Sidebar } from './components/Sidebar'
 import { Toasts } from './components/Toasts'
-import { SettingsDialog } from './components/SettingsDialog'
-import { Onboarding } from './components/Onboarding'
 import { ChatView } from './views/ChatView'
-import { ModelsView } from './views/ModelsView'
-import { LibraryView } from './views/LibraryView'
-import { VpnView } from './views/VpnView'
-import { ProjectsView } from './views/ProjectsView'
-import { MemoireView } from './views/MemoireView'
 import { Logo } from './components/ui'
 import { fetchHardware, isLowMemory } from './lib/hardware'
 import { preparerALOuverture } from './chat'
+import { prechargerColoration } from './lib/highlight'
+import { prechargerFormules } from './components/Formule'
+import { paresseux, prechargerTout } from './components/paresseux'
+
+// Vues et fenêtres rarement ouvertes : chargées à la demande (le démarrage ne lit que la discussion), puis en
+// arrière-plan quelques secondes après le démarrage (prechargerTout) pour s'ouvrir aussitôt le moment venu
+const ModelsView = paresseux(() => import('./views/ModelsView'), 'ModelsView')
+const LibraryView = paresseux(() => import('./views/LibraryView'), 'LibraryView')
+const VpnView = paresseux(() => import('./views/VpnView'), 'VpnView')
+const ProjectsView = paresseux(() => import('./views/ProjectsView'), 'ProjectsView')
+const MemoireView = paresseux(() => import('./views/MemoireView'), 'MemoireView')
+const SettingsDialog = paresseux(() => import('./components/SettingsDialog'), 'SettingsDialog')
+const Onboarding = paresseux(() => import('./components/Onboarding'), 'Onboarding')
 
 export default function App() {
   const hydrated = useStore((s) => s.hydrated)
@@ -29,6 +35,14 @@ export default function App() {
       () => {},
     )
   }, [])
+
+  // Coloration du code et formules : chargées après le premier affichage, quand la page n'a rien d'autre à faire
+  useEffect(() => {
+    if (!hydrated) return
+    prechargerColoration()
+    prechargerFormules()
+    prechargerTout(() => Object.keys(useStore.getState().streaming).length > 0)
+  }, [hydrated])
 
   // Ouverture de Lumen : le moteur prépare le modèle choisi (chat.ts, preparerALOuverture). Une fois quand la page
   // devient visible pour la première fois (pas pendant une ouverture de session, fenêtre cachée), puis à chaque fois que
@@ -99,10 +113,16 @@ export default function App() {
   return (
     <div className="app">
       {sidebarOpen && <Sidebar />}
-      <main className="main">{view === 'models' ? <ModelsView /> : view === 'library' ? <LibraryView /> : view === 'vpn' ? <VpnView /> : view === 'projects' || view === 'project' ? <ProjectsView /> : view === 'memoire' ? <MemoireView /> : <ChatView />}</main>
+      <main className="main">
+        <Suspense fallback={null}>
+          {view === 'models' ? <ModelsView /> : view === 'library' ? <LibraryView /> : view === 'vpn' ? <VpnView /> : view === 'projects' || view === 'project' ? <ProjectsView /> : view === 'memoire' ? <MemoireView /> : <ChatView />}
+        </Suspense>
+      </main>
       <Toasts />
-      {settingsOpen && <SettingsDialog />}
-      {showOnboarding && !settingsOpen && <Onboarding />}
+      <Suspense fallback={null}>
+        {settingsOpen && <SettingsDialog />}
+        {showOnboarding && !settingsOpen && <Onboarding />}
+      </Suspense>
     </div>
   )
 }
