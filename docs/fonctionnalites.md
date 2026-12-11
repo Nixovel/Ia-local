@@ -108,7 +108,14 @@ appelle lui-même :
 
 - `weather` : météo actuelle et prévisions sur 7 jours (Open-Meteo, gratuit, sans compte) ; ville par défaut réglable ;
 - `web_search` : recherche sur Internet ;
-- `web_fetch` : lecture d'une page (le pont local refuse les adresses locales et privées) ;
+- `web_fetch` : lecture d'une page (le pont local refuse les adresses locales et privées). Le modèle n'en reçoit que
+  le texte utile (ni menus, ni en-tête, ni pied de page, ni barre latérale, ni bandeau de cookies, ni script), par
+  passages d'environ 6 000 caractères coupés entre deux blocs : blocs de code gardés entiers entre ` ``` `, tableaux,
+  titres, et les liens cités dans le passage. La fin du passage donne le `start` de la suite et des sections
+  suivantes, pour aller droit à la bonne ; la page reste 10 min en mémoire pour ses passages suivants. L'interface
+  montre, elle, le texte entier et tous les liens. Environ 38 % de jetons en moins au premier passage sur des pages
+  types (presse, MDN, discord.py, GitHub, forum), et les longues pages se lisent enfin jusqu'au bout. Mesure :
+  `node scripts/mesure-web.mjs --telecharger` ; tests : `node scripts/test-web.mjs` ;
 - `web_view` (« Voir la page ») : la page ouverte dans un vrai navigateur sans interface (Chrome, Edge ou Chromium déjà
   installé, JavaScript exécuté) ; le modèle reçoit une capture de l'écran (1280 × 800, regardée par les modèles
   « Vision », miniature cliquable dans le fil), le titre, l'adresse finale et le texte visible, et peut défiler

@@ -23,7 +23,11 @@
  *  partagent aucun mot avec la question sont écartés.
  *
  * lirePage(url) : la page est téléchargée ICI, puis on en tire le titre, le texte principal (extracteur maison, à la
- * façon de Readability) et les liens. Limites : 5 Mo (après décompression), 15 s en tout, HTML ou texte, 5 redirections.
+ * façon de Readability : ni menus, ni en-tête, ni pied de page, ni barre latérale, ni bandeau de cookies, ni script)
+ * et les liens. Limites : 5 Mo (après décompression), 15 s en tout, HTML ou texte, 5 redirections. Le modèle en lit un
+ * passage de ≈ 6 000 caractères (coupé entre deux blocs, blocs de code gardés entiers, entre ``` ```), avec les liens
+ * de ce passage, puis la suite à la demande (start, et les sections suivantes avec leur start) ; l'interface montre le
+ * texte entier (`complet`). La page lue reste 10 min en mémoire pour ses passages suivants.
  * Refusé, à chaque saut (redirections et <meta refresh> compris) : autre chose que http(s), identifiants dans
  * l'adresse, ports réservés (< 1024 sauf 80 et 443), noms locaux (sans point, .local, .localhost, .internal, .lan,
  * .home.arpa…), et toute adresse IP qui n'est pas publique : locales, privées, partagées (100.64/10), lien local,
@@ -38,7 +42,8 @@
  *
  * Routes du pont (routeWeb ; agent/bridge.ts vérifie le jeton avant l'appel) :
  *   POST /agent/web/search   {"query", "max_results"?, "ville"?}   → {ok, output, resultats, notes, sources, intentions…}
- *   POST /agent/web/fetch    {"url"}                               → {ok, output, url, titre, texte, liens…} ou {ok: false, raison, output}
+ *   POST /agent/web/fetch    {"url", "start"?}                     → {ok, output, complet?, suite, url, titre, texte, liens…}
+ *                                                                     ou {ok: false, raison, output}
  *   GET  /agent/web/reglages                                       → {cles: {brave, marginalia, mwmbl: booléens}, mwmbl: {mois, utilisees, limite}}
  *   POST /agent/web/reglages {"cles": {"brave": "…" | null, …}}    → idem ; les clés restent dans ~/.lumen/web.json (lu et
  *                                                                     écrit par l'utilisateur seul) et ne sont jamais renvoyées
@@ -64,8 +69,13 @@ import zlib from 'node:zlib'
 type Obj = Record<string, unknown>
 
 const UA = 'Lumen/1.0 (assistant local)'
-/** Limites de lirePage. */
-export const LIMITES = { octets: 5 * 1024 * 1024, delaiMs: 15_000, redirections: 5, sortie: 12_000, liens: 20 }
+/**
+ * Limites de lirePage. sortie : caractères de texte par passage lu par le modèle (≈ 1 500 jetons ; avant : 12 000 d'un
+ * bloc) ; bloc : un bloc de code (ou le premier bloc du passage) qui dépasse est gardé entier jusque-là ; affichage : ce
+ * que montre l'interface (texte entier jusque-là) ; liens : liens donnés au modèle par passage ; liensAffiches : par
+ * l'interface.
+ */
+export const LIMITES = { octets: 5 * 1024 * 1024, delaiMs: 15_000, redirections: 5, sortie: 6000, bloc: 12_000, affichage: 40_000, liens: 15, liensAffiches: 50 }
 const DELAI_RECHERCHE_MS = 10_000
 const DELAI_SOURCE_MS = 8_000
 const GARDE_CACHE_MS = 10 * 60_000
@@ -966,8 +976,9 @@ export function fusionner(groupes: Resultat[][], max: number, mots: string[] = [
   return sortie
 }
 
+// Relu par le modèle après chaque recherche : court, même consigne que l'ancienne phrase (deux fois plus longue)
 const AVERTISSEMENT =
-  "Sources gratuites et sans compte (leur index web est bien plus petit que celui des grands moteurs) : si aucun résultat ne répond vraiment à la question, dis-le, lis une page avec web_fetch ou essaie une autre formulation, sans inventer."
+  "Sources gratuites à l'index limité : si rien ne répond vraiment à la question, dis-le, lis une page (web_fetch) ou reformule, sans inventer."
 
 export function formaterRecherche(r: Pick<ReponseRecherche, 'question' | 'resultats' | 'notes'>): string {
   const lignes = r.resultats.length ? [`Résultats pour « ${r.question} » :`] : [`Aucun résultat pour « ${r.question} ».`]
@@ -1126,9 +1137,18 @@ export type OptionsPage = {
   resoudre?: (hote: string) => Promise<IpResolue[]>
   /** Tests : fausses réponses. */
   transport?: Transport
+  /**
+   * Passage à lire (caractère du texte principal où commencer, 0 par défaut) : la suite d'une page longue. Avec start >
+   * 0, la page lue il y a moins de 10 min est reprise de la mémoire (pas retéléchargée).
+   */
+  start?: number
 }
 
-export type Lien = { url: string; texte: string }
+/**
+ * zone : où était le lien. « contenu » = dans le texte principal, « menu » = dans un menu, un en-tête, un pied de page, une
+ * barre latérale ou un bandeau (navigation répétée de page en page), « page » = ailleurs.
+ */
+export type Lien = { url: string; texte: string; zone?: 'contenu' | 'page' | 'menu' }
 export type Page = {
   ok: true
   /** Adresse finale, après redirections. */
@@ -1142,8 +1162,15 @@ export type Page = {
   type: string
   octets: number
   tronquee: boolean
-  /** Le texte que lit le modèle (titre, adresse, texte principal coupé à 12 000 caractères, 20 liens). */
+  /**
+   * Le texte que lit le modèle : titre, adresse, un passage du texte principal (≈ 6 000 caractères, coupé entre deux
+   * blocs, blocs de code entiers), les liens de ce passage, et la façon de lire la suite (start, sections suivantes).
+   */
   output: string
+  /** Ce qu'affiche l'interface quand c'est plus que `output` : le texte entier (40 000 caractères au plus) et les liens. */
+  complet?: string
+  /** Où commence la suite (start du passage suivant), null si le passage va jusqu'au bout. */
+  suite?: number | null
 }
 export type RaisonEchec = 'url' | 'adresse' | 'dns' | 'reseau' | 'statut' | 'robots' | 'type' | 'taille' | 'delai' | 'redirections'
 export type EchecPage = { ok: false; raison: RaisonEchec; output: string }
@@ -1331,6 +1358,14 @@ export async function lirePage(adresse: string, options: OptionsPage = {}): Prom
     return echec('url', `Adresse invalide : ${String(adresse ?? '').slice(0, 200)}`)
   }
   const demandee = u.href
+  const start = options.start === undefined ? undefined : Math.max(0, Math.floor(Number(options.start)) || 0)
+  // La suite d'une page lue il y a peu : reprise de la mémoire (les tests, avec leur faux transport, la contournent)
+  const enMemoire = start && !options.transport ? pagesLues.get(demandee) : undefined
+  if (enMemoire && Date.now() - enMemoire.a < GARDE_CACHE_MS) return pageLue(enMemoire.page, start)
+  const lue = (p: PageBrute): Page => {
+    if (!options.transport) retenirPage(demandee, p)
+    return pageLue(p, start)
+  }
   try {
     for (let saut = 0; saut <= LIMITES.redirections; saut++) {
       const refus = refusUrl(u)
@@ -1373,7 +1408,7 @@ export async function lirePage(adresse: string, options: OptionsPage = {}): Prom
       if (genre !== 'html' && !utf16 && corps.subarray(0, 2048).includes(0)) return echec('type', 'Contenu binaire : seules les pages HTML et le texte sont lus.')
       const brut = decoder(corps, typeComplet)
       const html = genre === 'html' || (genre === 'inconnu' && /^\s*(<!doctype html|<html|<head|<body|<meta|<title)/i.test(brut.slice(0, 1000)))
-      if (!html) return pageLue({ url: u.href, demandee, titre: '', description: '', langue: '', texte: brut.trim(), liens: [], type: type || 'text/plain', octets: corps.length, tronquee })
+      if (!html) return lue({ url: u.href, demandee, titre: '', description: '', langue: '', texte: brut.trim(), liens: [], type: type || 'text/plain', octets: corps.length, tronquee })
       const x = extraire(brut, u.href)
       // <meta http-equiv="refresh" content="0; url=…"> sur une page vide : une redirection de plus, revérifiée
       if (x.rafraichir && x.texte.length < 200 && saut < LIMITES.redirections) {
@@ -1385,7 +1420,7 @@ export async function lirePage(adresse: string, options: OptionsPage = {}): Prom
         }
       }
       if (TITRE_DEFI.test(x.titre) && x.texte.length < 600) return echec('robots', 'Ce site affiche une vérification anti-robots : Lumen ne la contourne pas. Ouvrez la page dans votre navigateur, ou cherchez une autre source.')
-      return pageLue({ url: u.href, demandee, titre: x.titre, description: x.description, langue: x.langue, texte: x.texte, liens: x.liens, type: type || 'text/html', octets: corps.length, tronquee })
+      return lue({ url: u.href, demandee, titre: x.titre, description: x.description, langue: x.langue, texte: x.texte, liens: x.liens, type: type || 'text/html', octets: corps.length, tronquee })
     }
     return echec('redirections', `Trop de redirections (plus de ${LIMITES.redirections}).`)
   } catch (e) {
@@ -1395,14 +1430,184 @@ export async function lirePage(adresse: string, options: OptionsPage = {}): Prom
   }
 }
 
-function pageLue(p: Omit<Page, 'ok' | 'output'>): Page {
-  const page = { ok: true as const, ...p, texte: p.texte.slice(0, 200_000), output: '' }
-  page.output = pageEnTexte(page)
-  return page
+/** La page telle qu'extraite, avant le choix d'un passage (gardée 10 min pour en lire la suite). */
+export type PageBrute = Omit<Page, 'ok' | 'output' | 'complet' | 'suite'>
+
+const pagesLues = new Map<string, { page: PageBrute; a: number }>()
+function retenirPage(cle: string, page: PageBrute) {
+  pagesLues.delete(cle)
+  pagesLues.set(cle, { page: { ...page, texte: page.texte.slice(0, 200_000) }, a: Date.now() })
+  // 20 pages au plus, aucune de plus de 10 min (les plus anciennes d'abord)
+  for (const [k, v] of pagesLues) {
+    if (pagesLues.size > 20 || Date.now() - v.a > GARDE_CACHE_MS) pagesLues.delete(k)
+    else break
+  }
 }
 
-/** Le texte que lit le modèle. */
-export function pageEnTexte(p: Omit<Page, 'ok' | 'output'>): string {
+function pageLue(p: PageBrute, start?: number): Page {
+  const brute = { ...p, texte: p.texte.slice(0, 200_000) }
+  const { output, complet, suite } = pageEnTexte(brute, start)
+  return { ok: true, ...brute, output, ...(complet !== output ? { complet } : {}), suite }
+}
+
+// ---------- lecture d'une page : le passage que lit le modèle
+
+export type Bloc = { debut: number; fin: number; code: boolean; titre: string; niveau: number }
+
+/** Clôture d'un bloc de code ouvert par `ligne` (« ```python » → « ``` »), '' si ce n'en est pas un. */
+const cloture = (ligne: string) => /^(`{3,}|~{3,})/.exec(ligne)?.[1] ?? ''
+
+/**
+ * Les blocs du texte rendu par `extraire` (séparés par une ligne vide, sauf dans un bloc de code ```), avec leurs titres
+ * (« ## Titre ») : on coupe la page entre deux blocs.
+ */
+export function blocsDe(texte: string): Bloc[] {
+  const blocs: Bloc[] = []
+  let pos = 0
+  let ferme = ''
+  let bloc: Bloc | null = null
+  for (const l of texte.split('\n')) {
+    const fin = pos + l.length
+    if (ferme) {
+      if (l.trimEnd() === ferme) ferme = ''
+    } else if (!l.trim()) {
+      if (bloc) blocs.push(bloc)
+      bloc = null
+    } else {
+      if (!bloc) {
+        const t = /^(#{1,6}) (.+)$/.exec(l)
+        bloc = { debut: pos, fin, code: false, titre: t ? t[2].trim() : '', niveau: t ? t[1].length : 0 }
+      }
+      ferme = cloture(l)
+      if (ferme && bloc.debut === pos) bloc.code = true
+    }
+    if (bloc) bloc.fin = fin
+    pos = fin + 1
+  }
+  if (bloc) blocs.push(bloc)
+  return blocs
+}
+
+export type Passage = {
+  debut: number
+  fin: number
+  /** start du passage suivant, null si celui-ci va jusqu'au bout. */
+  suite: number | null
+  /** Le passage commence au milieu d'un bloc de code : sa ligne d'ouverture (« ```python »), à remettre devant. */
+  ouvrir: string
+  /** Le passage s'arrête au milieu d'un bloc de code : la clôture à ajouter. */
+  fermer: string
+  blocs: Bloc[]
+}
+
+/**
+ * Le passage du texte qui commence à `start` : des blocs entiers jusqu'à `budget` caractères. Le premier bloc, et un
+ * bloc de code à cheval sur la limite, sont gardés entiers jusqu'à `maxBloc` caractères ; au-delà (ou un bloc unique
+ * énorme, comme un fichier texte), coupé à une fin de ligne, sinon de phrase ou de mot. petiteFin : s'il reste à
+ * peine plus d'un passage (un tiers de plus), tout est donné d'un coup.
+ */
+export function passage(texte: string, start: number, budget: number = LIMITES.sortie, maxBloc: number = LIMITES.bloc, petiteFin = true): Passage {
+  const blocs = blocsDe(texte)
+  const i = blocs.findIndex((b) => b.fin > start)
+  if (i < 0) return { debut: texte.length, fin: texte.length, suite: null, ouvrir: '', fermer: '', blocs }
+  const b = blocs[i]
+  // start au milieu d'un bloc (suite d'un bloc coupé, ou nombre donné à la main) : depuis le début de sa ligne
+  const debut = start <= b.debut ? b.debut : texte.lastIndexOf('\n', start - 1) + 1
+  const nl = texte.indexOf('\n', b.debut)
+  const ligneOuverture = b.code ? texte.slice(b.debut, nl < 0 ? texte.length : nl) : ''
+  const ouvrir = b.code && debut > b.debut ? ligneOuverture : ''
+  let fin = b.fin
+  let coupe = false
+  const dernier = blocs[blocs.length - 1]
+  if (petiteFin && dernier.fin - debut <= budget + budget / 3) {
+    // Il reste à peine plus qu'un passage : tout, plutôt qu'une petite suite à redemander
+    fin = dernier.fin
+  } else if (fin - debut > budget && (debut > b.debut || fin - debut > maxBloc)) {
+    const lim = debut + budget
+    const ligne = texte.lastIndexOf('\n', lim)
+    const phrase = texte.lastIndexOf('. ', lim)
+    const mot = texte.lastIndexOf(' ', lim)
+    fin = ligne > debut + budget / 2 ? ligne : phrase > debut + budget / 2 ? phrase + 1 : mot > debut + budget / 2 ? mot : lim
+    coupe = true
+  } else {
+    let j = i + 1
+    while (j < blocs.length && blocs[j].fin - debut <= budget) fin = blocs[j++].fin
+    if (j < blocs.length && blocs[j].code && blocs[j].fin - debut <= maxBloc) fin = blocs[j++].fin
+    // Pas de titre seul en fin de passage : il ouvre le suivant
+    while (j < blocs.length && j - 1 > i && blocs[j - 1].niveau) fin = blocs[--j - 1].fin
+  }
+  let suite: number | null = null
+  if (coupe) {
+    suite = fin
+    while (suite < texte.length && /\s/.test(texte[suite])) suite++
+    if (suite >= texte.length) suite = null
+  } else suite = blocs.find((x) => x.debut >= fin)?.debut ?? null
+  return { debut, fin, suite, ouvrir, fermer: coupe && b.code ? cloture(ligneOuverture) : '', blocs }
+}
+
+const URL_MAX_MODELE = 300
+
+/**
+ * Les liens donnés au modèle avec un passage : ceux du texte principal dont le texte apparaît dans ce passage (pas les
+ * menus, ni les liens sans texte, ni les adresses de plus de 300 caractères). Page presque sans texte (moins de 500
+ * caractères : accueil, liste, sommaire) : les autres liens aussi (20 au plus), ceux des menus seulement sous 200.
+ */
+function liensDuPassage(p: PageBrute, lu: string, premier: boolean): Lien[] {
+  const plat = lu.replace(/\s+/g, ' ')
+  // Le texte du lien, en mots entiers (« Map » ne se trouve pas dans « flatMap() »)
+  const present = (t: string) => {
+    let k = plat.indexOf(t)
+    while (k >= 0) {
+      if (!/[\p{L}\p{N}_]/u.test(plat[k - 1] ?? '') && !/[\p{L}\p{N}_]/u.test(plat[k + t.length] ?? '')) return true
+      k = plat.indexOf(t, k + 1)
+    }
+    return false
+  }
+  const vus = new Set<string>()
+  const choisis: Lien[] = []
+  const prendre = (l: Lien) => {
+    if (l.url.length > URL_MAX_MODELE || vus.has(l.url) || !l.texte.trim()) return
+    vus.add(l.url)
+    choisis.push(l)
+  }
+  for (const l of p.liens) {
+    if (choisis.length >= LIMITES.liens) break
+    const t = l.texte.replace(/…$/, '').trim()
+    if ((!l.zone || l.zone === 'contenu') && t.length >= 2 && present(t)) prendre(l)
+  }
+  if (premier && p.texte.length < 500)
+    for (const l of p.liens) {
+      if (choisis.length >= 20) break
+      if (l.zone !== 'menu' || p.texte.length < 200) prendre(l)
+    }
+  return choisis
+}
+
+const ligneLien = (l: Lien) => {
+  const t = l.texte.trim()
+  return !t || t === l.url || t === l.url.replace(/^https?:\/\//, '').replace(/\/$/, '') ? `- ${l.url}` : `- ${t} : ${l.url}`
+}
+
+/** Les sections après `suite` (titres « ## »), pour aller droit à la bonne : les niveaux les plus hauts, 10 au plus. */
+function sectionsSuivantes(blocs: Bloc[], suite: number): string {
+  const titres = blocs.filter((b) => b.niveau && b.debut >= suite)
+  if (!titres.length) return ''
+  const niveaux = [...new Set(titres.map((t) => t.niveau))].sort((a, b) => a - b)
+  let garde = niveaux[0]
+  for (const n of niveaux) if (titres.filter((t) => t.niveau <= n).length <= 10) garde = n
+  const choisis = titres.filter((t) => t.niveau <= garde)
+  const vus = choisis.slice(0, 10).map((t) => `« ${couper(t.titre, 80)} » (start=${t.debut})`)
+  return ` Sections suivantes : ${vus.join(' ; ')}${choisis.length > 10 ? ` ; … (${choisis.length - 10} de plus)` : ''}.`
+}
+
+/**
+ * Le texte que lit le modèle (`output`) pour le passage qui commence à `start`, et ce qu'affiche l'interface
+ * (`complet` : le texte entier depuis ce passage, 40 000 caractères au plus, et 50 liens). Sans `start` (lecteurs
+ * qui ne savent pas demander la suite : l'appli du téléphone, agent/distant.ts) : un seul passage de 12 000
+ * caractères au plus, comme avant, sans renvoi vers web_fetch.
+ */
+export function pageEnTexte(p: PageBrute, start?: number): { output: string; complet: string; suite: number | null } {
+  const parPassages = start !== undefined
   const hote = (() => {
     try {
       return new URL(p.url).hostname
@@ -1410,13 +1615,50 @@ export function pageEnTexte(p: Omit<Page, 'ok' | 'output'>): string {
       return p.url
     }
   })()
-  const parties = [`${p.titre || hote}\n${p.url}`]
-  if (p.description && p.texte.length < 400) parties.push(p.description)
-  parties.push(p.texte ? couper(p.texte, LIMITES.sortie) : "(Aucun texte lisible : la page est peut-être construite par JavaScript, que Lumen n'exécute pas.)")
-  if (p.tronquee) parties.push(`(Page coupée à ${LIMITES.octets / 1048576} Mo.)`)
-  const liens = p.liens.slice(0, LIMITES.liens)
-  if (liens.length) parties.push(`Liens (${liens.length} sur ${p.liens.length}) :\n${liens.map((l) => `- ${l.texte || '(sans texte)'} : ${l.url}`).join('\n')}`)
-  return parties.join('\n\n')
+  const tete = [`${p.titre || hote}\n${p.url}`]
+  if (p.description && p.texte.length < 400) tete.push(p.description)
+  const coupee = p.tronquee ? `(Page coupée à ${LIMITES.octets / 1048576} Mo.)` : ''
+  if (!p.texte) {
+    const vide = "(Aucun texte lisible : la page est peut-être construite par JavaScript, que Lumen n'exécute pas.)"
+    const liens = liensDuPassage(p, '', true)
+    const output = [...tete, vide, coupee, liens.length ? `Liens (${liens.length} sur ${p.liens.length}) :\n${liens.map(ligneLien).join('\n')}` : ''].filter(Boolean).join('\n\n')
+    return { output, complet: output, suite: null }
+  }
+  const x = parPassages ? passage(p.texte, start) : passage(p.texte, 0, LIMITES.bloc, LIMITES.bloc, false)
+  const total = p.texte.length
+  if (x.debut >= total) {
+    const output = [...tete, `(Rien après le caractère ${start ?? 0} : le texte de la page fait ${total} caractères.)`].join('\n\n')
+    return { output, complet: output, suite: null }
+  }
+  const lu = p.texte.slice(x.debut, x.fin)
+  const reprise = x.debut > 0 ? [`[Suite de la page, à partir du caractère ${x.debut} sur ${total}.]`] : []
+  const liens = liensDuPassage(p, lu, x.debut === 0)
+  const note =
+    x.suite === null
+      ? x.debut > 0 ? '[Fin de la page.]' : ''
+      : !parPassages
+        ? `(Texte coupé ici : ${total - x.fin} caractères de plus.)`
+        : `[Passage lu : caractères ${x.debut} à ${x.fin} sur ${total}. Suite : web_fetch avec la même adresse et start=${x.suite}.${sectionsSuivantes(x.blocs, x.suite)}]`
+  const output = [
+    ...tete,
+    ...reprise,
+    `${x.ouvrir ? `${x.ouvrir}\n` : ''}${lu}${x.fermer ? `\n${x.fermer}` : ''}`,
+    coupee,
+    liens.length ? `Liens de ce passage (${liens.length}) :\n${liens.map(ligneLien).join('\n')}` : '',
+    note,
+  ].filter(Boolean).join('\n\n')
+  // L'interface : tout le texte depuis ce passage, et les liens de toute la page (texte principal d'abord)
+  const affiche = p.texte.slice(x.debut, x.debut + LIMITES.affichage)
+  const reste = total - x.debut - affiche.length
+  const tous = p.liens.slice(0, LIMITES.liensAffiches)
+  const complet = [
+    ...tete,
+    ...reprise,
+    affiche + (reste > 0 ? `\n\n… (${nombre(reste)} caractères de plus, non affichés)` : ''),
+    coupee,
+    tous.length ? `Liens (${tous.length} sur ${p.liens.length}) :\n${tous.map((l) => `- ${l.texte || '(sans texte)'} : ${l.url}`).join('\n')}` : '',
+  ].filter(Boolean).join('\n\n')
+  return { output, complet, suite: x.suite }
 }
 
 // ---------- lecture d'une page : l'extracteur maison (titre, texte principal, liens)
@@ -1654,6 +1896,9 @@ function marquerEcartes(racine: Noeud, strict: boolean): Set<Noeud> {
     if (!ecarter && strict && !['#document', 'html', 'body', 'main', 'article'].includes(nom)) {
       const marque = `${a.class ?? ''} ${a.id ?? ''}`
       ecarter = A_ECARTER.test(marque) && !A_GARDER.test(marque)
+      // Renvois de Sphinx (<a class="reference internal">, documentation Python, Read the Docs) : des mots du texte, pas
+      // une liste de références
+      if (ecarter && (nom === 'a' || nom === 'code') && !A_ECARTER.test(marque.replace(/references?/gi, ''))) ecarter = false
     }
     if (ecarter) {
       ecartes.add(nd)
@@ -1735,13 +1980,64 @@ function contenuPrincipal(racine: Noeud, ecartes: Set<Noeud>, stats: Map<Noeud, 
 }
 
 const BOITES = new Set(['ul', 'ol', 'div', 'section', 'table', 'dl', 'form'])
+
+/**
+ * Un tableau de données (ou la boîte qui ne contient que lui) : des cellules d'en-tête <th>, ou au moins deux lignes de
+ * deux cellules. Gardé même s'il n'est fait que de liens (la table des convertisseurs de discord.py : des renvois).
+ */
+function tableauDeDonnees(nd: Noeud): boolean {
+  if (nd.nom !== 'table') {
+    const seuls = elements(nd)
+    return seuls.length === 1 && seuls[0].nom === 'table' && tableauDeDonnees(seuls[0])
+  }
+  let lignes = 0
+  const pile = elements(nd)
+  for (let k = 0; pile.length && k < 5000; k++) {
+    const x = pile.pop() as Noeud
+    if (x.nom === 'th') return true
+    if (x.nom === 'tr' && elements(x).filter((c) => c.nom === 'td').length >= 2 && ++lignes >= 2) return true
+    if (x.nom !== 'table' && x.nom !== 'tr') pile.push(...elements(x))
+    else if (x.nom === 'tr') pile.push(...elements(x).filter((c) => c.nom === 'th'))
+  }
+  return false
+}
 const SANS_TEXTE = new Set(['head', 'title', 'meta', 'link', 'base', 'img', 'br', 'hr', 'input', 'textarea'])
 
-/** Le texte des éléments choisis, mis en forme légère (titres « ## », listes « - », cellules « | »). */
+const LANGUES_CODE = [/\blanguage-([\w+#-]+)/i, /\blang-([\w+#-]+)/i, /\bhighlight-(?:source|text)-([\w+#-]+)/i, /\bhighlight-([\w+#-]+)/i, /\bbrush:\s*([\w+#-]+)/i]
+const SANS_LANGUE = /^(default|none|text|plain|plaintext|nohighlight|notranslate|source|text-plain)$/i
+
+/** Langage d'un bloc <pre> d'après ses classes, celles de son <code> ou de ses parents (Prism, Sphinx, GitHub, MDN). */
+function langageCode(pre: Noeud): string {
+  const marques = [pre.attrs.class, ...elements(pre).filter((e) => e.nom === 'code').map((e) => e.attrs.class), pre.parent?.attrs.class, pre.parent?.parent?.attrs.class]
+  for (const m of marques) {
+    if (!m) continue
+    for (const re of LANGUES_CODE) {
+      const l = re.exec(m)?.[1]
+      if (l && !SANS_LANGUE.test(l)) return l.toLowerCase()
+    }
+  }
+  return ''
+}
+
+/** Bloc de code entre ``` (ou plus de ` si le code en contient), avec son langage s'il est connu. */
+function blocDeCode(code: string, langage: string): string {
+  if (!code.trim()) return ''
+  let f = '```'
+  while (code.includes(f)) f += '`'
+  return `${f}${langage}\n${code}\n${f}`
+}
+
+/**
+ * Le texte des éléments choisis, mis en forme légère : titres « ## », listes « - », cellules « | », blocs de code entre
+ * ``` (gardés tels quels).
+ */
 function rendre(noeuds: Noeud[], ecartes: Set<Noeud>, stats: Map<Noeud, Stats>): string {
   const out: string[] = []
-  const blocs: string[] = []
+  const blocs: { code: string; langage: string }[] = []
   let dansPre = 0
+  // Dans une cellule de tableau, les paragraphes et boîtes (<td><p>…</p></td> de Sphinx) ne coupent pas la ligne
+  let cellule = 0
+  const saut = () => (cellule ? ' ' : '\n\n')
   const pile: (Noeud | string | { fin: Noeud })[] = [...noeuds].reverse()
   while (pile.length) {
     const x = pile.pop() as Noeud | string | { fin: Noeud }
@@ -1755,12 +2051,18 @@ function rendre(noeuds: Noeud[], ecartes: Set<Noeud>, stats: Map<Noeud, Stats>):
         dansPre--
         const debut = out.lastIndexOf('\u0001')
         const code = out.splice(debut).slice(1).join('')
-        blocs.push(code.replace(/^\n+|\s+$/g, ''))
-        out.push(`\n\n\u0002${blocs.length - 1}\u0002\n\n`)
+        // <pre> dans un <pre> : son texte reste dans le bloc qui l'entoure
+        if (dansPre) out.push(code)
+        else {
+          blocs.push({ code: code.replace(/^\n+|\s+$/g, ''), langage: langageCode(x.fin) })
+          out.push(`\n\n\u0002${blocs.length - 1}\u0002\n\n`)
+        }
       } else if (nom === 'td' || nom === 'th') {
-        /* cellule : rien, la suivante ajoute « | » */
-      } else if (nom === 'li' || nom === 'tr' || nom === 'dt' || nom === 'dd') out.push('\n')
-      else if (BLOCS.has(nom) || /^h[1-6]$/.test(nom)) out.push('\n\n')
+        cellule-- // rien d'autre : la cellule suivante ajoute « | »
+      } else if (nom === 'li' || nom === 'dt' || nom === 'dd') out.push('\n')
+      else if (nom === 'tr' || nom === 'thead' || nom === 'tbody' || nom === 'tfoot') {
+        /* ligne : la suivante commence par un saut de ligne, sans ligne vide entre les deux (le tableau reste un bloc) */
+      } else if (BLOCS.has(nom) || /^h[1-6]$/.test(nom)) out.push(saut())
       continue
     }
     const nd = x
@@ -1775,20 +2077,25 @@ function rendre(noeuds: Noeud[], ecartes: Set<Noeud>, stats: Map<Noeud, Stats>):
       continue
     }
     if (SANS_TEXTE.has(nom)) continue
-    // Boîtes faites surtout de liens (« Lire aussi », sommaires, menus restés là) : laissées de côté
+    // Boîtes faites surtout de liens (« Lire aussi », sommaires, menus restés là) : laissées de côté, sauf les tableaux
+    // de données (la table des convertisseurs de discord.py n'est faite que de renvois)
     const s = stats.get(nd)
-    if (BOITES.has(nom) && s && s.long > 0 && s.liens / s.long > 0.5 && !dansPre) continue
-    if (/^h[1-6]$/.test(nom)) out.push(`\n\n${'#'.repeat(Number(nom[1]))} `)
+    if (BOITES.has(nom) && s && s.long > 0 && s.liens / s.long > 0.5 && !dansPre && !tableauDeDonnees(nd)) continue
+    if (/^h[1-6]$/.test(nom)) out.push(cellule ? ' ' : `\n\n${'#'.repeat(Number(nom[1]))} `)
     else if (nom === 'li') out.push('\n- ')
     else if (nom === 'tr' || nom === 'dt') out.push('\n')
+    else if (nom === 'thead' || nom === 'tbody' || nom === 'tfoot') {
+      /* rien : les lignes suivent */
+    }
     else if (nom === 'dd') out.push('\n  ')
     else if (nom === 'td' || nom === 'th') {
+      cellule++
       const freres = nd.parent ? elements(nd.parent) : []
       if (freres.indexOf(nd) > 0) out.push(' | ')
     } else if (nom === 'pre') {
       dansPre++
       out.push('\u0001')
-    } else if (BLOCS.has(nom)) out.push('\n\n')
+    } else if (BLOCS.has(nom)) out.push(saut())
     pile.push({ fin: nd })
     for (let k = nd.enfants.length - 1; k >= 0; k--) pile.push(nd.enfants[k])
   }
@@ -1800,7 +2107,17 @@ function rendre(noeuds: Noeud[], ecartes: Set<Noeud>, stats: Map<Noeud, Stats>):
     .replace(/^- *$/gm, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
-    .replace(/\u0002(\d+)\u0002/g, (_m, k: string) => blocs[Number(k)] ?? '')
+    // Les blocs de code, tels quels (lignes vides comprises) ; un bloc vide ne laisse pas de trou
+    .replace(/\n*\u0002(\d+)\u0002\n*/g, (_m, k: string) => {
+      const b = blocs[Number(k)]
+      const code = b ? blocDeCode(b.code, b.langage) : ''
+      return code ? `\n\n${code}\n\n` : '\n\n'
+    })
+    // Étiquette de langage affichée juste avant le bloc (« js » chez MDN, « Python » ailleurs) : déjà sur la ligne ```
+    .replace(/(^|\n)([\w+#.-]{1,15})\n\n(`{3,})([\w+#.-]+)\n/g, (m, a: string, etiquette: string, f: string, langage: string) =>
+      etiquette.toLowerCase() === langage ? `${a}${f}${langage}\n` : m,
+    )
+    .trim()
 }
 
 export type Extraction = { titre: string; description: string; langue: string; texte: string; liens: Lien[]; rafraichir: string | null }
@@ -1849,38 +2166,52 @@ export function extraire(html: string, url: string): Extraction {
   // gardés seulement s'ils donnent nettement plus de texte (une page courte reste propre)
   let texte = ''
   let contenu: Noeud[] = []
-  const garder = (t: string, c: Noeud[]) => {
+  let ecartesContenu = new Set<Noeud>()
+  let ecartesStricts = new Set<Noeud>()
+  const garder = (t: string, c: Noeud[], e: Set<Noeud>) => {
     if (!texte || t.length > texte.length * 1.5 + 100) {
       texte = t
       contenu = c
+      ecartesContenu = e
     }
   }
   for (const strict of [true, false]) {
     const ecartes = marquerEcartes(racine, strict)
+    if (strict) ecartesStricts = ecartes
     const stats = calculerStats(racine, ecartes)
     const c = contenuPrincipal(racine, ecartes, stats)
-    garder(rendre(c, ecartes, stats), c)
+    garder(rendre(c, ecartes, stats), c, ecartes)
     if (texte.length >= 250) break
     if (!strict) {
       const corps = elements(racine).flatMap((e) => (e.nom === 'html' ? elements(e) : [e])).filter((e) => e.nom === 'body')
       const tout = corps.length ? corps : [racine]
-      garder(rendre(tout, ecartes, stats), tout)
+      garder(rendre(tout, ecartes, stats), tout, ecartes)
     }
   }
-  // Liens : ceux du contenu principal d'abord, puis les autres ; http(s) seulement, sans ancre, sans doublon
+  // Liens : ceux du contenu principal d'abord, puis le reste de la page, puis les menus, en-têtes, pieds de page et
+  // bandeaux (zone « menu ») ; http(s) seulement, sans ancre, sans doublon
   const dansContenu = new Set<Noeud>()
   for (const c of contenu) {
     const p: Noeud[] = [c]
     while (p.length) {
       const nd = p.pop() as Noeud
       if (nd.nom === 'a') dansContenu.add(nd)
-      for (const e of elements(nd)) p.push(e)
+      for (const e of elements(nd)) if (!ecartesContenu.has(e)) p.push(e)
     }
   }
+  const dansMenu = new Set<Noeud>()
+  const pileMenu: [Noeud, boolean][] = [[racine, false]]
+  while (pileMenu.length) {
+    const [nd, menu] = pileMenu.pop() as [Noeud, boolean]
+    const m = menu || ecartesStricts.has(nd)
+    if (m && nd.nom === 'a') dansMenu.add(nd)
+    for (const e of elements(nd)) pileMenu.push([e, m])
+  }
+  const zone = (nd: Noeud): 'contenu' | 'page' | 'menu' => (dansContenu.has(nd) ? 'contenu' : dansMenu.has(nd) ? 'menu' : 'page')
   const page = url.replace(/#.*$/, '')
   const vus = new Set<string>()
   const liens: Lien[] = []
-  for (const nd of [...ancres.filter((x) => dansContenu.has(x)), ...ancres.filter((x) => !dansContenu.has(x))]) {
+  for (const nd of [...ancres.filter((x) => zone(x) === 'contenu'), ...ancres.filter((x) => zone(x) === 'page'), ...ancres.filter((x) => zone(x) === 'menu')]) {
     const href = nd.attrs.href.trim()
     if (!href || href.startsWith('#') || /^(javascript|mailto|tel|data|blob):/i.test(href)) continue
     let cible: URL
@@ -1893,7 +2224,7 @@ export function extraire(html: string, url: string): Extraction {
     cible.hash = ''
     if (cible.href === page || vus.has(cible.href)) continue
     vus.add(cible.href)
-    liens.push({ url: cible.href, texte: couper(texteDe(nd) || nd.attrs.title || nd.attrs['aria-label'] || '', 120) })
+    liens.push({ url: cible.href, texte: couper(texteDe(nd) || nd.attrs.title || nd.attrs['aria-label'] || '', 120), zone: zone(nd) })
     if (liens.length >= 200) break
   }
   const choisi = espaces(meta['og:title'] || titre || h1)
@@ -1933,7 +2264,7 @@ export async function routeWeb(req: IncomingMessage, res: ServerResponse, send: 
     }
     if (u.pathname === '/agent/web/fetch' && req.method === 'POST') {
       const b = objet(await readBody(req))
-      return send(res, 200, await lirePage(String(b.url ?? ''), { signal: ctl.signal }))
+      return send(res, 200, await lirePage(String(b.url ?? ''), { signal: ctl.signal, start: Number(b.start) || 0 }))
     }
     if (u.pathname === '/agent/web/reglages') {
       if (req.method === 'GET') return send(res, 200, await reglagesWeb())

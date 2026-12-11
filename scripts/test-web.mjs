@@ -584,7 +584,7 @@ async function lecture() {
     verifier('liens du reste de la page aussi', urls.includes('https://exemple.fr/') && urls.includes('https://exemple.fr/blog') && urls.includes('https://autre.fr/pub'), urls.join(' '))
     verifier('ni mailto, ni javascript, ni ancre, ni doublon', !urls.some((u) => /^(mailto|javascript)/.test(u) || u.includes('#')) && urls.filter((u) => u === 'https://exemple.fr/dossier/page-liee.html').length === 1)
     const page = await w.lirePage('https://public.exemple.fr/article', { transport: fauxTransport(() => ({ corps: PAGE })).transport, resoudre: fauxDns })
-    verifier('lirePage : texte pour le modèle (titre, adresse, texte, liens)', page.ok && page.output.startsWith("L'article & son titre\nhttps://public.exemple.fr/article\n\n") && /Liens \(\d+ sur \d+\) :\n- référence interne : https:\/\/exemple\.fr\/dossier\/page-liee\.html/.test(page.output), page.output?.slice(0, 300))
+    verifier('lirePage : texte pour le modèle (titre, adresse, texte, liens)', page.ok && page.output.startsWith("L'article & son titre\nhttps://public.exemple.fr/article\n\n") && /Liens de ce passage \(\d+\) :\n- référence interne : https:\/\/exemple\.fr\/dossier\/page-liee\.html/.test(page.output), page.output?.slice(0, 300))
 
     const refs = Array.from({ length: 60 }, (_, i) => `<li id="cite_note-${i}">Insee, « Populations légales », ${2000 + i}, p. ${i}, consulté le 1er janvier, en ligne, archivé.</li>`).join('')
     const wiki = `<html><body><div id="content"><h1>Mulhouse</h1><div class="mw-parser-output"><div class="bandeau-portail">Portail de l'Alsace</div>
@@ -719,6 +719,148 @@ async function lecture() {
     } finally {
       serveur.close()
     }
+  }
+
+  await passages()
+}
+
+// ---------- ce que lit le modèle : texte utile, blocs de code, passages, liens
+
+/** Page de documentation longue : sections, paragraphes, blocs de code (dont un plus long que la limite d'un passage). */
+function docLongue({ sections = 12, grosCode = 0 } = {}) {
+  const para = (s, k) => `<p>Section ${s}, paragraphe ${k} : la commande se règle avec ses paramètres, et chaque paramètre a un rôle précis, une valeur par défaut et des exemples d’usage dans le reste de la page.</p>`
+  let corps = ''
+  for (let s = 1; s <= sections; s++) {
+    corps += `<h2>Partie ${s}</h2>${para(s, 1)}${para(s, 2)}`
+    corps += `<div class="highlight-python3"><div class="highlight"><pre>def partie_${s}():\n\n\n    return ${s}  # deux lignes vides gardées</pre></div></div>`
+    corps += `<h3>Détail ${s}</h3>${para(s, 3)}<p>Voir <a class="reference internal" href="api.html#partie${s}"><code class="xref"><span class="pre">Partie${s}</span></code></a> pour la suite.</p>`
+    if (s === 4 && grosCode) corps += `<pre class="language-js">${Array.from({ length: grosCode }, (_, i) => `const ligne${i} = ${i} // commentaire assez long pour remplir`).join('\n')}</pre>`
+  }
+  return `<html><head><title>Doc</title></head><body><header><nav><a href="/">Accueil</a> <a href="/api">API</a></nav></header>
+<div class="sidebar"><a href="/autre">Autre page du menu</a></div><main><article><h1>Doc</h1>${corps}</article></main>
+<footer><a href="/mentions">Mentions légales</a></footer></body></html>`
+}
+
+/** Toute la page, passage après passage (comme le modèle avec start) : sorties et passages. */
+function parcourir(p) {
+  const sorties = []
+  let start = 0
+  for (let k = 0; k < 60; k++) {
+    const r = w.pageEnTexte(p, start)
+    sorties.push({ start, ...r, x: w.passage(p.texte, start) })
+    if (r.suite === null || r.suite <= start) break
+    start = r.suite
+  }
+  return sorties
+}
+const pageDe = (html, url = 'https://doc.exemple.fr/guide.html') => {
+  const x = w.extraire(html, url)
+  return { url, demandee: url, titre: x.titre, description: x.description, langue: x.langue, texte: x.texte, liens: x.liens, type: 'text/html', octets: html.length, tronquee: false }
+}
+const fencesEquilibrees = (s) => (s.match(/^`{3,}/gm) ?? []).length % 2 === 0
+
+async function passages() {
+  console.log('\n17. Texte utile : renvois Sphinx, blocs de code entre ```, étiquettes de langage, zones des liens')
+  {
+    const sphinx = w.extraire('<main><p>Une commande a toujours au moins un paramètre, ctx, qui est le <a class="reference internal" href="api.html#ctx"><code class="xref py"><span class="pre">Context</span></code></a> de l’appel, et se déclare avec <a class="reference internal" href="api.html#cmd"><code><span class="pre">Bot.command()</span></code></a> comme décorateur.</p><div class="table-wrapper"><table><tbody><tr><td><p>Classe</p></td><td><p>Convertisseur</p></td></tr>' +
+        ['Member', 'User', 'Role'].map((c) => `<tr><td><p><a class="reference internal" href="a.html#${c}"><code>${c}</code></a></p></td><td><p><a class="reference internal" href="b.html#${c}"><code>${c}Converter</code></a></p></td></tr>`).join('') +
+        '</tbody></table></div></main>', 'https://d.exemple.fr/')
+    verifier('renvois de Sphinx (<a class="reference internal">) gardés dans le texte', sphinx.texte.includes('qui est le Context de l’appel') && sphinx.texte.includes('avec Bot.command() comme'), sphinx.texte)
+    verifier('tableau fait de renvois (Sphinx, <td><p>) : gardé, une ligne par rangée', sphinx.texte.includes('Classe | Convertisseur\nMember | MemberConverter\nUser | UserConverter\nRole | RoleConverter'), JSON.stringify(sphinx.texte))
+    const code = w.extraire('<article><p>Un exemple de code assez long pour être le contenu principal, avec des virgules, des mots, et encore des mots.</p><div class="highlight-python3 notranslate"><div class="highlight"><pre>def f():\n\n\n    return 1</pre></div></div><div class="code-example"><div class="example-header"><span>js</span></div><pre class="brush: js notranslate">const a = 1;</pre></div><pre>md = """\n```\nbloc\n```\n"""</pre></article>', 'https://d.exemple.fr/')
+    verifier('bloc de code entre ``` avec son langage (Sphinx), lignes vides gardées', code.texte.includes('```python3\ndef f():\n\n\n    return 1\n```'), JSON.stringify(code.texte))
+    verifier('étiquette « js » affichée avant le bloc (MDN) : sur la ligne ``` seulement', code.texte.includes('```js\nconst a = 1;\n```') && !/(^|\n)js\n/.test(code.texte), JSON.stringify(code.texte))
+    verifier('code qui contient ``` : clôture plus longue', code.texte.includes('````\nmd = """\n```\nbloc\n```\n"""\n````'), JSON.stringify(code.texte))
+    const x = w.extraire(PAGE, 'https://exemple.fr/dossier/article.html')
+    const zone = (u) => x.liens.find((l) => l.url === u)?.zone
+    verifier('zones des liens : texte principal, menus (nav, barre latérale, pied de page)', zone('https://exemple.fr/dossier/page-liee.html') === 'contenu' && zone('https://exemple.fr/') === 'menu' && zone('https://autre.fr/pub') === 'menu', JSON.stringify(x.liens))
+    verifier('ordre des liens : texte principal, puis reste de la page, puis menus', x.liens.findIndex((l) => l.zone === 'menu') > x.liens.findIndex((l) => l.zone === 'contenu') && !x.liens.some((l, i) => i > 0 && l.zone === 'contenu' && x.liens[i - 1].zone !== 'contenu'))
+  }
+
+  console.log('\n18. Passages pour le modèle (start), sections suivantes, liens du passage, interface complète')
+  {
+    const p = pageDe(docLongue({ sections: 20 }))
+    const tout = parcourir(p)
+    const premier = tout[0]
+    verifier(`page longue (${p.texte.length} car.) : lue en ${tout.length} passages`, p.texte.length > 9000 && tout.length >= 2, String(p.texte.length))
+    verifier('premier passage : ≈ 6 000 caractères de texte au plus', premier.x.fin - premier.x.debut <= w.LIMITES.sortie, `${premier.x.fin - premier.x.debut}`)
+    verifier('fin du passage : start de la suite, avec la même adresse', new RegExp(`Suite : web_fetch avec la même adresse et start=${premier.suite}\\.`).test(premier.output), premier.output.slice(-400))
+    const sections = /Sections suivantes : (.+)\]$/.exec(premier.output)?.[1] ?? ''
+    const m = /« Partie (\d+) » \(start=(\d+)\)/.exec(sections)
+    verifier('sections suivantes avec leur start (titres « ## » d’abord)', !!m && p.texte.slice(Number(m[2])).startsWith(`## Partie ${m[1]}`) && !sections.includes('Détail'), sections.slice(0, 300))
+    const couvert = tout.map((s) => p.texte.slice(s.x.debut, s.x.fin)).join('\n\n')
+    verifier('tous les passages ensemble : tout le texte, sans trou ni doublon', couvert.replace(/\s+/g, '') === p.texte.replace(/\s+/g, ''))
+    verifier('aucun passage ne coupe un bloc de code (``` équilibrés)', tout.every((s) => fencesEquilibrees(s.output)))
+    verifier('aucun passage ne finit sur un titre seul', tout.every((s) => s.suite === null || !/\n#{1,6} [^\n]+$/.test(p.texte.slice(s.x.debut, s.x.fin))))
+    const suite = tout[1]
+    verifier('passage suivant : « Suite de la page, à partir du caractère … »', suite.output.includes(`[Suite de la page, à partir du caractère ${suite.x.debut} sur ${p.texte.length}.]`))
+    verifier('dernier passage : « Fin de la page », sans start', tout.at(-1).suite === null && tout.at(-1).output.endsWith('[Fin de la page.]'))
+    verifier('start au-delà du texte : dit clairement', w.pageEnTexte(p, p.texte.length + 50).output.includes('Rien après le caractère'))
+    verifier('ni menus, ni pied de page dans le texte', !/Accueil|Mentions légales|Autre page du menu/.test(p.texte))
+
+    const liensPremier = premier.output.split('Liens de ce passage')[1] ?? ''
+    verifier('liens du passage : ceux du texte lu (renvois Sphinx), pas les menus', /Partie1 : https:\/\/doc\.exemple\.fr\/api\.html/.test(liensPremier) && !/Accueil|Mentions|Autre page/.test(premier.output), liensPremier.slice(0, 300))
+    verifier('liens du passage : pas ceux des passages suivants', !liensPremier.includes(`Partie${m?.[1] ?? 99} :`) || Number(m?.[2]) < premier.x.fin, liensPremier)
+    verifier('interface : texte entier et tous les liens (menus compris)', premier.complet.includes(p.texte.slice(-200)) && premier.complet.includes('Mentions légales') && premier.complet.includes(`Liens (${p.liens.length} sur ${p.liens.length})`))
+
+    // Bloc de code plus long qu'un passage : gardé entier jusqu'à 12 000 caractères
+    const q = pageDe(docLongue({ sections: 8, grosCode: 120 }))
+    const gros = q.texte.indexOf('```js')
+    const tq = parcourir(q)
+    const avecGros = tq.find((s) => s.x.debut <= gros && s.x.fin > gros)
+    verifier(`bloc de code de ${q.texte.indexOf('```', gros + 5) - gros} car. (plus long qu’un passage) : gardé entier`, !!avecGros && p.texte !== q.texte && /```js\n[\s\S]*ligne119[^\n]*\n```/.test(avecGros.output) && fencesEquilibrees(avecGros.output))
+    // Plus de 12 000 caractères : coupé à une fin de ligne, clôturé, et rouvert au passage suivant
+    const r = pageDe(docLongue({ sections: 6, grosCode: 400 }))
+    const tr = parcourir(r)
+    const coupe = tr.find((s) => s.x.fermer)
+    const reprise = coupe && tr[tr.indexOf(coupe) + 1]
+    verifier('bloc de code énorme : coupé à une fin de ligne et clôturé (```)', !!coupe && coupe.output.includes('```js') && fencesEquilibrees(coupe.output) && /commentaire assez long pour remplir\n```/.test(coupe.output), coupe?.output.slice(-300))
+    verifier('… et rouvert au passage suivant (```js)', !!reprise && reprise.output.includes('[Suite de la page') && /\]\n\n```js\nconst ligne\d+/.test(reprise.output) && fencesEquilibrees(reprise.output), reprise?.output.slice(0, 300))
+    verifier('… sans rien perdre', tr.map((s) => r.texte.slice(s.x.debut, s.x.fin)).join('\n').replace(/\s+/g, '') === r.texte.replace(/\s+/g, ''))
+
+    // Fichier texte d'un seul bloc (pas de ligne vide) : coupé à une fin de ligne
+    const lignes = Array.from({ length: 600 }, (_, i) => `ligne ${i} du fichier texte, sans ligne vide entre elles`).join('\n')
+    const t = { url: 'https://t.exemple.fr/a.txt', demandee: 'https://t.exemple.fr/a.txt', titre: '', description: '', langue: '', texte: lignes, liens: [], type: 'text/plain', octets: lignes.length, tronquee: false }
+    const tt = parcourir(t)
+    verifier(`fichier texte d’un seul bloc (${lignes.length} car.) : passages coupés aux fins de ligne`, tt.length > 3 && tt.every((s) => s.suite === null || /sans ligne vide entre elles$/.test(t.texte.slice(s.x.debut, s.x.fin))) && tt.map((s) => t.texte.slice(s.x.debut, s.x.fin)).join('\n') === lignes)
+    // Il reste à peine plus qu'un passage : tout d'un coup
+    const court = pageDe(docLongue({ sections: 10 }))
+    verifier(`page de ${court.texte.length} car. (moins de 8 000) : un seul passage, sans renvoi`, court.texte.length > w.LIMITES.sortie && court.texte.length <= w.LIMITES.sortie * 4 / 3 && parcourir(court).length === 1 && !w.pageEnTexte(court, 0).output.includes('start='), String(court.texte.length))
+
+    // Sans start (appli du téléphone, agent/distant.ts) : un seul passage de 12 000 caractères, sans renvoi vers web_fetch
+    const d = w.pageEnTexte(pageDe(docLongue({ sections: 30 })))
+    verifier('sans start : 12 000 caractères d’un bloc, sans renvoi vers web_fetch', !d.output.includes('web_fetch') && d.output.includes('(Texte coupé ici :') && fencesEquilibrees(d.output) && d.output.length > 10_000, d.output.slice(-200))
+
+    // Liens donnés au modèle
+    const longue = 'https://l.exemple.fr/?' + 'x'.repeat(400)
+    const html = `<main><article><p>Lisez <a href="https://a.exemple.fr/guide">le guide complet</a>, le <a href="${longue}">rapport détaillé</a> et <a href="https://b.exemple.fr/"><img src="logo.png"></a> la page https://c.exemple.fr/doc indiquée par <a href="https://c.exemple.fr/doc">https://c.exemple.fr/doc</a>, avec des mots, des virgules, encore des mots pour faire un vrai paragraphe de contenu.</p><p>Un autre paragraphe, assez long lui aussi, pour que ce bloc soit bien le texte principal de la page, avec des virgules.</p><p>Encore un, pour la forme, avec quelques mots de plus, et une <a href="https://d.exemple.fr/map">Map</a> mentionnée.</p></article></main><nav><a href="https://e.exemple.fr/">le guide complet du menu</a></nav>`
+    const lp = pageDe(html, 'https://z.exemple.fr/')
+    const o = w.pageEnTexte(lp, 0).output
+    verifier('lien du texte : « texte : adresse »', o.includes('- le guide complet : https://a.exemple.fr/guide'))
+    verifier('adresse de plus de 300 caractères : pas pour le modèle (l’interface la garde)', !o.includes(longue) && w.pageEnTexte(lp, 0).complet.includes(longue))
+    verifier('lien sans texte (image) : pas pour le modèle', !o.includes('https://b.exemple.fr/'))
+    verifier('texte = adresse : écrite une fois', o.includes('\n- https://c.exemple.fr/doc') && !o.includes('https://c.exemple.fr/doc : https://c.exemple.fr/doc'))
+    verifier('lien de menu : pas pour le modèle', !o.includes('https://e.exemple.fr/'))
+    const mots = pageDe(`<main><article><p>Utilisez flatMap() pour aplatir le résultat, avec des virgules, des mots, et encore des mots pour faire un paragraphe.</p>${'<p>Le reste du texte, assez long, avec des virgules, pour que ce soit le contenu principal de la page.</p>'.repeat(6)}<p>Voir <a href="https://m.exemple.fr/flat">flatMap()</a> ici.</p></article><aside><a href="https://m.exemple.fr/map">Map</a></aside></main>`, 'https://m.exemple.fr/')
+    verifier('texte du lien cherché en mots entiers (« Map » n’est pas dans « flatMap() »)', !w.pageEnTexte({ ...mots, liens: [...mots.liens, { url: 'https://m.exemple.fr/map2', texte: 'Map', zone: 'contenu' }] }, 0).output.includes('map2'))
+    // Page presque sans texte (accueil, liste) : les autres liens aussi, les menus seulement si le texte est quasi vide
+    const accueil = pageDe(`<main><h1>Accueil</h1><p>Bienvenue sur le site d’information de la ville : les dernières nouvelles, les rendez-vous de la semaine, les travaux en cours, les horaires des services et des équipements, et les démarches en ligne.</p><p>Retrouvez ci-dessous les articles récents, classés du plus récent au plus ancien, avec leur date et leur rubrique.</p></main><div class="liste">${Array.from({ length: 30 }, (_, i) => `<div class="carte"><a href="https://s.exemple.fr/article-${i}">Article numéro ${i}</a></div>`).join('')}</div><nav><a href="https://s.exemple.fr/menu">Menu du site</a></nav>`, 'https://s.exemple.fr/')
+    const oa = w.pageEnTexte(accueil, 0).output
+    verifier(`page presque sans texte (${accueil.texte.length} car.) : 20 liens de la page, pas le menu`, accueil.texte.length >= 200 && accueil.texte.length < 500 && (oa.match(/\n- /g) ?? []).length === 20 && oa.includes('Article numéro 0') && !oa.includes('Menu du site'), oa.slice(-400))
+    const vide = pageDe(`<main><h1>Accueil</h1></main><div class="liste">${Array.from({ length: 3 }, (_, i) => `<div class="carte"><a href="https://s.exemple.fr/article-${i}">Article numéro ${i}</a></div>`).join('')}</div><nav><a href="https://s.exemple.fr/menu">Menu du site</a></nav>`, 'https://s.exemple.fr/')
+    verifier(`page quasi vide (${vide.texte.length} car.) : les liens du menu aussi`, w.pageEnTexte(vide, 0).output.includes('Menu du site'))
+  }
+
+  console.log('\n19. lirePage avec start, et complet pour l’interface')
+  {
+    const html = docLongue({ sections: 14 })
+    const t = fauxTransport(() => ({ corps: html }))
+    const a = await w.lirePage('https://public.exemple.fr/doc', { transport: t.transport, resoudre: fauxDns, start: 0 })
+    verifier('lirePage(start=0) : premier passage, suite donnée, complet pour l’interface', a.ok && typeof a.suite === 'number' && a.output.includes(`start=${a.suite}`) && a.complet.length > a.output.length, a.output?.slice(-200))
+    const b = await w.lirePage('https://public.exemple.fr/doc', { transport: t.transport, resoudre: fauxDns, start: a.suite })
+    verifier('lirePage(start=suite) : le passage suivant', b.ok && b.output.includes(`[Suite de la page, à partir du caractère ${a.suite}`) && !b.output.includes('## Partie 1\n'), b.output?.slice(0, 300))
+    const c = await w.lirePage('https://public.exemple.fr/doc', { transport: fauxTransport(() => ({ corps: docLongue({ sections: 30 }) })).transport, resoudre: fauxDns })
+    verifier('lirePage sans start : un bloc de 12 000 caractères, comme avant', c.ok && !c.output.includes('web_fetch') && c.suite !== null)
   }
 }
 
