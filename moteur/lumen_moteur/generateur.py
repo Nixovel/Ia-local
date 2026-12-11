@@ -62,6 +62,18 @@ Générateur : relie le modèle au serveur (protocole Generateur de serveur.py).
     du modèle qui le suit, et l'état revient à celui du dernier jeton gardé (Architecture.retenir). Un seul choix
     (choisir) est fait par jeton écrit, comme sans MTP : la sortie est la même avec et sans MTP, en mode déterministe
     comme avec échantillonnage (même graine).
+  - Brouillon par copie du contexte (décembre 2026, copie.py ; docs/mlx-et-ssd.md § 15) : avec la tête MTP et une
+    architecture qui le permet (brouillon_copie : vérification exacte, qwen4exp sur MLX), quand les derniers jetons écrits
+    se retrouvent plus tôt dans la conversation (un fichier recopié, l'« old_string » d'un edit_file), leur suite est
+    proposée telle quelle (jusqu'à copie.K_MAX jetons, sans étape de brouillon) si son espérance de jetons par seconde
+    (acceptation suivie par classe d'accord, temps de vérification mesurés) bat celle de la tête et du jeton seul. Même
+    vérification, même choix des jetons : la sortie ne change pas. Coupé par défaut (LUMEN_COPIE=1 l'active) : sur
+    Flash-Next, la tête MTP accepte déjà 92 à 99 % sur du code recopié, et chaque jeton vérifié de plus lit ses experts
+    sur le SSD ; la copie n'a été plus rapide dans aucun des cas mesurés (§ 15).
+  - Réglage de mémoire « auto » (décembre 2026, pression.py) : le modèle reste en econome ; un fil relève la mémoire du
+    Mac et prête à l'arène des experts un bonus (Architecture.regler_bonus) quand elle est vraiment libre (une minute de
+    relevés favorables, au calme), jusqu'à l'arène du mode rapide ; dès que la pression monte, le bonus est rendu,
+    entre deux jetons si une réponse est en cours. Contexte, instantanés et réserve de tampons restent ceux d'econome.
   - Jetons imposés (plafond de réflexion, « Répondre directement » : serveur.py) : generer(…, injection=f) appelle f()
     entre deux jetons, là où le dernier jeton rendu n'est pas encore lu par l'état ; s'il rend des jetons, ils sont lus
     d'un coup avec ce dernier (comme un petit morceau de prompt, la tête MTP suit), rendus tels quels, puis le choix
@@ -81,6 +93,9 @@ import numpy as np
 from .architectures import Architecture, Etat, LectureInterrompue
 from .cache_disque import Abandon, CacheDisque
 from .contexte import reservation
+from .copie import K_MAX as COPIE_MAX
+from .copie import Copie, ReglageCopie
+from . import pression
 from .serveur import Echantillonnage
 from .speculation import Reglage, accepter
 from .speculation import choisir as choisir_jeton
@@ -106,6 +121,7 @@ DELAI_ECRITURE = 2.0   # secondes de calme (aucune requête) avant d'écrire sur
 DELAI_JALON = 0.5      # … ou un socle, ou un état qui ouvre une nouvelle tranche de ESPACEMENT_JALONS jetons (un jalon :
                        # écrit même entre deux étapes de l'agent, pendant que l'outil tourne)
 ARRET_MAX = 12.0       # secondes au plus pour finir les écritures à l'arrêt (Lumen attend 20 s avant SIGKILL)
+DELAI_AUTO = 3.0       # réglage « auto » : secondes de calme (aucune requête) avant d'agrandir l'arène
 EN_ATTENTE_MAX = 2     # états de conversation en attente d'écriture (une autre conversation chasse la plus ancienne)
 SOCLES_A_PREPARER = 4  # socles périmés relus en fond au démarrage (LUMEN_CACHE_PREPARER ; 0 : aucun)
 DELAI_PREPARATION = 0.5    # secondes de calme avant une lecture de fond
@@ -190,6 +206,12 @@ class GenerateurLumen:
             raise ValueError(f"mtp = « {mtp} » : auto ou non")
         self.mtp_actif = mtp == "auto"                  # « non » : jamais de brouillon, même si la tête est chargée
         self.reglage = Reglage()                        # n automatique et statistiques du MTP (lot M1)
+        # Brouillon par copie du contexte (copie.py, décembre 2026) : COUPÉ par défaut (jamais plus rapide que la tête MTP
+        # sur Flash-Next, mesuré : docs/mlx-et-ssd.md § 15) ; LUMEN_COPIE=1 l'active ; l'architecture doit le permettre
+        # (brouillon_copie : vérification exacte, qwen4exp sur MLX)
+        self.copie_active = os.environ.get("LUMEN_COPIE", "0").strip().lower() in ("1", "oui", "true")
+        self.reglage_copie = ReglageCopie()
+        self._copie: Copie | None = None                # index des n-grammes de la dernière requête
         self.chemin_modele = modele.chemin
         self.reutilises = 0
         self.debut_reponse = debut_reponse              # frontière de message (Analyseur.debut_reponse) : on garde
@@ -220,6 +242,9 @@ class GenerateurLumen:
         self._ecrivain: threading.Thread | None = None
         self._arret = False
         self._limite_arret = float("inf")
+        self._auto: pression.Arbitre | None = None      # réglage « auto » (demarrer_auto) ; None : mode fixe
+        self._fil_auto: threading.Thread | None = None
+        self._bonus_voulu: float | None = None          # descente demandée, faite entre deux jetons (_bonus_en_cours)
 
     # ---------- contexte automatique (contexte.py, --contexte auto de __main__)
 
@@ -245,20 +270,130 @@ class GenerateurLumen:
     def changer_memoire(self, memoire: str) -> dict:
         """Change le réglage de mémoire du modèle sans le recharger ; garde les instantanés les plus récents
         (2 en « econome », 4 en « rapide ») : une conversation en cours reprend sans relire son prompt. À appeler
-        entre deux générations (le serveur tient son verrou ; une lecture de fond cède la place)."""
-        self._entrer()
-        try:
-            self._fin = None                             # la fin de la dernière réponse : libérée tout de suite
-            sortie = self.modele.changer_memoire(memoire)
-            self._recalculer_contexte(memoire)
-            self.max_instantanes = getattr(self.modele, "instantanes", INSTANTANES)
-            del self._instantanes[self.max_instantanes:]
-            self._borner_octets()
-        finally:
-            self._sortir(generation=False)
+        entre deux générations (le serveur tient son verrou ; une lecture de fond cède la place).
+        « auto » : le réglage econome, puis l'arène grandit quand le Mac a de la mémoire libre (demarrer_auto)."""
+        auto = memoire == "auto"
+        self.arreter_auto()
+        base = "econome" if auto else memoire
+        sortie: dict = {"deja": True}
+        if getattr(self.modele, "memoire", None) != base or getattr(self.modele, "bonus_gio", 0.0):
+            self._entrer()
+            try:
+                self._fin = None                         # la fin de la dernière réponse : libérée tout de suite
+                sortie = self.modele.changer_memoire(base)
+                self._recalculer_contexte(base)
+                self.max_instantanes = getattr(self.modele, "instantanes", INSTANTANES)
+                del self._instantanes[self.max_instantanes:]
+                self._borner_octets()
+            finally:
+                self._sortir(generation=False)
+        if auto:
+            sortie["auto"] = self.demarrer_auto()
         sortie["instantanes"] = len(self._instantanes)
         sortie["contexte"] = self.contexte
         return sortie
+
+    # ---------- réglage « auto » (pression.py) : l'arène des experts grandit quand la mémoire du Mac est libre
+
+    @property
+    def memoire_reglee(self) -> str | None:
+        """« auto » si ce réglage est en place, sinon None (le mode du modèle fait foi)."""
+        return "auto" if self._auto is not None else None
+
+    def demarrer_auto(self) -> bool:
+        """Passe en réglage « auto » (le modèle doit être en econome) : un fil relève la mémoire du Mac (pression.py)
+        et règle le bonus d'arène (Architecture.regler_bonus). Sans relevé possible (autre système) ou sans arène
+        réglable (autres architectures, PC), le réglage reste celui d'econome. Rend vrai si le fil tourne."""
+        self.arreter_auto()
+        regler = getattr(self.modele, "regler_bonus", None)
+        nominal = getattr(self.modele, "budget_nominal", None)
+        self._auto = pression.Arbitre(0.0, pression.lire_reglages())
+        if not callable(regler) or not callable(nominal) or getattr(self.modele, "memoire", None) != "econome" \
+                or pression.releve() is None:
+            self._auto.raison = "pas de relevé de la mémoire ou d'arène réglable ici : réglage econome"
+            return False
+        base = float(nominal()) - float(getattr(self.modele, "bonus_gio", 0.0) or 0.0)
+        self._auto.bonus_max = max(0.0, round(float(nominal("rapide")) - base, 3))
+        arbitre = self._auto
+        self._fil_auto = threading.Thread(target=self._surveiller, args=(arbitre,), daemon=True, name="memoire-auto")
+        self._fil_auto.start()
+        self.journal(f"mémoire auto : arène de {base:g} à {base + arbitre.bonus_max:g} Gio selon la mémoire libre du Mac")
+        return True
+
+    def arreter_auto(self) -> None:
+        """Quitte le réglage « auto » : le fil s'arrête, le bonus est rendu (sous le verrou du calcul)."""
+        arbitre, self._auto, self._bonus_voulu = self._auto, None, None
+        with self._cond:
+            self._cond.notify_all()
+        if arbitre is not None and arbitre.bonus > 0:
+            self._entrer()
+            try:
+                self._appliquer_bonus(arbitre, 0.0, "réglage changé")
+            finally:
+                self._sortir(generation=False)
+
+    def etat_auto(self) -> dict | None:
+        """Ce que /props annonce du réglage « auto » (lumen_memoire_auto), ou None hors de ce réglage."""
+        a = self._auto
+        if a is None:
+            return None
+        return {**a.resume(), "actif": self._fil_auto is not None and self._fil_auto.is_alive(),
+                "arene_gio": float(getattr(self.modele, "budget_experts_gio", 0.0) or 0.0)}
+
+    def _appliquer_bonus(self, arbitre, bonus: float, raison: str = "") -> None:
+        """(verrou du calcul tenu) Met le bonus d'arène en place ; un échec laisse celui d'avant."""
+        try:
+            self.modele.regler_bonus(bonus)
+        except Exception as x:                           # mémoire refusée, etc. : on garde l'arène d'avant
+            self.journal(f"mémoire auto : bonus {bonus:g} Gio refusé ({x})")
+            arbitre.historique.clear()
+            return
+        avant = arbitre.bonus
+        arbitre.appliquer(bonus)
+        if self._bonus_voulu == bonus:
+            self._bonus_voulu = None
+        self.journal(f"mémoire auto : bonus {avant:g} → {bonus:g} Gio ({raison or arbitre.raison})")
+
+    def _surveiller(self, arbitre) -> None:
+        """Fil « memoire-auto » : un relevé toutes les PERIODE_S (PERIODE_BONUS_S avec un bonus) ; une montée attend le
+        calme (DELAI_AUTO sans requête), une descente se fait dès que possible : tout de suite si aucune réponse
+        n'est en cours, sinon entre deux jetons de la réponse (_generer)."""
+        while True:
+            with self._cond:
+                if self._arret or self._auto is not arbitre:
+                    return
+            r = pression.releve()
+            if r is not None:
+                voulu, urgent = arbitre.decider(r)
+                if voulu != arbitre.bonus:
+                    if urgent or voulu < arbitre.bonus:
+                        self._bonus_voulu = voulu        # appliqué entre deux jetons si une réponse est en cours
+                    pret = False
+                    with self._cond:
+                        if self._auto is arbitre and not self._arret:
+                            pret = (not self._en_generation and self._en_file == 0) if voulu < arbitre.bonus \
+                                else self._calme(DELAI_AUTO)
+                    if pret:
+                        self._entrer()
+                        try:
+                            if self._auto is arbitre and voulu != arbitre.bonus:
+                                self._appliquer_bonus(arbitre, voulu)
+                        finally:
+                            self._sortir(generation=False)
+            with self._cond:
+                if self._arret or self._auto is not arbitre:
+                    return
+                self._cond.wait(pression.PERIODE_BONUS_S if arbitre.bonus > 0 else pression.PERIODE_S)
+
+    def _bonus_en_cours(self) -> None:
+        """(pendant une réponse, verrou tenu) Une descente demandée par le fil « memoire-auto » : faite tout de suite."""
+        voulu, arbitre = self._bonus_voulu, self._auto
+        if voulu is None or arbitre is None:
+            return
+        if voulu < arbitre.bonus:
+            self._appliquer_bonus(arbitre, voulu)
+        else:
+            self._bonus_voulu = None
 
     # ---------- décodage spéculatif (lot M1)
 
@@ -276,7 +411,21 @@ class GenerateurLumen:
                 "couches": int(getattr(tete, "nb_couches", 0) or 0) if tete is not None else 0,
                 "raison": "" if tete is not None else str(getattr(self.modele, "mtp_raison", "") or "pas de tête MTP"),
                 "brouillon": f"automatique, {self.reglage.n_min} à {self.reglage.n_max} jetons (0 s'il ne paie pas)",
-                **self.reglage.resume()}
+                **self.reglage.resume(),
+                "copie": {"active": self._copie_possible(), **self.reglage_copie.resume()}}
+
+    def _copie_possible(self) -> bool:
+        return self.copie_active and bool(getattr(self.modele, "brouillon_copie", False))
+
+    def _index_copie(self, ids: list[int]) -> Copie:
+        """L'index des n-grammes du prompt : prolongé si le prompt commence par la suite déjà indexée (requête suivante
+        d'une conversation), sinon refait (≈ 10 ms pour 16 000 jetons)."""
+        c = self._copie
+        if c is None or len(c.ids) > len(ids) or ids[: len(c.ids)] != c.ids:
+            c = Copie()
+        c.ajouter(ids[len(c.ids):])
+        self._copie = c
+        return c
 
     # ---------- verrou du calcul
 
@@ -693,6 +842,8 @@ class GenerateurLumen:
 
     def _generer(self, ids, max_jetons, ech, arret, images, injection, socle_demande) -> Iterator[int]:
         t0 = time.perf_counter()
+        if self._bonus_voulu is not None:
+            self._bonus_en_cours()
         images = list(images or [])
         etat = self._reprendre(ids, images)
         self.reutilises = etat.longueur
@@ -791,6 +942,10 @@ class GenerateurLumen:
         if tete is not None:
             reg.debut_requete()                           # temps remesurés à chaque requête (speculation.py)
         avant = (reg.proposes, reg.acceptes)
+        # Brouillon par copie (copie.py) : avec la tête MTP (même vérification exacte), si l'architecture le permet
+        index_copie = self._index_copie(ids) if tete is not None and self._copie_possible() else None
+        rc = self.reglage_copie
+        avant_copie = (rc.proposes, rc.acceptes)
         capacite = min(self.contexte, int(getattr(self.modele, "capacite_max", 0) or self.contexte))
         fin_naturelle = False
         try:
@@ -805,6 +960,8 @@ class GenerateurLumen:
                 while True:                               # suivant : choisi, pas encore lu par etat
                     n += 1
                     fin_naturelle = suivant in arret      # (le serveur s'arrête au jeton d'arrêt : noté avant)
+                    if index_copie is not None:
+                        index_copie.ajouter((suivant,))
                     yield suivant
                     if suivant in arret or n >= max_jetons:
                         return
@@ -820,21 +977,36 @@ class GenerateurLumen:
                         fin_naturelle = False
                         for t in forces:
                             n += 1
+                            if index_copie is not None:
+                                index_copie.ajouter((t,))
                             yield t
                         impose = True
                         break
+                    if self._bonus_voulu is not None:
+                        self._bonus_en_cours()          # réglage « auto » : la mémoire du Mac manque, l'arène rend
                     if reserve is not None and reserve < self.contexte and etat.longueur + MARGE_RESERVE >= reserve:
                         # La réponse arrive au bout de la place réservée : un bloc de plus. Entre deux jetons, rien ne lit
                         # l'arène ; elle ne fait ici que de la place (sous la pression du plafond), jamais l'inverse.
                         # L'instantané de ce prompt est déjà pris : compté dans les octets gardés (jetons_prompt 0)
                         reserve = self._reserver(reservation(etat.longueur, max_jetons - n, self.contexte), 0, 0,
                                                  agrandir=False)
-                    k = 0 if tete is None else min(reg.choisir(getattr(ech, "brouillon", None)), max_jetons - n - 1,
-                                                   capacite - etat.longueur - 2)
-                    if k < 1:
-                        break
+                    limite = min(max_jetons - n - 1, capacite - etat.longueur - 2)
+                    if getattr(ech, "brouillon", None) is not None:
+                        limite = min(limite, int(ech.brouillon))
+                    accord, kc = 0, 0
+                    if index_copie is not None and limite >= 1:
+                        # Une suite déjà vue se recopie ? Proposée si elle rapporte plus que la tête (ou le jeton seul)
+                        suite, accord = index_copie.chercher(min(COPIE_MAX, limite))
+                        if suite:
+                            kc = rc.choisir(accord, len(suite), reg.temps_verif, reg.debit(limite), limite)
                     ta = time.perf_counter()
-                    brouillon = tete.proposer(etat, suivant, k)
+                    if kc >= 1:
+                        brouillon = suite[:kc]
+                    else:
+                        k = 0 if tete is None else min(reg.choisir(getattr(ech, "brouillon", None)), limite)
+                        if k < 1:
+                            break
+                        brouillon = tete.proposer(etat, suivant, k)
                     tb = time.perf_counter()
                     if not brouillon:
                         break
@@ -847,10 +1019,17 @@ class GenerateurLumen:
                     chauffe = bool(getattr(self.modele, "chauffe", False))      # graphe rejoué tracé : pas une mesure
                     acceptes, suivant = accepter(lv, brouillon, ech, rng)
                     self.modele.retenir(etat, 1 + len(acceptes))
-                    reg.noter(len(brouillon), len(acceptes), tb - ta, tc - tb, mesure=not chauffe)
+                    if kc >= 1:
+                        rc.noter(accord, len(brouillon), len(acceptes))
+                        if not chauffe:
+                            reg.noter_verif(len(brouillon) + 1, tc - tb)
+                    else:
+                        reg.noter(len(brouillon), len(acceptes), tb - ta, tc - tb, mesure=not chauffe)
                     for t in acceptes:
                         n += 1
                         fin_naturelle = t in arret
+                        if index_copie is not None:
+                            index_copie.ajouter((t,))
                         yield t
                         if t in arret or n >= max_jetons:
                             return
@@ -875,6 +1054,9 @@ class GenerateurLumen:
                 if reg.proposes > avant[0]:
                     p, a = reg.proposes - avant[0], reg.acceptes - avant[1]
                     mtp = f" (MTP : {a}/{p} jetons de brouillon acceptés, {100 * a / p:.0f} %)"
+                if rc.proposes > avant_copie[0]:
+                    p, a = rc.proposes - avant_copie[0], rc.acceptes - avant_copie[1]
+                    mtp += f" (copie : {a}/{p} jetons acceptés)"
                 self.journal(f"réponse : {n} jetons, {(n - 1) / dt:.1f} jetons/s{mtp}")
 
 

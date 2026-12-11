@@ -93,6 +93,14 @@ SEUIL_TOUT = 2048              # à partir de ce nombre de jetons, l'union d'une
 GROUPE_MOE = 4096              # experts autres que Q2_0 : jetons calculés ensemble par le MoE d'une couche
 ADOPTES = 8                    # derniers jetons du prompt dont on garde les experts en cache
 DENSE = 1 << 40                # budget de l'indexeur « illimité » : attention dense quelle que soit la longueur
+SEUIL_KV8 = 4096               # K et V des couches QSA sur 8 bits au-delà de cette position (blocs/qsa.py ; LUMEN_KV8 :
+                               # un autre seuil, 0 : jamais) ; seulement avec l'indexeur (Flash-Next : au-delà de 2 050
+                               # jetons, un jeton n'en lit que 2 051). Mesuré (docs/mlx-et-ssd.md § 15) : écarts de
+                               # logits à 11 000 et 16 000 jetons au niveau de ceux de deux découpages du même prompt en
+                               # float16 ; l'arène d'econome ne rétrécit plus qu'à ≈ 25 000 jetons au lieu de ≈ 16 500
+ECONOMIE_KV8 = 2 * 2 * (256 * 2 - (256 + 2 * (256 // 64) * 2))
+                               # = 960 o épargnés par position et par cache QSA : K et V, 2 têtes de 256, chacune 512 o en
+                               # float16 → 256 o de codes et 4 groupes × (échelle, décalage) float16 = 272 o
 PAS_ROPE = 4096                # palier de la table des positions M-RoPE (Etat.rope), en jetons
 
 
@@ -120,7 +128,10 @@ class Etat:
         calculé par la requête suivante, servie par un autre fil. On les évalue donc avant de rendre la main."""
         sortie = [self.ple.hist]
         for c in self.couches:
-            for nom in ("conv", "S", "K", "V", "k_brut", "K_blocs"):
+            if isinstance(c, CacheQSA):
+                sortie.extend(c.tableaux())
+                continue
+            for nom in ("conv", "S"):
                 a = getattr(c, nom, None)
                 if isinstance(a, mx.array):
                     sortie.append(a)
@@ -161,6 +172,9 @@ class Modele:
         self.lecture_avance = LectureAvance(self)
         mode = MODES_MEMOIRE[memoire]
         self.instantanes = mode["instantanes"]                         # instantanés de conversation (generateur.py)
+        # Réglage « auto » (pression.py, generateur.py) : Gio d'arène en plus de celle du mode, quand le Mac a de la
+        # mémoire vraiment libre ; le plafond du mode (arène élastique) grandit d'autant
+        self.bonus_gio = 0.0
         self.chemin = chemin
         # Mémoire « câblée » : sans elle, macOS peut compresser ou sortir de la RAM des pages de l'arène des experts
         # et des poids, que la puce doit alors remettre en place à chaque envoi de calcul (mesuré : 130 → 84 ms par
@@ -197,6 +211,7 @@ class Modele:
         self.budgets = [None if (l < len(ratios) and ratios[l] > 0) or not ratios else DENSE
                         for l in range(self.nb_couches)]
         self.k = int(m.get(f"{arch}.expert_used_count", 10))
+        self.seuil_kv8 = seuil_kv8(self.budgets, types=self.types)
         if budget_experts_gio is None:
             budget_experts_gio = self.budget_nominal(memoire)
         self.budget_experts_gio = budget_experts_gio
@@ -233,14 +248,39 @@ class Modele:
         if memoire not in MODES_MEMOIRE:
             raise ValueError(f"réglage de mémoire « {memoire} » inconnu (rapide ou econome)")
         mode = MODES_MEMOIRE[memoire]
-        budget = self.budget_nominal(memoire)
         chemin = self.chemin_profil()
         profil = np.load(chemin) if chemin.exists() else None
+        self.bonus_gio = 0.0                                               # un réglage manuel annule le bonus d'auto
+        budget = self.budget_nominal(memoire)
         mx.set_cache_limit(mode["pool"])
         sortie = self.experts.redimensionner(budget, profil)
         mx.clear_cache()
         self.memoire, self.instantanes, self.budget_experts_gio = memoire, mode["instantanes"], budget
         return {"memoire": memoire, "budget_experts_gio": budget, **sortie}
+
+    def regler_bonus(self, bonus_gio: float, journal=print) -> dict | None:
+        """Réglage « auto » (generateur.py, pression.py) : l'arène des experts prend `bonus_gio` Gio de plus que celle du
+        mode (econome), ou les rend. Une arène réduite par un long contexte garde sa réduction (le plafond du mode grandit
+        du même bonus : contexte.arene_cible). Aucun calcul ne doit être en cours (verrou du générateur ; entre deux
+        jetons, mx.synchronize). Rend ce qui a été fait, ou None (rien à faire)."""
+        bonus = max(0.0, float(bonus_gio))
+        if bonus == self.bonus_gio:
+            return None
+        avant = float(self.budget_experts_gio)
+        reduction = max(0.0, self.budget_nominal() - avant)                 # rendue à un long contexte
+        self.bonus_gio = bonus
+        cible = round(max(self.plancher_arene(), self.budget_nominal() - reduction), 3)
+        if cible == avant:
+            return None
+        t0 = time.perf_counter()
+        mx.synchronize()
+        chemin = self.chemin_profil()
+        sortie = self.experts.redimensionner(cible, np.load(chemin) if chemin.exists() else None)
+        mx.clear_cache()
+        self.budget_experts_gio = cible
+        journal(f"mémoire auto : arène des experts {avant:g} → {cible:g} Gio en {time.perf_counter() - t0:.1f} s "
+                f"(bonus {bonus:g} Gio)")
+        return {"avant_gio": avant, "apres_gio": cible, "bonus_gio": bonus, **sortie}
 
     # ---------- contexte long : arène des experts élastique (contexte.py, décembre 2026)
 
@@ -253,9 +293,10 @@ class Modele:
 
     def budget_nominal(self, memoire: str | None = None) -> float:
         """Taille de l'arène des experts d'un mode (Gio), celle d'une conversation courte (moins reserve_gio : tête
-        MTP)."""
+        MTP) ; pour le mode en place, plus le bonus du réglage « auto » (bonus_gio)."""
         base = budget_par_defaut(self.gguf, self.nb_couches, MODES_MEMOIRE[memoire or self.memoire]["experts_gio"])
-        return round(base - getattr(self, "reserve_gio", 0.0), 3)
+        bonus = getattr(self, "bonus_gio", 0.0) if memoire in (None, self.memoire) else 0.0
+        return round(base - getattr(self, "reserve_gio", 0.0) + bonus, 3)
 
     def plancher_arene(self) -> float:
         """Taille la plus petite de l'arène (Gio) : PLANCHER_EXPERTS de sa taille nominale, mais jamais sous ce qu'il
@@ -264,7 +305,7 @@ class Modele:
         d'≈ 50 (journal de Lumen du 08/12/2026, arène réduite à 4,25 Gio en econome)."""
         from .contexte import PLANCHER_EXPERTS
         nominal = self.budget_nominal()
-        plancher = nominal * PLANCHER_EXPERTS
+        plancher = (nominal - getattr(self, "bonus_gio", 0.0)) * PLANCHER_EXPERTS
         seuil = getattr(self.experts, "budget_min_zones_gio", None)
         if callable(seuil) and nominal >= seuil():
             plancher = max(plancher, seuil())
@@ -292,8 +333,12 @@ class Modele:
             return None
         from . import contexte as C
         actuel = float(self.budget_experts_gio)
-        cible = C.arene_cible(plafond=e["plafonds"][self.memoire], base=e["base"], pool=e["pool"],
-                              par_jeton=e["par_jeton"], fixes=e["fixes"], jetons=int(jetons),
+        # K et V sur 8 bits au-delà du seuil (blocs/qsa.py) : la place d'un jeton, en moyenne sur la conversation
+        n_ref = max(int(jetons), int(jetons_prompt), 1)
+        par_jeton = e["par_jeton"] - self.octets_kv8(n_ref) // n_ref if hasattr(self, "types") else e["par_jeton"]
+        cible = C.arene_cible(plafond=e["plafonds"][self.memoire] + int(getattr(self, "bonus_gio", 0.0) * C.GIO),
+                              base=e["base"], pool=e["pool"],
+                              par_jeton=par_jeton, fixes=e["fixes"], jetons=int(jetons),
                               jetons_prompt=int(jetons_prompt), octets_gardes=int(octets_gardes),
                               budget_instantanes=budget_instantanes,
                               a_lire=int(jetons_prompt if a_lire is None else a_lire),
@@ -317,7 +362,16 @@ class Modele:
         """Ce qui change les nombres d'un état pour les mêmes jetons (en plus du fichier et des sources du moteur)."""
         from .blocs import qsa as _qsa
         mtp = f"|mtp={self.mtp.chemin.rsplit('/', 1)[-1]}" if self.mtp is not None else ""
-        return f"qwen4exp-mlx|blocs={_qsa.BLOCS_MAX}|kv={_qsa.DTYPE_KV}|budgets={self.budgets}{mtp}"
+        kv8 = "" if getattr(self, "seuil_kv8", None) is None else f"|kv8>={self.seuil_kv8}"
+        return f"qwen4exp-mlx|blocs={_qsa.BLOCS_MAX}|kv={_qsa.DTYPE_KV}{kv8}|budgets={self.budgets}{mtp}"
+
+    def octets_kv8(self, jetons: int) -> int:
+        """Octets que les K et V sur 8 bits épargnent à une conversation de `jetons` jetons (couches QSA et tête MTP)."""
+        S = getattr(self, "seuil_kv8", None)
+        if S is None or jetons <= S:
+            return 0
+        caches = sum(1 for t in self.types if t == "qsa") + (1 if getattr(self, "mtp", None) is not None else 0)
+        return (int(jetons) - S) * caches * ECONOMIE_KV8
 
     def exporter_etat(self, etat: Etat, numpy: bool = True) -> tuple[dict, dict]:
         """(tableaux NumPy, description) d'un état SANS image, pour le disque : états GDN tels quels, caches QSA
@@ -334,9 +388,8 @@ class Modele:
             else:
                 n = c.longueur
                 if n and c.K is not None:
-                    tableaux[f"{l}.K"], tableaux[f"{l}.V"] = c.K[:, :, :n], c.V[:, :, :n]
-                    tableaux[f"{l}.k_brut"], tableaux[f"{l}.K_blocs"] = c.k_brut[:n], c.K_blocs[: c.n_blocs]
-                couches.append({"type": "qsa", "longueur": n, "n_blocs": c.n_blocs})
+                    _exporter_qsa(c, f"{l}.", tableaux)
+                couches.append({"type": "qsa", "longueur": n, "n_blocs": c.n_blocs, "seuil": c.seuil})
         tableaux["ple.hist"] = etat.ple.hist
         mtp = None
         if etat.mtp is not None and self.mtp is not None and etat.mtp.h is not None:
@@ -345,14 +398,13 @@ class Modele:
             self.mtp.ecrire_attente(em)
             n = em.cache.longueur
             if n and em.cache.K is not None:
-                tableaux["mtp.K"], tableaux["mtp.V"] = em.cache.K[:, :, :n], em.cache.V[:, :, :n]
-                tableaux["mtp.k_brut"], tableaux["mtp.K_blocs"] = em.cache.k_brut[:n], em.cache.K_blocs[: em.cache.n_blocs]
+                _exporter_qsa(em.cache, "mtp.", tableaux)
             tableaux["mtp.h"] = em.h
-            mtp = {"longueur": n, "n_blocs": em.cache.n_blocs}
+            mtp = {"longueur": n, "n_blocs": em.cache.n_blocs, "seuil": em.cache.seuil}
         mx.eval(list(tableaux.values()), *etat.tableaux())   # rien de paresseux ne reste attaché au flux de ce fil
         sortie = {}
         for k, v in tableaux.items():
-            if v.dtype not in (mx.float16, mx.float32):
+            if v.dtype not in (mx.float16, mx.float32, mx.uint32):
                 raise ValueError(f"{k} : type {v.dtype} non prévu sur le disque")
             sortie[k] = np.array(v) if numpy else v
         meta = {"longueur": etat.longueur, "couches": couches,
@@ -373,24 +425,14 @@ class Modele:
             if c["type"] == "gdn":
                 couches.append(EtatGDN(mx.array(tableaux[f"{l}.conv"]), mx.array(tableaux[f"{l}.S"])))
                 continue
-            q = CacheQSA.nouveau()
-            if c["longueur"]:
-                q.K, q.V = mx.array(tableaux[f"{l}.K"]), mx.array(tableaux[f"{l}.V"])
-                q.k_brut, q.K_blocs = mx.array(tableaux[f"{l}.k_brut"]), mx.array(tableaux[f"{l}.K_blocs"])
-            q._longueur, q.n_blocs = int(c["longueur"]), int(c["n_blocs"])
-            couches.append(q)
+            couches.append(_importer_qsa(c, f"{l}.", tableaux))
         ple = EtatPLE.nouveau(self.canaux)
         ple.derniers = [None if d < 0 else int(d) for d in meta["ple"]]
         ple.hist = mx.array(tableaux["ple.hist"])
         etat = Etat(couches, ple, int(meta["longueur"]))
         if meta.get("mtp") is not None and self.mtp is not None and "mtp.h" in tableaux:
             from .architectures.qwen4exp_mtp import EtatMTP
-            q = CacheQSA.nouveau()
-            if meta["mtp"]["longueur"]:
-                q.K, q.V = mx.array(tableaux["mtp.K"]), mx.array(tableaux["mtp.V"])
-                q.k_brut, q.K_blocs = mx.array(tableaux["mtp.k_brut"]), mx.array(tableaux["mtp.K_blocs"])
-            q._longueur, q.n_blocs = int(meta["mtp"]["longueur"]), int(meta["mtp"]["n_blocs"])
-            etat.mtp = EtatMTP(q, mx.array(tableaux["mtp.h"]))
+            etat.mtp = EtatMTP(_importer_qsa(meta["mtp"], "mtp.", tableaux), mx.array(tableaux["mtp.h"]))
         mx.eval(etat.tableaux())
         return etat
 
@@ -402,7 +444,8 @@ class Modele:
         return chemin_profil(self.chemin)
 
     def etat_neuf(self) -> Etat:
-        couches = [EtatGDN.nouveau(*self.tetes_gdn) if t == "gdn" else CacheQSA.nouveau() for t in self.types]
+        couches = [EtatGDN.nouveau(*self.tetes_gdn) if t == "gdn" else CacheQSA(getattr(self, "seuil_kv8", None))
+                   for t in self.types]
         return Etat(couches, EtatPLE.nouveau(self.canaux))
 
     def _positions(self, etat: Etat, T: int, images) -> tuple[np.ndarray | None, list]:
@@ -801,6 +844,46 @@ class Modele:
         y = (gdn(xin, p, etat.couches[l]) if self.types[l] == "gdn"
              else qsa(xin, p, etat.couches[l], blocs_max=self.budgets[l], rope=rope))
         return combiner_mix(Rc, inj, y, p["hc_ffn_norm"], p["hc_ffn_down"], p["hc_ffn_up"], p["hc_ffn_inject"])
+
+
+def seuil_kv8(budgets: list, env=None, types: list | None = None) -> int | None:
+    """Seuil des K et V sur 8 bits (SEUIL_KV8, LUMEN_KV8 : un nombre de jetons, 0 ou « non » : jamais), ou None : jamais
+    sans indexeur (une couche dense lirait tout le cache à chaque jeton : CYBER-FROST) ou sans mx.quantize. Arrondi au
+    palier du cache (blocs/qsa.PAS), au moins 4 096 (l'attention dense, jusqu'à 2 050 jetons, ne voit que du float16)."""
+    import os
+    from .blocs import qsa as _qsa
+    v = str((os.environ if env is None else env).get("LUMEN_KV8", "") or "").strip().lower()
+    if v in ("0", "non", "false", "off"):
+        return None
+    try:
+        seuil = int(v) if v else SEUIL_KV8
+    except ValueError:
+        seuil = SEUIL_KV8
+    qsa = [b for b, t in zip(budgets, types or ["qsa"] * len(budgets)) if t == "qsa"]   # (les GDN n'ont pas de K, V)
+    if not qsa or any(b == DENSE for b in qsa) or not hasattr(mx, "quantize"):
+        return None
+    return max(4096, -(-seuil // _qsa.PAS) * _qsa.PAS)
+
+
+def _exporter_qsa(c: CacheQSA, prefixe: str, tableaux: dict) -> None:
+    """Les tableaux d'un cache QSA coupés à sa longueur (float16 sous le seuil, codes et échelles 8 bits au-delà)."""
+    n = c.longueur
+    n16 = n if c.seuil is None else min(n, c.seuil)
+    tableaux[prefixe + "K"], tableaux[prefixe + "V"] = c.K[:, :, :n16], c.V[:, :, :n16]
+    tableaux[prefixe + "k_brut"], tableaux[prefixe + "K_blocs"] = c.k_brut[:n], c.K_blocs[: c.n_blocs]
+    if c.seuil is not None and n > c.seuil:
+        for nom in CacheQSA.HUIT_BITS:
+            tableaux[prefixe + nom] = getattr(c, nom)[:, :, : n - c.seuil]
+
+
+def _importer_qsa(meta: dict, prefixe: str, tableaux: dict) -> CacheQSA:
+    q = CacheQSA(meta.get("seuil"))
+    if meta["longueur"]:
+        for nom in ("K", "V", "k_brut", "K_blocs") + CacheQSA.HUIT_BITS:
+            if prefixe + nom in tableaux:
+                setattr(q, nom, mx.array(tableaux[prefixe + nom]))
+    q._longueur, q.n_blocs = int(meta["longueur"]), int(meta["n_blocs"])
+    return q
 
 
 def budget_par_defaut(g, nb_couches: int, base: float = 14.0) -> float:

@@ -268,7 +268,7 @@ class CacheDisque:
         # Disposition : en-tête, jetons, tableaux, chacun aligné ; l'en-tête connaît toutes les places d'avance
         liste = [(k, _type(a), _forme(a), _octets(a)) for k, a in tableaux.items()]
         for k, t, _, _ in liste:
-            if t not in ("float16", "float32", "bfloat16", "int32", "uint8", "int64"):
+            if t not in ("float16", "float32", "bfloat16", "int32", "uint8", "uint32", "int64"):
                 raise ValueError(f"{k} : type {t} non prévu sur le disque")
         entete = {"format": FORMAT, "genre": genre, "signature": signature, "modele": modele,
                   "longueur": int(len(ids)), "n_ids": int(len(ids)), "etat": meta, "ecrit": time.time()}

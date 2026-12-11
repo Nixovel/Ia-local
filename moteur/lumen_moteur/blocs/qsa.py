@@ -40,6 +40,16 @@ séquence (modele.Etat.rope, remplie avant la passe ; architectures/qwen35.posit
   - clé du bloc b de l'indexeur : la position 3D de son PREMIER jeton, 4b (group_starts de Qwen4ExpTextQSAIndexer
     dans transformers) ; d'où la table complète, car ces clés sont calculées paresseusement, longtemps après.
 rope=None (texte seul depuis le début de la séquence) : le calcul d'avant, inchangé.
+
+K et V sur 8 bits aux longs contextes (décembre 2026, branche opti-ecriture ; docs/mlx-et-ssd.md § 15) : les positions
+≥ SEUIL_KV8 (réglé par modele.py, LUMEN_KV8 ; None : tout en float16) sont gardées quantifiées par mx.quantize (8 bits,
+groupes de GROUPE_KV8 valeurs le long des 256 d'une tête, échelle et décalage float16 : 544 o au lieu de 1 024 par tête et
+par position). La règle tient à la POSITION, pas à la longueur atteinte : une ligne est quantifiée seule, au moment où elle
+est écrite (même résultat ligne par ligne ou d'un coup, vérifié), donc le même état quel que soit le découpage de la
+lecture ; sous le seuil, rien ne change (mêmes tableaux, mêmes noyaux, mêmes nombres). Lecture : cles(n) (K et V float16
+des n premières positions : les 8 bits déquantifiés à la suite) pour l'attention dense et la lecture d'un prompt ;
+rassembler(pos, n) pour les ≤ 2 051 positions d'un jeton au-delà de 2 050 (les deux parties rassemblées, la partie 8 bits
+déquantifiée, puis l'une ou l'autre selon la position : même ordre que pos). Les clés de l'indexeur restent en float32.
 """
 from __future__ import annotations
 
@@ -63,6 +73,9 @@ BLOC = 4                                      # jetons par bloc de l'indexeur (c
 BLOCS_MAX = 512                               # budget de l'indexeur : 512 blocs = 2048 jetons (indexer.top_k)
 PAS = 1024                                    # palier de pré-allocation du cache, en jetons (multiple de BLOC)
 DTYPE_KV = mx.float16                         # K et V en cache (docs/attention.md §5.9)
+SEUIL_KV8: int | None = None                  # positions ≥ SEUIL_KV8 : K et V sur 8 bits (voir l'en-tête) ; None : non.
+                                              # Multiple de PAS, au-delà de 2 050 (l'attention dense ne voit que du float16)
+GROUPE_KV8, BITS_KV8 = 64, 8
 ELEMENTS_SCORES = 1 << 22                     # lignes × blocs au plus par morceau de scores (lecture de prompt) ;
                                               # avec un masque booléen et des têtes de 256, MLX calcule aussi les
                                               # scores de l'attention en entier : 24 × lignes × positions, soit
@@ -155,13 +168,16 @@ class CacheQSA:
     (jetons MTP refusés, conversation reprise plus tôt) : les clés des blocs qui ne sont plus complets sont oubliées.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, seuil: int | None = None) -> None:
         self.n_blocs = 0                      # clés de blocs déjà calculées
         self._longueur = 0
-        self.K: mx.array | None = None        # (1, 2, capacité, 256) DTYPE_KV : k normé et tourné
+        self.seuil = seuil                    # positions ≥ seuil sur 8 bits (SEUIL_KV8 à la création) ; None : float16
+        self.K: mx.array | None = None        # (1, 2, capacité, 256) DTYPE_KV : k normé et tourné (positions < seuil)
         self.V: mx.array | None = None        # (1, 2, capacité, 256) DTYPE_KV
         self.k_brut: mx.array | None = None   # (capacité, 128) float32 : indexer.k_proj · x, sans norme ni RoPE
         self.K_blocs: mx.array | None = None  # (capacité / 4, 128) float32 : clés de blocs (norme, RoPE à 4b)
+        # Positions ≥ seuil (8 bits, mx.quantize) : codes (1, 2, c, 64) uint32, échelles et décalages (1, 2, c, 4)
+        self.Kq = self.Ks = self.Kb = self.Vq = self.Vs = self.Vb = None
 
     @property
     def longueur(self) -> int:
@@ -172,26 +188,32 @@ class CacheQSA:
         self._longueur = n
         self.n_blocs = min(self.n_blocs, n // BLOC)
 
+    HUIT_BITS = ("Kq", "Ks", "Kb", "Vq", "Vs", "Vb")
+
     @staticmethod
     def nouveau() -> "CacheQSA":
-        return CacheQSA()
+        return CacheQSA(SEUIL_KV8)
 
     @property
     def capacite(self) -> int:
-        return 0 if self.K is None else self.K.shape[2]
+        """Positions que le cache peut tenir sans s'agrandir (clés brutes de l'indexeur : toutes les positions)."""
+        return 0 if self.k_brut is None else self.k_brut.shape[0]
 
     def copie(self) -> "CacheQSA":
         """Copie indépendante (branche de génération, retour arrière, cache de conversation)."""
-        c = CacheQSA()
+        c = CacheQSA(self.seuil)
         c._longueur, c.n_blocs = self._longueur, self.n_blocs
-        if self.K is not None:
-            # De nouveaux objets mx.array : l'écriture par tranche de l'un (qui remplace son contenu) ne touche
-            # jamais l'autre. Les données restent partagées jusqu'à la première écriture, qui copie alors.
-            c.K, c.V, c.k_brut, c.K_blocs = (mx.array(a) for a in (self.K, self.V, self.k_brut, self.K_blocs))
+        # De nouveaux objets mx.array : l'écriture par tranche de l'un (qui remplace son contenu) ne touche jamais
+        # l'autre. Les données restent partagées jusqu'à la première écriture, qui copie alors.
+        for nom in ("K", "V", "k_brut", "K_blocs") + self.HUIT_BITS:
+            a = getattr(self, nom)
+            if a is not None:
+                setattr(c, nom, mx.array(a))
         return c
 
     def _reserver(self, T: int) -> None:
-        """Garantit la place pour T jetons de plus : agrandit par paliers de PAS jetons en ne recopiant que l'utile."""
+        """Garantit la place pour T jetons de plus : agrandit par paliers de PAS jetons en ne recopiant que l'utile
+        (float16 jusqu'au seuil, 8 bits au-delà)."""
         besoin = self.longueur + T
         if besoin <= self.capacite:
             return
@@ -199,10 +221,80 @@ class CacheQSA:
             raise ValueError(f"PAS ({PAS}) doit être un multiple de {BLOC}")
         cap = -(-besoin // PAS) * PAS
         n = self.longueur
-        self.K = _agrandir(self.K, n, cap, 2, (1, TETES_KV, 0, DIM_TETE), DTYPE_KV)
-        self.V = _agrandir(self.V, n, cap, 2, (1, TETES_KV, 0, DIM_TETE), DTYPE_KV)
+        S = self.seuil
+        cap16 = cap if S is None else min(cap, S)
+        if self.K is None or self.K.shape[2] < cap16:
+            utile = n if S is None else min(n, S)
+            self.K = _agrandir(self.K, utile, cap16, 2, (1, TETES_KV, 0, DIM_TETE), DTYPE_KV)
+            self.V = _agrandir(self.V, utile, cap16, 2, (1, TETES_KV, 0, DIM_TETE), DTYPE_KV)
+        if S is not None and cap > S:
+            cap8, utile8 = cap - S, max(0, n - S)
+            for nom, largeur, dtype in (("Kq", DIM_TETE * BITS_KV8 // 32, mx.uint32),
+                                        ("Ks", DIM_TETE // GROUPE_KV8, DTYPE_KV), ("Kb", DIM_TETE // GROUPE_KV8, DTYPE_KV)):
+                for a in (nom, "V" + nom[1:]):
+                    setattr(self, a, _agrandir(getattr(self, a), utile8, cap8, 2, (1, TETES_KV, 0, largeur), dtype))
         self.k_brut = _agrandir(self.k_brut, n, cap, 0, (0, DIM_IDX), mx.float32)
         self.K_blocs = _agrandir(self.K_blocs, self.n_blocs, cap // BLOC, 0, (0, DIM_IDX), mx.float32)
+
+    def _ecrire_kv(self, k: mx.array, v: mx.array, p0: int, n: int) -> None:
+        """K et V (1, 2, T, 256) DTYPE_KV des positions p0 … n − 1 : float16 sous le seuil, 8 bits au-delà."""
+        S = self.seuil
+        a = n - p0 if S is None else max(0, min(S, n) - p0)                 # lignes en float16
+        if a:
+            self.K[:, :, p0 : p0 + a, :] = k[:, :, :a] if a < n - p0 else k
+            self.V[:, :, p0 : p0 + a, :] = v[:, :, :a] if a < n - p0 else v
+        if a < n - p0:
+            i0, i1 = p0 + a - S, n - S
+            for x, (q, e, d) in ((k, ("Kq", "Ks", "Kb")), (v, ("Vq", "Vs", "Vb"))):
+                codes, echelles, decalages = mx.quantize(x[:, :, a:] if a else x, group_size=GROUPE_KV8, bits=BITS_KV8)
+                getattr(self, q)[:, :, i0:i1] = codes
+                getattr(self, e)[:, :, i0:i1] = echelles
+                getattr(self, d)[:, :, i0:i1] = decalages
+
+    def _deq(self, q: str, e: str, d: str, sl) -> mx.array:
+        return mx.dequantize(getattr(self, q)[sl], getattr(self, e)[sl], getattr(self, d)[sl], group_size=GROUPE_KV8,
+                             bits=BITS_KV8).astype(DTYPE_KV)
+
+    def cles(self, n: int) -> tuple[mx.array, mx.array]:
+        """K et V (1, 2, n, 256) DTYPE_KV des n premières positions (la partie 8 bits déquantifiée à la suite)."""
+        S = self.seuil
+        if S is None or n <= S:
+            return self.K[:, :, :n], self.V[:, :, :n]
+        sl = (slice(None), slice(None), slice(0, n - S))
+        return (mx.concatenate([self.K[:, :, :S], self._deq("Kq", "Ks", "Kb", sl)], axis=2),
+                mx.concatenate([self.V[:, :, :S], self._deq("Vq", "Vs", "Vb", sl)], axis=2))
+
+    def rassembler(self, pos: mx.array, n: int) -> tuple[mx.array, mx.array]:
+        """K et V des positions pos (entiers < n), dans l'ordre de pos : (1, 2, len(pos), 256) DTYPE_KV."""
+        S = self.seuil
+        if S is None or n <= S:
+            return mx.take(self.K, pos, axis=2), mx.take(self.V, pos, axis=2)
+        bas = (pos < S)[None, None, :, None]
+        i16, i8 = mx.minimum(pos, S - 1), mx.maximum(pos - S, 0)
+        sortie = []
+        for A, (q, e, d) in ((self.K, ("Kq", "Ks", "Kb")), (self.V, ("Vq", "Vs", "Vb"))):
+            huit = mx.dequantize(mx.take(getattr(self, q), i8, axis=2), mx.take(getattr(self, e), i8, axis=2),
+                                 mx.take(getattr(self, d), i8, axis=2), group_size=GROUPE_KV8, bits=BITS_KV8)
+            sortie.append(mx.where(bas, mx.take(A, i16, axis=2), huit.astype(DTYPE_KV)))
+        return sortie[0], sortie[1]
+
+    def convertir(self, seuil: int | None) -> "CacheQSA":
+        """Le même cache avec un autre seuil (mesures, tests) : les positions ≥ seuil quantifiées comme à l'écriture."""
+        n = self.longueur
+        c = CacheQSA(seuil)
+        c.n_blocs = self.n_blocs
+        if self.K is not None and n:
+            K, V = self.cles(n)
+            c._reserver(n)
+            c._ecrire_kv(K, V, 0, n)
+            c.k_brut = mx.array(self.k_brut)
+            c.K_blocs = mx.array(self.K_blocs)
+        c._longueur = n
+        return c
+
+    def tableaux(self) -> list:
+        return [a for a in (self.K, self.V, self.k_brut, self.K_blocs, *(getattr(self, x) for x in self.HUIT_BITS))
+                if isinstance(a, mx.array)]
 
     def _maj_cles_blocs(self, gain: mx.array, rope: np.ndarray | None = None) -> None:
         """Calcule les clés des blocs complets pas encore faites : moyenne → RMSNorm · gain → RoPE à la position de
@@ -339,11 +431,11 @@ def qsa(x: mx.array, p: dict, cache: CacheQSA, *, blocs_max: int | None = None, 
         o = _attention_lignes(x, q, p, cache, p0, budget, rope, tourner, traces)
     elif n // BLOC <= budget:
         # Chaque ligne voit au plus `budget` blocs complets : l'indexeur les garde tous, c'est l'attention dense.
+        K, V = cache.cles(n)
         if T == 1:
-            o = _attention_un_jeton(q, cache.K[:, :, :n], cache.V[:, :, :n])
+            o = _attention_un_jeton(q, K, V)
         else:
-            o = mx.fast.scaled_dot_product_attention(q, cache.K[:, :, :n], cache.V[:, :, :n], scale=ECHELLE,
-                                                     mask="causal")
+            o = mx.fast.scaled_dot_product_attention(q, K, V, scale=ECHELLE, mask="causal")
         if traces is not None:
             traces.append(mx.arange(n)[None, :] <= (p0 + mx.arange(T))[:, None])
     else:
@@ -352,13 +444,13 @@ def qsa(x: mx.array, p: dict, cache: CacheQSA, *, blocs_max: int | None = None, 
         K_blocs = cache.K_blocs[: n // BLOC]
         if T == 1:
             pos = _positions_generation(qi, K_blocs, n, budget)
-            o = _attention_un_jeton(q, mx.take(cache.K, pos, axis=2), mx.take(cache.V, pos, axis=2))
+            o = _attention_un_jeton(q, *cache.rassembler(pos, n))
             if traces is not None:
                 vus = mx.zeros((n,), dtype=mx.bool_)
                 vus[pos] = True
                 traces.append(vus[None, :])
         else:
-            o = _attention_prompt_clairsemee(q, cache.K[:, :, :n], cache.V[:, :, :n], qi, K_blocs, p0, budget, traces)
+            o = _attention_prompt_clairsemee(q, *cache.cles(n), qi, K_blocs, p0, budget, traces)
 
     # 7. Porte de sortie sigmoïde (élément par élément), puis projection 6144 → 2560
     o = _porte(o[0].transpose(1, 0, 2), porte).reshape(T, -1)              # (T, H, 256) → (T, H·256)
@@ -392,8 +484,7 @@ def _projeter_ecrire(x: mx.array, p: dict, cache: CacheQSA, rope: np.ndarray | N
 
     # 4. Cache (écriture par tranche dans le tableau pré-alloué)
     cache._reserver(T)
-    cache.K[:, :, p0:n, :] = k.astype(DTYPE_KV)
-    cache.V[:, :, p0:n, :] = v.astype(DTYPE_KV)
+    cache._ecrire_kv(k.astype(DTYPE_KV), v.astype(DTYPE_KV), p0, n)
     cache.k_brut[p0:n] = k_brut
     cache.longueur = n
     if requetes:
@@ -421,7 +512,7 @@ def _attention_lignes(x, q, p, cache: CacheQSA, p0: int, budget: int, rope, tour
             n = p0 + t + 1
             q1 = q[:, :, t : t + 1]
             if n // BLOC <= budget:
-                sorties.append(_attention_un_jeton(q1, cache.K[:, :, :n], cache.V[:, :, :n]))
+                sorties.append(_attention_un_jeton(q1, *cache.cles(n)))
                 if traces is not None:
                     traces.append(mx.arange(n_final)[None, :] < n)
                 continue
@@ -430,7 +521,7 @@ def _attention_lignes(x, q, p, cache: CacheQSA, p0: int, budget: int, rope, tour
             if qi is None:
                 qi = _requetes_indexeur(x, p, p0, tourner)                     # (T, 4, 128), ligne par ligne exacte
             pos = _positions_generation(qi[t : t + 1], cache.K_blocs[: n // BLOC], n, budget)
-            sorties.append(_attention_un_jeton(q1, mx.take(cache.K, pos, axis=2), mx.take(cache.V, pos, axis=2)))
+            sorties.append(_attention_un_jeton(q1, *cache.rassembler(pos, n)))
             if traces is not None:
                 vus = mx.zeros((n_final,), dtype=mx.bool_)
                 vus[pos] = True

@@ -202,5 +202,76 @@ class TestQSA(unittest.TestCase):
             module_qsa.PAS = pas
 
 
+    # ---------- K et V sur 8 bits au-delà d'un seuil (piste 7, décembre 2026)
+
+    def _avec_paliers(self, pas=8):
+        avant = module_qsa.PAS
+        module_qsa.PAS = pas
+        self.addCleanup(setattr, module_qsa, "PAS", avant)
+
+    def test_kv8_sous_le_seuil_rien_ne_change(self):
+        """Seuil au-delà de la séquence : mêmes sorties AU BIT PRÈS que sans seuil (les mêmes tableaux float16)."""
+        self._avec_paliers()
+        X = entrees(40, graine=7)
+        for morceaux in ([40], [13, 1, 1, 25]):
+            y16, _ = executer(self.p, X, morceaux, cache=CacheQSA(None), blocs_max=3)
+            y8, _ = executer(self.p, X, morceaux, cache=CacheQSA(64), blocs_max=3)
+            self.assertTrue(np.array_equal(y16, y8))
+
+    def test_kv8_au_dela_du_seuil(self):
+        """Seuil 16, budget de 3 blocs, 48 jetons : positions vues identiques à la référence, sorties proches du
+        float16 (8 bits par groupes de 64), chaque ligne quantifiée seule (le cache écrit sur 8 bits = le cache float16
+        du même découpage quantifié après coup), copie et retour arrière."""
+        self._avec_paliers()
+        budget, N = 3, 48
+        X = entrees(N, graine=8)
+        y_ref, vus_ref, marge = self.ref(X, blocs_max=budget)
+        y16, _ = executer(self.p, X, [N], cache=CacheQSA(None), blocs_max=budget)
+        for morceaux in ([N], [1] * N, [10, 7, 31], [17] + [1] * 31):
+            c = CacheQSA(16)
+            y, vus = executer(self.p, X, morceaux, cache=c, blocs_max=budget)
+            self.assertTrue((vus == vus_ref).all())
+            self.assertLess(ecart(y, y16), 2e-2)
+            self.assertLess(ecart(y, y_ref), 2e-2)
+            self.assertEqual(c.K.shape[2], 16)                                  # float16 jusqu'au seuil seulement
+            self.assertEqual(c.Kq.dtype, mx.uint32)
+            seize = CacheQSA(None)
+            executer(self.p, X, morceaux, cache=seize, blocs_max=budget)
+            conv = seize.convertir(16)
+            for a, b in zip(conv.cles(N), c.cles(N)):
+                self.assertTrue(np.array_equal(np.array(a), np.array(b)), morceaux)
+        K0, V0 = (np.array(a) for a in c.cles(N))
+        pos = mx.array([47, 3, 16, 15, 20, 0], dtype=mx.int32)
+        Kp, Vp = c.rassembler(pos, N)
+        self.assertTrue(np.array_equal(np.array(Kp), K0[:, :, [47, 3, 16, 15, 20, 0]]))
+        self.assertTrue(np.array_equal(np.array(Vp), V0[:, :, [47, 3, 16, 15, 20, 0]]))
+        # copie indépendante, retour arrière au-delà puis en deçà du seuil
+        branche = c.copie()
+        executer(self.p, entrees(8, graine=9), [8], cache=branche, blocs_max=budget)
+        self.assertEqual((c.longueur, branche.longueur), (N, N + 8))
+        self.assertTrue(np.array_equal(np.array(c.cles(N)[0]), K0))
+        c.longueur = 12
+        y, _ = executer(self.p, X[12:], [36], cache=c, blocs_max=budget)
+        self.assertLess(ecart(y, y_ref[12:]), 2e-2)
+
+    def test_kv8_verification_exacte(self):
+        """Vérification d'un brouillon (lignes_exactes.mode_exact) au-delà du seuil : chaque ligne AU BIT PRÈS celle
+        du jeton seul (mêmes positions rassemblées, même déquantification)."""
+        from lumen_moteur import lignes_exactes
+        if lignes_exactes.disponible():
+            self.skipTest(lignes_exactes.disponible())
+        self._avec_paliers()
+        X = entrees(40, graine=10)
+        base = CacheQSA(16)
+        executer(self.p, X[:34], [34], cache=base, blocs_max=3)
+        un = base.copie()
+        seuls = [np.array(qsa(mx.array(X[34 + t : 35 + t]), self.p, un, blocs_max=3)) for t in range(6)]
+        lot = base.copie()
+        with lignes_exactes.mode_exact():
+            y = np.array(qsa(mx.array(X[34:40]), self.p, lot, blocs_max=3))
+        for t in range(6):
+            self.assertTrue(np.array_equal(y[t : t + 1], seuls[t]), f"ligne {t}")
+
+
 if __name__ == "__main__":
     unittest.main()

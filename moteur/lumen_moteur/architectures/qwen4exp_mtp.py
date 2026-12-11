@@ -136,8 +136,7 @@ class EtatMTP:
         return EtatMTP(self.cache.copie(), self.h, [list(e) for e in self.attente])
 
     def tableaux(self) -> list:
-        sortie = [a for a in (self.cache.K, self.cache.V, self.cache.k_brut, self.cache.K_blocs, self.h)
-                  if isinstance(a, mx.array)]
+        sortie = self.cache.tableaux() + ([self.h] if isinstance(self.h, mx.array) else [])
         sortie += [e[0] for e in self.attente if isinstance(e[0], mx.array)]
         return sortie
 
@@ -296,10 +295,9 @@ class TeteMTPQwen4Exp(TeteMTP):
 
     # ---------- état de la tête dans modele.Etat
 
-    @staticmethod
-    def _etat(etat) -> EtatMTP:
+    def _etat(self, etat) -> EtatMTP:
         if etat.mtp is None:
-            etat.mtp = EtatMTP()
+            etat.mtp = EtatMTP(CacheQSA(getattr(self.modele, "seuil_kv8", None)))    # K et V sur 8 bits : comme le modèle
         return etat.mtp
 
     def _entree(self, jetons: Sequence[int], h: mx.array) -> mx.array:

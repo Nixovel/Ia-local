@@ -248,6 +248,10 @@ class Qwen4Exp(Architecture):
             return super().verifier(ids, etat)
         return self.modele.verifier([int(i) for i in ids], etat)
 
+    # Brouillon par copie du contexte (generateur.py, copie.py) : la vérification exacte (Modele.verifier) sert aussi
+    # aux suites recopiées du prompt ; jusqu'à lignes_exactes.NT_EXACT jetons en une passe
+    brouillon_copie = True
+
     def retenir(self, etat: Etat, n: int) -> None:
         if getattr(self, "_avant_verification", None) is not None:          # repli générique d'Architecture
             return super().retenir(etat, n)
@@ -264,6 +268,15 @@ class Qwen4Exp(Architecture):
 
     def changer_memoire(self, memoire: str) -> dict:
         return self.modele.changer_memoire(memoire)
+
+    def regler_bonus(self, bonus_gio: float) -> dict | None:
+        """Réglage « auto » (generateur.py, pression.py) : Modele.regler_bonus."""
+        regler = getattr(self.modele, "regler_bonus", None)                 # un Modele enveloppé par les tests : rien
+        return regler(bonus_gio, journal=self.journal) if callable(regler) else None
+
+    @property
+    def bonus_gio(self) -> float:
+        return float(getattr(self.modele, "bonus_gio", 0.0))
 
     @property
     def memoire(self) -> str:

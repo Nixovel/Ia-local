@@ -164,6 +164,26 @@ class Reglage:
         self.dernier_n = n
         return n
 
+    def temps_verif(self, T: int) -> float:
+        """Temps estimé (s) d'une vérification de T jetons (mesuré, sinon extrapolé : _verif)."""
+        return self._verif(T)
+
+    def debit(self, limite: int | None = None) -> float:
+        """Jetons gardés par seconde du meilleur choix de la tête MTP (n de N_MIN à `limite`, ou le jeton seul), sans
+        rien changer au réglage : ce que le brouillon par copie (copie.py) doit battre."""
+        seul = 1.0 / self._verif(1)
+        haut = self.n_max if limite is None else min(self.n_max, int(limite))
+        if haut < self.n_min:
+            return seul
+        t_b = self.t_brouillon if self.t_brouillon is not None else 0.15 * self._verif(1)
+        return max([seul] + [self.esperance(n) / (self._verif(n + 1) + n * t_b) for n in range(self.n_min, haut + 1)])
+
+    def noter_verif(self, T: int, t: float) -> None:
+        """Temps d'une vérification de T jetons dont le brouillon ne vient pas de la tête (copie.py) : seul le temps
+        compte (l'acceptation de la tête n'en dit rien)."""
+        if T >= 2:
+            self.t_verif[T] = t if T not in self.t_verif else 0.8 * self.t_verif[T] + 0.2 * t
+
     def debut_requete(self) -> None:
         """Nouvelle requête (generateur.py) : chaque taille de vérification et le jeton seul seront remesurés une fois
         dans ses premiers tours (moyennes glissantes gardées). Sur Flash-Next, le coût d'une vérification dépend de

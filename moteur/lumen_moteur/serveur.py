@@ -3,7 +3,7 @@
 Serveur HTTP du moteur, compatible avec le sous-ensemble de l'API OpenAI qu'utilise Lumen (comme Strata) :
   GET  /v1/models, /props, /health
   POST /v1/chat/completions  (flux SSE ou réponse unique ; réflexion séparée ; appels d'outils)
-  POST /lumen/memoire {"memoire": "rapide"|"econome"}   (propre à Lumen) change le réglage de mémoire À CHAUD, sans
+  POST /lumen/memoire {"memoire": "rapide"|"econome"|"auto"}   (propre à Lumen) change le réglage de mémoire À CHAUD, sans
        recharger le modèle ni perdre les conversations gardées : attend la fin de la génération en cours, puis
        → 200 {"memoire", "applique": true, "duree_s", "attente_s", "empreinte_avant_octets", "empreinte_apres_octets", …}
        → 400 mode inconnu ; 501 générateur sans ce réglage (faux moteur des tests, par exemple)
@@ -359,8 +359,11 @@ class Serveur:
             "lumen_contexte": getattr(self.gen, "contexte_detail", None),
             "build_info": "Lumen moteur",
             "embeddings": False,
-            # Réglage de mémoire du moteur (« rapide » ou « econome ») : Lumen le compare au réglage choisi
+            # Réglage de mémoire du moteur (« rapide », « econome » ou « auto ») : Lumen le compare au réglage choisi
             "lumen_memoire": self.memoire(),
+            # Réglage « auto » (pression.py) : bonus d'arène en place, son maximum, la raison, le dernier relevé ; None
+            # hors de ce réglage
+            "lumen_memoire_auto": self.gen.etat_auto() if hasattr(self.gen, "etat_auto") else None,
             # Mémoire réelle du processus (octets) en RAM, et sur la carte graphique : /api/ps de Lumen (size, size_vram)
             "lumen_empreinte_octets": empreinte_octets(),
             "lumen_carte_octets": octets_carte(getattr(getattr(self.gen, "modele", None), "F", None)),
@@ -388,15 +391,16 @@ class Serveur:
         return experts.stats() if hasattr(experts, "stats") else None
 
     def memoire(self) -> str | None:
-        """Réglage de mémoire en cours (« rapide » ou « econome »), si le générateur en a un."""
-        return getattr(getattr(self.gen, "modele", None), "memoire", None) or getattr(self.gen, "memoire", None)
+        """Réglage de mémoire en cours (« rapide », « econome » ou « auto »), si le générateur en a un."""
+        return (getattr(self.gen, "memoire_reglee", None) or getattr(getattr(self.gen, "modele", None), "memoire", None)
+                or getattr(self.gen, "memoire", None))
 
     def changer_memoire(self, memoire: str) -> dict:
         """Réglage de mémoire à chaud (voir l'en-tête) : entre deux générations, sous le même verrou."""
         if not hasattr(self.gen, "changer_memoire"):
             raise NotImplementedError("ce générateur n'a pas de réglage de mémoire")
-        if memoire not in ("rapide", "econome"):
-            raise ValueError(f"réglage de mémoire « {memoire} » inconnu (rapide ou econome)")
+        if memoire not in ("rapide", "econome", "auto"):
+            raise ValueError(f"réglage de mémoire « {memoire} » inconnu (rapide, econome ou auto)")
         t0 = time.perf_counter()
         with self._verrou:                              # une génération en cours finit d'abord
             t1 = time.perf_counter()

@@ -158,9 +158,11 @@ def main() -> None:
                         "extensible (qwen4exp, qwen35 : contexte.py ; jamais moins de 32 768 ni plus que celui de "
                         "l'entraînement) ; ailleurs 32 768")
     p.add_argument("--nom", help="nom annoncé dans /v1/models (par défaut : tiré du nom du fichier)")
-    p.add_argument("--memoire", choices=("rapide", "econome"), default=None,
-                   help="rapide (défaut : grand cache d'experts, ≈ 20 Go) ou econome (≈ 11 à 14 Go, un peu plus lent) ;"
-                        " sans l'option : variable LUMEN_MEMOIRE")
+    p.add_argument("--memoire", choices=("rapide", "econome", "auto"), default=None,
+                   help="rapide (défaut : grand cache d'experts, ≈ 20 Go), econome (≈ 11 à 14 Go, un peu plus lent) ou "
+                        "auto (econome, et le cache d'experts grandit jusqu'à celui de rapide quand la mémoire du Mac "
+                        "est vraiment libre, rendu dès que la pression monte : pression.py) ; sans l'option : variable "
+                        "LUMEN_MEMOIRE")
     p.add_argument("--mmproj", help="projecteur de vision (par défaut : celui du dossier du modèle ; « aucun » : sans)")
     p.add_argument("--vision-max-jetons", type=int, default=None,
                    help="jetons par image au plus (défaut : variable LUMEN_VISION_MAX_JETONS, sinon 1024) ; une plus "
@@ -181,8 +183,9 @@ def main() -> None:
     if not a.modele:
         p.error("--modele est obligatoire (ou --lister)")
     memoire = a.memoire or os.environ.get("LUMEN_MEMOIRE", "").strip().lower() or "rapide"
-    if memoire not in ("rapide", "econome"):
-        p.error(f"LUMEN_MEMOIRE = « {memoire} » : valeurs possibles rapide ou econome")
+    if memoire not in ("rapide", "econome", "auto"):
+        p.error(f"LUMEN_MEMOIRE = « {memoire} » : valeurs possibles rapide, econome ou auto")
+    reglage_memoire, memoire = memoire, ("econome" if memoire == "auto" else memoire)   # auto : econome au départ
     mtp = a.mtp or os.environ.get("LUMEN_MTP", "").strip().lower() or "auto"
     if mtp not in ("auto", "oui", "non"):
         p.error(f"LUMEN_MTP = « {mtp} » : valeurs possibles auto, oui ou non")
@@ -262,11 +265,14 @@ def main() -> None:
                           dossier_instantanes=dossier_instantanes(), cache=reglages_cache())
     if reglage is not None:
         gen.regler_contexte_auto(reglage, detail_contexte)
+    if reglage_memoire == "auto":
+        gen.demarrer_auto()                       # sans relevé possible (PC) ou sans arène réglable : reste econome
     # Ctrl-C et arrêt : bloqués avant de lancer les fils du serveur, puis attendus ici
     attendre_arret = preparer_arret()
     http = servir(Serveur(gen, tok, gabarit, g.meta, analyseur, projecteur=projecteur), a.hote, a.port)
     budget = getattr(modele, "budget_experts_gio", None)
-    detail = f"mémoire {memoire} : {budget:g} Gio d'experts" if budget is not None else f"mémoire {memoire}"
+    nom_memoire = "auto (econome au départ)" if reglage_memoire == "auto" else memoire
+    detail = f"mémoire {nom_memoire} : {budget:g} Gio d'experts" if budget is not None else f"mémoire {nom_memoire}"
     detail += f", contexte {gen.contexte} jetons" + (f" ({detail_contexte['raison']})" if detail_contexte else "")
     if projecteur is not None:
         detail += f", vision : {os.path.basename(projecteur.chemin)} ({projecteur.max_jetons} jetons par image au plus)"
