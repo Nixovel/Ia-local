@@ -1,5 +1,5 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUp, AudioLines, BookmarkPlus, Bot, Brain, Check, ChevronDown, Clock, FileCode, FlaskConical, Folder, Globe, Lightbulb, Paperclip, ScanLine, ShieldCheck, ShieldOff, Square, TriangleExclamationPoint, X } from 'lucide-react'
 import { agentInfo } from '../lib/agent'
 import { detectTask, strengthInfo, suggestModel } from '../lib/strengths'
@@ -41,7 +41,8 @@ function autosize(ta: HTMLTextAreaElement | null) {
   ta.style.height = `${Math.min(ta.scrollHeight, 260)}px`
 }
 
-export function Composer({ placeholder, autoFocus }: { placeholder: string; autoFocus?: boolean }) {
+// Mémoïsé : la discussion se redessine à chaque image d'une réponse qui s'écrit, pas la zone de saisie
+export const Composer = memo(function Composer({ placeholder, autoFocus }: { placeholder: string; autoFocus?: boolean }) {
   const draft = useStore((s) => s.draft)
   const selected = useStore((s) => s.selectedModel)
   const models = useStore((s) => s.runtime.models)
@@ -467,4 +468,4 @@ export function Composer({ placeholder, autoFocus }: { placeholder: string; auto
       />
     </div>
   )
-}
+})

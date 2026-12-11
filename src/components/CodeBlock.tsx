@@ -3,7 +3,7 @@ import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Check, ChevronsDownUp, ChevronsUpDown, Copy, Download, FileCode, Maximize2, Play, Workflow } from 'lucide-react'
 import { useStore } from '../store'
 import { langLabel } from '../lib/highlight'
-import { useHighlight } from '../lib/useHighlight'
+import { useHighlightParts } from '../lib/useHighlight'
 import { basename, downloadText } from '../lib/files'
 import { genreArtefact } from '../lib/artefacts'
 import type { CodeFile } from '../lib/codeblocks'
@@ -21,7 +21,7 @@ const SEUIL_NUMEROS = 10
  */
 export const CodeBlock = memo(function CodeBlock({ code, lang, file, enCours = false }: { code: string; lang: string; file?: CodeFile; enCours?: boolean }) {
   const [copied, copy] = useCopy()
-  const html = useHighlight(code, lang, enCours)
+  const { avant, ligne, coupe } = useHighlightParts(code, lang, enCours)
   const lineCount = code.split('\n').length
   const gutter = useMemo(() => Array.from({ length: lineCount }, (_, i) => i + 1).join('\n'), [lineCount])
   const openPanel = useStore((s) => s.openPanel)
@@ -85,7 +85,16 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, file, enCours = f
           {gutter}
         </pre>
         <pre className="code">
-          <code className="hljs" dangerouslySetInnerHTML={{ __html: html }} />
+          {/* Pendant l'écriture : les lignes finies d'un côté, la ligne en cours de l'autre (seule réécrite à chaque image) */}
+          <code className="hljs">
+            <span dangerouslySetInnerHTML={{ __html: avant }} />
+            {ligne !== null && (
+              <>
+                {coupe ? '\n' : ''}
+                <span dangerouslySetInnerHTML={{ __html: ligne }} />
+              </>
+            )}
+          </code>
         </pre>
       </div>
       {long && (

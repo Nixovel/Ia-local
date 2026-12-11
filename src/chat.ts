@@ -1335,6 +1335,17 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
     raf = 0
     patch({ content, thinking: thinking || undefined })
   }
+  // Le texte reçu passe dans le store une fois par image. Onglet caché, les images s'arrêtent : il y passe alors 4 fois
+  // par seconde (minuterie, numéro négatif), pour que l'écriture faite à la fermeture de l'onglet ait toute la réponse.
+  const programmer = () => {
+    if (raf > 0 && document.hidden) annuler()
+    if (!raf) raf = document.hidden ? -window.setTimeout(flushNow, 250) : requestAnimationFrame(flushNow)
+  }
+  const annuler = () => {
+    if (raf < 0) clearTimeout(-raf)
+    else cancelAnimationFrame(raf)
+    raf = 0
+  }
   const thinkingSeconds = () =>
     thinkStart === null ? undefined : ((thinkEnd ?? performance.now()) - thinkStart) / 1000
 
@@ -1407,7 +1418,7 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
             ctx: numCtx,
           }
         }
-        if (!raf) raf = requestAnimationFrame(flushNow)
+        programmer()
       },
       ctl.signal,
     ).finally(() => signal.removeEventListener('abort', relayer))
@@ -1439,8 +1450,7 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
   }
 
   const restart = () => {
-    cancelAnimationFrame(raf)
-    raf = 0
+    annuler()
     content = ''
     thinking = ''
     native.length = 0
@@ -1456,7 +1466,7 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
       const fitted = await fit()
       if (!fitted) {
         // Mémoire pleine, première fois dans cette conversation : l'utilisateur choisit (compacter ou continuer)
-        cancelAnimationFrame(raf)
+        annuler()
         patch({ content: '', thinking: undefined, streaming: false, phase: undefined, overflow: { ctx: numCtx } })
         return { msgId: assistant.id, calls: [], outils }
       }
@@ -1488,7 +1498,7 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
       }
       break
     }
-    cancelAnimationFrame(raf)
+    annuler()
 
     // Appels d'outils natifs, sinon écrits en JSON dans le texte par les modèles qui ne les gèrent pas nativement.
     let calls: ToolCall[] = native.map((tc) => ({
@@ -1541,7 +1551,7 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
     if (stats?.tps) useStore.getState().pushTps(stats.tps)
     return { msgId: assistant.id, calls, outils }
   } catch (e) {
-    cancelAnimationFrame(raf)
+    annuler()
     const aborted = (e as Error).name === 'AbortError'
     const notes = notesPourReponse(thinking, !isStep)
     patch({

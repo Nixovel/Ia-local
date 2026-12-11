@@ -5,6 +5,7 @@ import remarkGfm from 'remark-gfm'
 import { normCode, parseInfo, type CodeFile } from '../lib/codeblocks'
 import { convertirMaths, MARQUE_MATH, MARQUE_MATH_BLOC } from '../lib/maths'
 import { stabiliserFlux } from '../lib/flux'
+import { decouperBlocs } from '../lib/blocs'
 import { CodeBlock } from './CodeBlock'
 import { Formule } from './Formule'
 import { Tableau } from './Tableau'
@@ -79,18 +80,33 @@ const COMPONENTS: Components = {
 
 const REMARK = [remarkGfm]
 
+/**
+ * Réponse en Markdown. Découpée en blocs de premier niveau (lib/blocs.ts), analysés et dessinés chacun à part : pendant
+ * qu'une réponse s'écrit, seul le dernier bloc est relu à chaque image (les blocs finis ne bougent plus, même dans une
+ * réponse de plusieurs milliers de mots) ; seul lui est « en cours » (code qui s'écrit, tableau pas encore triable). Le
+ * rendu est le même qu'en un seul morceau : les blocs sont des frères directs dans .md.
+ */
 export const Markdown = memo(function Markdown({ content, files, streaming }: { content: string; files?: CodeFile[]; streaming?: boolean }) {
   // Formules repérées ; pendant l'écriture, la dernière ligne incomplète est retouchée pour ne pas clignoter
   const texte = useMemo(() => (streaming ? convertirMaths(stabiliserFlux(content), true) : convertirMaths(content)), [content, streaming])
+  const blocs = useMemo(() => decouperBlocs(texte, streaming), [texte, streaming])
   return (
     <FilesContext.Provider value={files}>
-      <StreamingContext.Provider value={!!streaming}>
-        <div className={`md${streaming ? ' is-streaming' : ''}`}>
-          <ReactMarkdown remarkPlugins={REMARK} components={COMPONENTS}>
-            {texte}
-          </ReactMarkdown>
-        </div>
-      </StreamingContext.Provider>
+      <div className={`md${streaming ? ' is-streaming' : ''}`}>
+        {blocs.map((b, i) => (
+          <Bloc key={i} texte={b} streaming={!!streaming && i === blocs.length - 1} />
+        ))}
+      </div>
     </FilesContext.Provider>
+  )
+})
+
+const Bloc = memo(function Bloc({ texte, streaming }: { texte: string; streaming: boolean }) {
+  return (
+    <StreamingContext.Provider value={streaming}>
+      <ReactMarkdown remarkPlugins={REMARK} components={COMPONENTS}>
+        {texte}
+      </ReactMarkdown>
+    </StreamingContext.Provider>
   )
 })

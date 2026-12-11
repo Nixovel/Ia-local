@@ -136,49 +136,101 @@ export function extractBlocks(md: string): Block[] {
 
 export const normCode = (s: string) => s.replace(/\n$/, '')
 
-/** Tous les fichiers d'une conversation : blocs de code du modèle + fichiers joints par l'utilisateur. */
-export function conversationFiles(messages: Message[]): CodeFile[] {
+/**
+ * Fichiers d'un seul message. Les blocs sans nom reçoivent leur nom (« extrait-N ») dans conversationFiles, qui les
+ * numérote dans l'ordre de la conversation : ici, leur place et leur extension.
+ */
+type FichiersMessage = { files: CodeFile[]; anonymes: { i: number; ext: string }[] }
+
+function fichiersDuMessage(m: Message): FichiersMessage {
   const files: CodeFile[] = []
-  let unnamed = 0
-  for (const m of messages) {
-    if (m.role === 'user') {
-      for (const a of m.attachments ?? []) {
-        if (a.kind !== 'file' || a.text == null) continue
-        files.push({
-          key: `${m.id}:att:${a.id}`, msgId: m.id, index: -1, filename: a.name, lang: langFromFilename(a.name),
-          code: a.text, complete: true, named: true, source: 'upload', createdAt: m.createdAt,
-        })
-      }
-      continue
-    }
-    // Fichiers réellement écrits sur le disque par l'agent
-    for (const t of m.toolCalls ?? []) {
-      if ((t.name !== 'write_file' && t.name !== 'lab_write_file') || t.status !== 'done' || typeof t.args.path !== 'string') continue
-      const path = t.args.path
+  const anonymes: FichiersMessage['anonymes'] = []
+  if (m.role === 'user') {
+    for (const a of m.attachments ?? []) {
+      if (a.kind !== 'file' || a.text == null) continue
       files.push({
-        key: `${m.id}:tool:${t.id}`, msgId: m.id, index: -1, filename: path, lang: langFromFilename(path),
-        code: typeof t.args.content === 'string' ? t.args.content : '', complete: true, named: true, source: 'agent', createdAt: m.createdAt,
+        key: `${m.id}:att:${a.id}`, msgId: m.id, index: -1, filename: a.name, lang: langFromFilename(a.name),
+        code: a.text, complete: true, named: true, source: 'upload', createdAt: m.createdAt,
       })
     }
-    extractBlocks(m.content).forEach((b, i) => {
-      const code = normCode(b.code)
-      if (!code.trim()) return
-      const { lang, filename } = parseInfo(b.info)
-      if (lang === 'math') return // formule (```math) : rendue en MathML, ce n'est pas un fichier
-      const fname = filename ?? fileFromComment(code) ?? fileFromLabel(b.label, lang) ?? fileFromLabel(b.heading, lang)
-      const l = lang || (fname ? langFromFilename(fname) : '')
-      let name = fname
-      if (!name) {
-        const ext = extFor(l || 'txt')
-        name = `extrait-${++unnamed}.${ext}`
-      }
-      files.push({
-        key: `${m.id}:${i}`, msgId: m.id, index: i, filename: name, lang: l, code, complete: b.complete,
-        named: !!fname, source: 'assistant', createdAt: m.createdAt,
-      })
+    return { files, anonymes }
+  }
+  // Fichiers réellement écrits sur le disque par l'agent
+  for (const t of m.toolCalls ?? []) {
+    if ((t.name !== 'write_file' && t.name !== 'lab_write_file') || t.status !== 'done' || typeof t.args.path !== 'string') continue
+    const path = t.args.path
+    files.push({
+      key: `${m.id}:tool:${t.id}`, msgId: m.id, index: -1, filename: path, lang: langFromFilename(path),
+      code: typeof t.args.content === 'string' ? t.args.content : '', complete: true, named: true, source: 'agent', createdAt: m.createdAt,
     })
   }
-  return files
+  extractBlocks(m.content).forEach((b, i) => {
+    const code = normCode(b.code)
+    if (!code.trim()) return
+    const { lang, filename } = parseInfo(b.info)
+    if (lang === 'math') return // formule (```math) : rendue en MathML, ce n'est pas un fichier
+    const fname = filename ?? fileFromComment(code) ?? fileFromLabel(b.label, lang) ?? fileFromLabel(b.heading, lang)
+    const l = lang || (fname ? langFromFilename(fname) : '')
+    if (!fname) anonymes.push({ i: files.length, ext: extFor(l || 'txt') })
+    files.push({
+      key: `${m.id}:${i}`, msgId: m.id, index: i, filename: fname ?? '', lang: l, code, complete: b.complete,
+      named: !!fname, source: 'assistant', createdAt: m.createdAt,
+    })
+  })
+  return { files, anonymes }
+}
+
+// Les messages et leurs listes sont immuables dans le store (chaque modification crée un nouvel objet) : les fichiers
+// d'un message inchangé sont gardés. Pendant qu'une réponse s'écrit, seul son message est relu à chaque image (et pas
+// les 200 autres), et les mêmes objets CodeFile reviennent pour les messages déjà finis (rien à redessiner).
+const parMessage = new WeakMap<Message, FichiersMessage>()
+/**
+ * Fichiers de la version précédente de chaque message : un bloc déjà fini d'une réponse qui s'écrit garde le même objet
+ * CodeFile d'une image à l'autre (son bloc de code n'est pas redessiné). Les 500 derniers messages vus.
+ */
+const versionPrecedente = new Map<string, CodeFile[]>()
+const memeFichier = (a: CodeFile, b: CodeFile) =>
+  a.key === b.key && a.code === b.code && a.complete === b.complete && a.filename === b.filename && a.lang === b.lang &&
+  a.named === b.named && a.source === b.source && a.createdAt === b.createdAt
+function reprendre(cle: string, files: CodeFile[]): CodeFile[] {
+  const avant = versionPrecedente.get(cle)
+  const out = avant ? files.map((x) => avant.find((y) => memeFichier(x, y)) ?? x) : files
+  versionPrecedente.delete(cle)
+  versionPrecedente.set(cle, out)
+  if (versionPrecedente.size > 500) versionPrecedente.delete(versionPrecedente.keys().next().value!)
+  return out
+}
+const renommes = new WeakMap<Message, { decalage: number; files: CodeFile[] }>()
+const parConversation = new WeakMap<Message[], CodeFile[]>()
+
+/** Tous les fichiers d'une conversation : blocs de code du modèle + fichiers joints par l'utilisateur. */
+export function conversationFiles(messages: Message[]): CodeFile[] {
+  const deja = parConversation.get(messages)
+  if (deja) return deja
+  const out: CodeFile[] = []
+  let unnamed = 0
+  for (const m of messages) {
+    let f = parMessage.get(m)
+    if (!f) {
+      f = fichiersDuMessage(m)
+      if (!f.anonymes.length) f.files = reprendre(m.id, f.files)
+      parMessage.set(m, f)
+    }
+    if (!f.anonymes.length) {
+      for (const x of f.files) out.push(x)
+      continue
+    }
+    let r = renommes.get(m)
+    if (!r || r.decalage !== unnamed) {
+      const files = f.files.slice()
+      f.anonymes.forEach((a, k) => (files[a.i] = { ...files[a.i], filename: `extrait-${unnamed + k + 1}.${a.ext}` }))
+      renommes.set(m, (r = { decalage: unnamed, files: reprendre(m.id, files) }))
+    }
+    for (const x of r.files) out.push(x)
+    unnamed += f.anonymes.length
+  }
+  parConversation.set(messages, out)
+  return out
 }
 
 /** Regroupe les versions successives d'un même fichier (même nom). */

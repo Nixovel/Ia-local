@@ -390,6 +390,8 @@ svg.lucide-loader-circle { animation: spin 0.9s linear infinite; }
   max-height: 340px; overflow-y: auto; padding: 0 14px 12px 32px;
   color: var(--text-tertiary); font-size: 13px; line-height: 21px; white-space: pre-wrap; overflow-wrap: anywhere;
 }
+/* Morceaux d'une quarantaine de lignes (Message.tsx) : ceux qui sont hors de vue ne sont ni mis en page ni peints */
+.thinking-morceau { content-visibility: auto; contain-intrinsic-size: auto 840px; }
 .file-cards { display: flex; flex-direction: column; gap: 8px; }
 .file-card {
   display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: 14px;
