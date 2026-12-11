@@ -206,6 +206,7 @@ class Modele:
         self.experts = ExpertsEnCache(self.gguf, budget_experts_gio, nb_couches=self.nb_couches,
                                       profil=np.load(profil) if profil.exists() else None)
         self.table = TablePLE(self.gguf) if self.couches_ple else None
+        self.interrompre = None          # lecture de fond qui cède la place (_peut_continuer, generateur.py)
 
     def charger(self, journal=print, prechauffer: bool = True) -> None:
         """Charge (et décode) toute la partie dense en mémoire ; les experts restent sur le SSD. Si un profil
@@ -318,9 +319,11 @@ class Modele:
         mtp = f"|mtp={self.mtp.chemin.rsplit('/', 1)[-1]}" if self.mtp is not None else ""
         return f"qwen4exp-mlx|blocs={_qsa.BLOCS_MAX}|kv={_qsa.DTYPE_KV}|budgets={self.budgets}{mtp}"
 
-    def exporter_etat(self, etat: Etat) -> tuple[dict, dict]:
+    def exporter_etat(self, etat: Etat, numpy: bool = True) -> tuple[dict, dict]:
         """(tableaux NumPy, description) d'un état SANS image, pour le disque : états GDN tels quels, caches QSA
-        coupés à leur longueur (K, V en float16 ; clés de l'indexeur en float32), historique PLE. Valeurs exactes."""
+        coupés à leur longueur (K, V en float16 ; clés de l'indexeur en float32), historique PLE. Valeurs exactes.
+        numpy=False : les tableaux restent ceux de MLX (calculés ; des vues, sans copie) : cache_disque.py les
+        convertit un par un, sous le verrou du calcul (generateur.py), sans tout copier d'un coup en mémoire."""
         if etat.rope is not None:
             raise ValueError("état avec images : pas de socle sur le disque")
         tableaux, couches = {}, []
@@ -346,12 +349,12 @@ class Modele:
                 tableaux["mtp.k_brut"], tableaux["mtp.K_blocs"] = em.cache.k_brut[:n], em.cache.K_blocs[: em.cache.n_blocs]
             tableaux["mtp.h"] = em.h
             mtp = {"longueur": n, "n_blocs": em.cache.n_blocs}
-        mx.eval(list(tableaux.values()))
+        mx.eval(list(tableaux.values()), *etat.tableaux())   # rien de paresseux ne reste attaché au flux de ce fil
         sortie = {}
         for k, v in tableaux.items():
             if v.dtype not in (mx.float16, mx.float32):
                 raise ValueError(f"{k} : type {v.dtype} non prévu sur le disque")
-            sortie[k] = np.array(v)
+            sortie[k] = np.array(v) if numpy else v
         meta = {"longueur": etat.longueur, "couches": couches,
                 "ple": [-1 if d is None else int(d) for d in etat.ple.derniers]}
         if mtp is not None:
@@ -646,6 +649,7 @@ class Modele:
     def _couches_du_prompt(self, ids, etat, tous_les_logits, R, bornes, k, rope=None) -> mx.array:
         T, n, ex = len(ids), self.nb_couches, self.experts
         for l in range(n):
+            self._peut_continuer()
             p = self.poids.couche(l)
             disp = ex.dispositions[l]
             if l + 1 < n:
@@ -711,6 +715,7 @@ class Modele:
         tout = T >= SEUIL_TOUT
         R = R.pop() if isinstance(R, list) else R          # (boîte : l'appelant ne garde pas l'entrée de la couche 0)
         for l in range(n):
+            self._peut_continuer()
             p = self.poids.couche(l)
             disp = ex.dispositions[l]
             if tout and l + 1 < n:
@@ -777,6 +782,15 @@ class Modele:
         etat.longueur += T
         etat.ids.extend(ids)
         return logits, R
+
+    def _peut_continuer(self) -> None:
+        """Entre deux couches d'une lecture couche par couche : une lecture de fond (socle préparé au démarrage,
+        generateur.py) cède la place à une vraie requête (Architecture.regler_interruption) ; l'appelant jette l'état.
+        Le cache d'experts est remis en ordre par le finally de _avancer_par_couche (zones rendues, lectures finies)."""
+        f = getattr(self, "interrompre", None)
+        if f is not None and f():
+            from .architectures import LectureInterrompue
+            raise LectureInterrompue("lecture de fond interrompue : une requête passe devant")
 
     def _avant_moe(self, Rc, ids_c, p, etat, l, rope=None):
         """Un morceau de prompt jusqu'à l'entrée du MoE de la couche l : (PLE), mix, attention, combine, mix (rope :

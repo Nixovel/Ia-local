@@ -211,6 +211,13 @@ class Qwen4Exp(Architecture):
             return self.modele.avancer(ids, etat, tous_les_logits, images=self._verifier_images(images))
         return self.modele.avancer(ids, etat, tous_les_logits)
 
+    def regler_interruption(self, interrompre) -> bool:
+        """Lecture de fond interrompue entre deux couches (generateur.py : socles préparés au démarrage)."""
+        if not hasattr(self.modele, "interrompre"):                    # un Modele enveloppé par les tests
+            return False
+        self.modele.interrompre = interrompre
+        return True
+
     points_en_une_passe = True                   # avancer_points : un segment lu d'un trait (modele.Modele.avancer_points)
 
     def avancer_points(self, ids: Sequence[int], etat: Etat, points: Sequence[int]):
@@ -296,8 +303,8 @@ class Qwen4Exp(Architecture):
     def signature_etat(self) -> str:
         return self.modele.signature_etat()
 
-    def exporter_etat(self, etat: Etat) -> tuple[dict, dict]:
-        return self.modele.exporter_etat(etat)
+    def exporter_etat(self, etat: Etat, numpy: bool = True) -> tuple[dict, dict]:
+        return self.modele.exporter_etat(etat, numpy=numpy)
 
     def importer_etat(self, tableaux: dict, meta: dict) -> Etat:
         return self.modele.importer_etat(tableaux, meta)

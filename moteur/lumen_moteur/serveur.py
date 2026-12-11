@@ -39,6 +39,11 @@ génération en cours (« Répondre directement ») → {"applique": bool} (fals
 de fin de réflexion, ou générateur sans injection : faux générateur des tests). /props annonce « lumen_reflexion ».
 Les jetons imposés passent par le générateur (generer(…, injection=…)) : ils sont lus d'un coup, comme un petit
 morceau de prompt, puis la génération reprend après eux.
+Socle intermédiaire (propre à Lumen, agent/strata.ts) : « lumen_socle » = nombre de caractères (points de code) du
+début STABLE du contenu du message système (consignes et outils d'un mode, jusqu'à la mémoire de l'utilisateur). Le
+serveur trouve ce texte dans le prompt rendu, en déduit la place en jetons (le plus long début commun entre les jetons
+de ce début de prompt et ceux du prompt entier) et la passe au générateur (generer(…, socle=k)), qui y garde un
+socle (en mémoire et sur le disque). Ignoré s'il est illisible, ou si le générateur ne le connaît pas.
 Prompt plus long que le contexte : erreur 400 « … exceeds the available context size … » (libellé de llama-server,
 que src/chat.ts reconnaît), avant toute réponse, même en flux.
 
@@ -53,6 +58,7 @@ prompt et ne reprend un instantané que si ses images sont les mêmes.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import threading
@@ -334,6 +340,7 @@ class Serveur:
         self._verrou = threading.Lock()                 # une génération à la fois
         # Génération en cours (plafond de réflexion, /lumen/conclure) : découpeur, phrase à écrire avant de refermer
         self._en_cours: dict | None = None
+        self._socles_connus: dict[str, int] = {}        # début stable du prompt → place en jetons (lumen_socle)
 
     # Réponse de /props : ce que lit agent/strata.ts (gabarit, fichier, capacités)
     def props(self) -> dict:
@@ -367,6 +374,9 @@ class Serveur:
             # Plan de placement (placement.Plan.vers_dict, lot P3 : F-ggml avec une carte) ; Lumen en tire size_vram
             # dans /lumen/api/ps (agent/moteurs.ts). None : pas de plan (Mac, processeur seul)
             "lumen_plan": self._plan(),
+            # États gardés sur le disque d'un démarrage à l'autre (cache_disque.py) : fichiers, octets, lectures,
+            # écritures ; None : pas de cache sur le disque (architecture sans export d'état, PC, tests)
+            "lumen_cache_disque": self.gen.etat_cache_disque() if hasattr(self.gen, "etat_cache_disque") else None,
         }
 
     def _plan(self) -> dict | None:
@@ -446,8 +456,36 @@ class Serveur:
             temperature=float(corps.get("temperature", 0.6)), top_p=float(corps.get("top_p", 0.95)),
             top_k=int(corps.get("top_k", 20)), graine=corps.get("seed"), brouillon=_brouillon_demande(corps),
         )
+        socle = self.place_socle(corps, prompt, ids) if getattr(self.gen, "socles_intermediaires", False) else None
         return self._produire(ids, max_jetons, ech, self.analyseur.decoupeur(prompt, outils), images,
-                              plafond=_plafond_reflexion(corps))
+                              plafond=_plafond_reflexion(corps), socle=socle)
+
+    SOCLE_MIN_CARACTERES = 200                          # un début stable plus court ne vaut pas un socle
+
+    def place_socle(self, corps: dict, prompt: str, ids: list[int]) -> int | None:
+        """Place en jetons du socle intermédiaire demandé par « lumen_socle » (voir l'en-tête), ou None."""
+        v = corps.get("lumen_socle")
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or int(v) < self.SOCLE_MIN_CARACTERES:
+            return None
+        messages = corps.get("messages") or []
+        systeme = messages[0].get("content") if messages and messages[0].get("role") == "system" else None
+        if not isinstance(systeme, str) or int(v) > len(systeme):
+            return None
+        stable = systeme[: int(v)]
+        i = prompt.find(stable)
+        if i < 0:
+            return None
+        debut = prompt[: i + len(stable)]
+        cle = hashlib.sha256(debut.encode()).hexdigest()
+        k = self._socles_connus.get(cle)
+        if k is None:
+            jetons = self.tok.encoder(debut)
+            # le plus long début commun : une fusion de jetons à la jonction ne décale rien
+            k = next((j for j, (a, b) in enumerate(zip(jetons, ids)) if a != b), min(len(jetons), len(ids)))
+            self._socles_connus[cle] = k
+            while len(self._socles_connus) > 32:
+                del self._socles_connus[next(iter(self._socles_connus))]
+        return k if 0 < k < len(ids) else None
 
     # ---------- plafond de réflexion, « Répondre directement » (voir l'en-tête)
 
@@ -490,9 +528,12 @@ class Serveur:
         return image
 
     def _produire(self, ids: list[int], max_jetons: int, ech: Echantillonnage, decoupe,
-                  images: list | None = None, plafond: tuple[int | None, str] = (None, "")) -> Iterator[dict]:
+                  images: list | None = None, plafond: tuple[int | None, str] = (None, ""),
+                  socle: int | None = None) -> Iterator[dict]:
         n, raison = 0, "length"
         avec_images = {"images": images} if images else {}       # les faux générateurs des tests n'en ont pas
+        if socle is not None:
+            avec_images["socle"] = socle                        # (place_socle : seulement si le générateur le connaît)
         reflexion_max, reflexion_fin = plafond
         en_cours: dict = {"decoupe": decoupe, "phrase": None, "raison": "", "referme": False}
         pensee = 0                                              # jetons de réflexion écrits

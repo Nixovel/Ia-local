@@ -40,12 +40,48 @@ CONTEXTE_DEFAUT = 32768        # --contexte auto ailleurs que pour un modèle ex
 
 
 def dossier_instantanes() -> str | None:
-    """Où le générateur garde les socles (consignes et outils déjà lus) d'un démarrage à l'autre : LUMEN_ETAT_DIR
-    (sinon ~/.lumen)/moteur/instantanes ; LUMEN_SOCLES_DISQUE=0 : en mémoire seulement."""
-    if os.environ.get("LUMEN_SOCLES_DISQUE", "").strip().lower() in ("0", "non", "faux", "false", "no"):
+    """Où le générateur garde les états (socles et conversations) d'un démarrage à l'autre : LUMEN_ETAT_DIR (sinon
+    ~/.lumen)/moteur/instantanes ; LUMEN_CACHE_DISQUE=0 (ou l'ancien LUMEN_SOCLES_DISQUE=0) : en mémoire seulement."""
+    non = ("0", "non", "faux", "false", "no")
+    if any(os.environ.get(v, "").strip().lower() in non for v in ("LUMEN_CACHE_DISQUE", "LUMEN_SOCLES_DISQUE")):
         return None
     base = os.environ.get("LUMEN_ETAT_DIR") or os.path.expanduser("~/.lumen")
     return os.path.join(base, "moteur", "instantanes")
+
+
+# Réglages du cache sur le disque (generateur.py, cache_disque.py ; docs/mlx-et-ssd.md § 14) : variable → (clé, type,
+# facteur). Absente ou illisible : la valeur par défaut du générateur.
+REGLAGES_CACHE = {
+    "LUMEN_CACHE_CONVERSATIONS": ("conversations", int, 1),     # conversations gardées (8)
+    "LUMEN_CACHE_GIO": ("octets", float, 1 << 30),               # Gio pour les conversations (8)
+    "LUMEN_CACHE_SOCLES": ("socles", int, 1),                    # socles gardés (8)
+    "LUMEN_CACHE_SOCLES_GIO": ("socles_octets", float, 1 << 30), # Gio pour les socles (2)
+    "LUMEN_CACHE_JALONS": ("jalons", int, 1),                    # jalons d'une conversation (2)
+    "LUMEN_CACHE_ESPACEMENT": ("espacement", int, 1),            # jetons entre deux jalons (2048)
+    "LUMEN_CACHE_PREPARER": ("preparer", int, 1),                # socles périmés relus au démarrage (4 ; 0 : aucun)
+    "LUMEN_CACHE_SEL": ("sel", str, None),                       # mesures : comme si les sources avaient changé
+}
+
+
+def reglages_cache(env=None) -> dict:
+    """Les réglages du cache sur le disque lus dans l'environnement (REGLAGES_CACHE)."""
+    env = os.environ if env is None else env
+    sortie = {}
+    for var, (cle, type_, facteur) in REGLAGES_CACHE.items():
+        brut = str(env.get(var, "")).strip()
+        if not brut:
+            continue
+        try:
+            v = type_(brut.replace(",", ".")) if type_ is not str else brut
+        except ValueError:
+            print(f"{var} = « {brut} » ignoré (nombre attendu)", file=sys.stderr, flush=True)
+            continue
+        if type_ is not str:
+            if v < 0:
+                continue
+            v = int(v * facteur)
+        sortie[cle] = v
+    return sortie
 
 
 def preparer_arret(posix: bool | None = None):
@@ -223,7 +259,7 @@ def main() -> None:
     # Famille du modèle (outils_appel) : découpage de la sortie, arrêts, frontière de message des instantanés
     analyseur = outils_appel.analyseur(g.meta, tok)
     gen = GenerateurLumen(modele, nom, contexte_plan, debut_reponse=analyseur.debut_reponse, mtp=mtp,
-                          dossier_instantanes=dossier_instantanes())
+                          dossier_instantanes=dossier_instantanes(), cache=reglages_cache())
     if reglage is not None:
         gen.regler_contexte_auto(reglage, detail_contexte)
     # Ctrl-C et arrêt : bloqués avant de lancer les fils du serveur, puis attendus ici
@@ -240,8 +276,14 @@ def main() -> None:
         detail += f", sans MTP ({modele.mtp_raison})"
     print(f"Prêt en {time.perf_counter() - t0:.0f} s : http://{a.hote}:{a.port}/v1 (modèle « {nom} », {detail})",
           flush=True)
+    # Socles périmés (sources du moteur modifiées) relus en fond ; une vraie requête passe devant (generateur.py)
+    threading.Thread(target=gen.preparer_socles, daemon=True, name="socles").start()
     attendre_arret()
+    t1 = time.perf_counter()
     http.shutdown()
+    # Arrêt (inactivité, « Décharger », arrêt de Lumen) : les états en attente finissent d'être écrits sur le disque
+    gen.fermer()
+    print(f"Arrêté en {time.perf_counter() - t1:.1f} s", flush=True)
 
 
 if __name__ == "__main__":
