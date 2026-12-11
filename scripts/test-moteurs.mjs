@@ -1487,7 +1487,7 @@ try {
     const win = path.join(realpathSync(tmp), 'Lumen simulé')
     // Une copie du code des moteurs à côté d'un faux moteur « installé » : MOTEUR_DIR est le dossier moteur/ voisin
     mkdirSync(path.join(win, 'agent'), { recursive: true })
-    for (const n of ['moteurs.ts', 'bibliotheque.ts', 'proc.ts']) copyFileSync(path.join(RACINE, 'agent', n), path.join(win, 'agent', n))
+    for (const n of ['moteurs.ts', 'bibliotheque.ts', 'proc.ts', 'sortie.ts']) copyFileSync(path.join(RACINE, 'agent', n), path.join(win, 'agent', n))
     writeFileSync(path.join(win, 'package.json'), JSON.stringify({ type: 'module' }))
     mkdirSync(path.join(win, 'moteur', 'lumen_moteur'), { recursive: true })
     for (const n of ['__main__.py', 'catalogue.py', 'placement.py']) writeFileSync(path.join(win, 'moteur', 'lumen_moteur', n), n === '__main__.py' ? '# --memoire\n' : '')
