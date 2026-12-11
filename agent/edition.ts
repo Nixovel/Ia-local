@@ -237,7 +237,8 @@ export function resumeEdition(chemin: string, e: Extract<Edition, { ok: true }>)
     if (fin - de + 1 > 16) return `${numeroter(lignes.slice(de - 1, de + 6), de)}\n   […]\n${numeroter(lignes.slice(fin - 6, fin), fin - 5)}`
     return numeroter(lignes.slice(de - 1, fin), de)
   })
-  return `${tete}\nRésultat (lignes ${e.plages.map(([a, b]) => (a === b ? a : `${a}-${b}`)).join(', ')}, avec 2 lignes de contexte) :\n${extraits.join('\n   ⋯\n')}`
+  const une = e.plages.length === 1 && e.plages[0][0] === e.plages[0][1]
+  return `${tete}\nRésultat (ligne${une ? '' : 's'} ${e.plages.map(([a, b]) => (a === b ? a : `${a}-${b}`)).join(', ')}, avec 2 lignes de contexte) :\n${extraits.join('\n   ⋯\n')}`
 }
 
 /** Résultat d'edit_file / lab_edit_file : le texte pour le modèle, et en cas de succès les octets à écrire. */
@@ -286,7 +287,8 @@ export function extraitLignes(texte: string, debutBrut?: unknown, finBrut?: unkn
   const debutDemande = entier(debutBrut)
   const finDemandee = entier(finBrut)
   const plage = debutDemande !== undefined || finDemandee !== undefined
-  if (!plage && total <= LIGNES_MAX && Buffer.byteLength(texte) <= OCTETS_MAX) return { texte, total, de: 1, a: total, coupe: false }
+  // Sans plage : le fichier entier s'il dépasse à peine (10 %) les 400 lignes, plutôt qu'une suite de quelques lignes
+  if (!plage && total <= LIGNES_MAX * 1.1 && Buffer.byteLength(texte) <= OCTETS_MAX) return { texte, total, de: 1, a: total, coupe: false }
   const de = Math.max(1, debutDemande ?? 1)
   if (de > total) return { texte: `[${chemin || 'Le fichier'} n'a que ${total} ligne${total > 1 ? 's' : ''} : start_line=${de} est au-delà de la fin.]`, total, de, a: de - 1, coupe: false }
   // end_line négatif : compté depuis la fin (-1 = dernière ligne)
