@@ -1,10 +1,10 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { Fragment, memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type DragEvent, type ReactNode } from 'react'
 import {
   Brain, Check, ChevronDown, ChevronRight, Code, FileCode, FileText, FolderInput, FolderKanban, Gauge, Globe, Mail, Monitor, Palette, PanelLeft,
   PanelRight, ScanLine, Settings, Share, ShieldCheck, Terminal, TriangleExclamationPoint, Upload, WifiOff, Zap,
 } from 'lucide-react'
-import { toast, useStore, type Attachment, type Conversation } from '../store'
+import { toast, useStore, type Attachment, type Conversation, type Message } from '../store'
 import { addFiles, addScreenCapture } from '../chat'
 import { canPreview, conversationFiles, type CodeFile } from '../lib/codeblocks'
 import { compact, fr, momentOfDay } from '../lib/format'
@@ -15,21 +15,38 @@ import { langLabel } from '../lib/highlight'
 import { Composer } from '../components/Composer'
 import { ModelPicker } from '../components/ModelPicker'
 import { MessageView } from '../components/Message'
-import { Deroule, etapesDuTour } from '../components/Deroule'
+import { Deroule } from '../components/Deroule'
 import { RobotAccueil, RobotMini, usePlaceRobot } from '../components/Robot'
-import { FilePanel } from '../components/FilePanel'
-import { ArtifactPanel } from '../components/ArtifactPanel'
 import { isSvgCode } from '../components/SvgImage'
 import { VoiceDock } from '../components/VoiceDock'
 import { AUTHOR, REPO_URL } from '../lib/authorship'
 import { useVoice } from '../voice/state'
-import { ImageViewer } from '../components/ImageViewer'
 import { pageCaptures } from '../components/ToolCall'
-import { LabScreen } from '../components/LabScreen'
 import { useLabScreen } from '../lib/labScreen'
+import { paresseux } from '../components/paresseux'
+import type { FilePanel as FilePanelT } from '../components/FilePanel'
+import type { ArtifactPanel as ArtifactPanelT } from '../components/ArtifactPanel'
+import type { ImageViewer as ImageViewerT } from '../components/ImageViewer'
 import { Button, IconButton, Logo, StatusDot, useClickOutside } from '../components/ui'
 
+// Panneaux ouverts à la demande (fichiers, aperçu, images, écran du labo) : chargés à leur première ouverture
+const FilePanel = paresseux<ComponentProps<typeof FilePanelT>>(() => import('../components/FilePanel'), 'FilePanel')
+const ArtifactPanel = paresseux<ComponentProps<typeof ArtifactPanelT>>(() => import('../components/ArtifactPanel'), 'ArtifactPanel')
+const ImageViewer = paresseux<ComponentProps<typeof ImageViewerT>>(() => import('../components/ImageViewer'), 'ImageViewer')
+const LabScreen = paresseux<Record<string, never>>(() => import('../components/LabScreen'), 'LabScreen')
+
 const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes('Files')
+
+/** Même contenu (mêmes objets, dans le même ordre) : le tableau précédent est gardé, les composants ne se redessinent pas. */
+const memesElements = <T,>(a: readonly T[] | undefined, b: readonly T[]) => !!a && a.length === b.length && a.every((x, i) => x === b[i])
+
+// Images d'un message (pièces jointes, captures des pages vues par l'IA), gardées tant que le message ne change pas
+const imagesParMessage = new WeakMap<Message, Attachment[]>()
+const imagesDu = (m: Message) => {
+  let l = imagesParMessage.get(m)
+  if (!l) imagesParMessage.set(m, (l = [...(m.attachments ?? []).filter((a) => a.kind === 'image'), ...pageCaptures(m)]))
+  return l
+}
 
 export function ChatView() {
   const voiceOn = useVoice((s) => s.phase !== 'off')
@@ -39,11 +56,15 @@ export function ChatView() {
   const selected = useStore((s) => s.selectedModel)
   const messages = conv?.messages
   const files = useMemo(() => (messages ? conversationFiles(messages) : []), [messages])
-  // Images de la conversation : pièces jointes, et captures des pages vues par l'IA (web_view), agrandies d'un clic
-  const images = useMemo(
-    () => (messages ? messages.flatMap((m) => [...(m.attachments ?? []).filter((a) => a.kind === 'image'), ...pageCaptures(m)]) : []),
-    [messages],
-  )
+  // Images de la conversation : pièces jointes, et captures des pages vues par l'IA (web_view), agrandies d'un clic.
+  // Pendant qu'une réponse s'écrit, la liste reste le même tableau tant qu'aucune image n'arrive.
+  const imagesPrec = useRef<Attachment[]>([])
+  const images = useMemo(() => {
+    const l = messages ? messages.flatMap(imagesDu) : []
+    if (memesElements(imagesPrec.current, l)) return imagesPrec.current
+    imagesPrec.current = l
+    return l
+  }, [messages])
   const [dragging, setDragging] = useState(false)
   const depth = useRef(0)
   const empty = !conv || conv.messages.length === 0
@@ -112,7 +133,7 @@ export function ChatView() {
         ) : (
           <>
             <Topbar conv={conv} files={files} images={images} robot={placeRobot === 'barre'} />
-            <Thread conv={conv} files={files} />
+            <Thread key={conv.id} conv={conv} files={files} />
             <div className="composer-wrap">
               {placeRobot === 'cote' && <RobotMini place="cote" />}
               {voiceOn ? <VoiceDock /> : <Composer placeholder={`Répondre à ${prettyName(selected) || 'votre modèle'}…`} />}
@@ -122,12 +143,14 @@ export function ChatView() {
         )}
       </section>
 
-      {panel?.type === 'code' && files.length > 0 && (
-        <FilePanel files={files} selectedKey={panel.key} autoPreview={panel.key === autoPreviewKey} />
-      )}
-      {panel?.type === 'artifact' && files.length > 0 && <ArtifactPanel files={files} selectedKey={panel.key} />}
-      {panel?.type === 'image' && images.length > 0 && <ImageViewer images={images} currentId={panel.id} />}
-      {labScreenOpen && !panel && <LabScreen />}
+      <Suspense fallback={null}>
+        {panel?.type === 'code' && files.length > 0 && (
+          <FilePanel files={files} selectedKey={panel.key} autoPreview={panel.key === autoPreviewKey} />
+        )}
+        {panel?.type === 'artifact' && files.length > 0 && <ArtifactPanel files={files} selectedKey={panel.key} />}
+        {panel?.type === 'image' && images.length > 0 && <ImageViewer images={images} currentId={panel.id} />}
+        {labScreenOpen && !panel && <LabScreen />}
+      </Suspense>
 
       {dragging && (
         <div className="dropzone">
@@ -145,7 +168,7 @@ export function ChatView() {
 const fournisseurEnLigne = (s: ReturnType<typeof useStore.getState>) =>
   isApiModel(s.selectedModel) ? (s.runtime.models.find((m) => m.name === s.selectedModel)?.en_ligne?.nom ?? 'le fournisseur') : null
 
-function PrivacyNote() {
+const PrivacyNote = memo(function PrivacyNote() {
   const web = useStore((s) => s.webSearch)
   const surPc = useStore((s) => isPcModel(s.selectedModel))
   const enLigne = useStore(fournisseurEnLigne)
@@ -161,7 +184,7 @@ function PrivacyNote() {
           : 'Exécution 100 % locale — aucune donnée ne quitte cette machine.'}
     </div>
   )
-}
+})
 
 function OfflineBanner() {
   const runtime = useStore((s) => s.runtime)
@@ -180,7 +203,17 @@ function OfflineBanner() {
   )
 }
 
-function Topbar({ conv, files, images, robot }: { conv: Conversation; files: CodeFile[]; images: Attachment[]; robot: boolean }) {
+/** Statistiques de la dernière réponse (le même objet tant qu'aucune réponse ne finit). */
+function statsDe(c: Conversation) {
+  for (let i = c.messages.length - 1; i >= 0; i--) {
+    const m = c.messages[i]
+    if (m.role === 'assistant' && m.stats) return m.stats
+  }
+  return undefined
+}
+
+// Pendant qu'une réponse s'écrit, la barre du haut ne se redessine que si ce qu'elle montre change
+const Topbar = memo(function Topbar({ conv, files, images, robot }: { conv: Conversation; files: CodeFile[]; images: Attachment[]; robot: boolean }) {
   const sidebarOpen = useStore((s) => s.sidebarOpen)
   const panel = useStore((s) => s.panel)
   const labMode = useStore((s) => s.labMode)
@@ -189,17 +222,18 @@ function Topbar({ conv, files, images, robot }: { conv: Conversation; files: Cod
   const project = useStore((s) => (conv.projectId ? s.projects[conv.projectId] : undefined))
   const { toggleSidebar, openPanel, updateConversation } = useStore.getState()
   const [editing, setEditing] = useState(false)
-  const last = [...conv.messages].reverse().find((m) => m.role === 'assistant' && m.stats)?.stats
+  const last = statsDe(conv)
 
   const exportMd = () => {
-    const md = [`# ${conv.title}`, '']
-    for (const m of conv.messages) {
+    const c = useStore.getState().conversations[conv.id] ?? conv
+    const md = [`# ${c.title}`, '']
+    for (const m of c.messages) {
       if (m.relance) continue // relance cachée de Lumen : pas un message de l'utilisateur
       md.push(m.role === 'user' ? '### Vous' : `### ${prettyName(m.model ?? conv.model)}`, '')
       for (const a of m.attachments ?? []) md.push(`> Pièce jointe : ${a.name}`)
       md.push(m.content, '')
     }
-    const slug = conv.title.toLowerCase().normalize('NFD').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '') || 'conversation'
+    const slug = c.title.toLowerCase().normalize('NFD').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '') || 'conversation'
     downloadText(md.join('\n'), `${slug}.md`, 'text/markdown')
   }
 
@@ -274,7 +308,10 @@ function Topbar({ conv, files, images, robot }: { conv: Conversation; files: Cod
       />
     </header>
   )
-}
+}, (a, b) =>
+  a.robot === b.robot && a.images === b.images && a.files.length === b.files.length && a.files.at(-1)?.key === b.files.at(-1)?.key &&
+  a.conv.id === b.conv.id && a.conv.title === b.conv.title && a.conv.projectId === b.conv.projectId && a.conv.model === b.conv.model &&
+  statsDe(a.conv) === statsDe(b.conv))
 
 /** Ranger la conversation dans un projet (ses consignes et ses documents vont alors au modèle), ou l'en retirer. */
 function ProjectMenu({ conv }: { conv: Conversation }) {
@@ -334,17 +371,99 @@ function ProjectMenu({ conv }: { conv: Conversation }) {
   )
 }
 
+/** Un vrai message de l'utilisateur (pas écrit pendant le travail, pas une relance cachée de Lumen) : il ouvre un tour. */
+const ouvreTour = (m: Message) => m.role === 'user' && !m.midTurn && !m.relance
+
+/**
+ * Les tours de la conversation, en une seule passe : pour chaque message de l'utilisateur qui ouvre un tour où l'IA s'est
+ * servie d'outils, ses étapes (vue d'ensemble, components/Deroule.tsx) ; et le dernier tour (seul à pouvoir être en cours).
+ */
+function decouperTours(messages: Message[]) {
+  const etapes = new Map<number, Message[]>()
+  let dernier = -1
+  for (let i = 0; i < messages.length; i++) {
+    if (!ouvreTour(messages[i])) continue
+    dernier = i
+    const l: Message[] = []
+    let outils = false
+    for (let j = i + 1; j < messages.length; j++) {
+      const m = messages[j]
+      if (m.role === 'user') {
+        if (m.midTurn || m.relance) continue
+        break
+      }
+      l.push(m)
+      outils ||= !!m.toolCalls?.length
+    }
+    if (outils) etapes.set(i, l)
+  }
+  return { etapes, dernier }
+}
+
+/** Messages dessinés tout de suite à l'ouverture d'une conversation ; les plus anciens suivent par lots, sans bloquer. */
+const PREMIERS = 16
+const PAR_LOT = 40
+/** Début du tour qui contient le message `i` (un tour n'est jamais coupé : sa vue d'ensemble est sous la demande). */
+const debutDuTour = (messages: Message[], i: number) => {
+  let k = Math.max(0, Math.min(i, messages.length - 1))
+  while (k > 0 && !ouvreTour(messages[k])) k--
+  return k
+}
+const ancrageNatif = typeof CSS !== 'undefined' && CSS.supports?.('overflow-anchor', 'auto')
+
 function Thread({ conv, files }: { conv: Conversation; files: CodeFile[] }) {
   const enCours = useStore((s) => !!s.streaming[conv.id])
   const ref = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
+  const messages = conv.messages
+  // Fichiers par message : le même tableau d'une image à l'autre pour un message inchangé (MessageView ne se redessine pas)
+  const parMsgPrec = useRef(new Map<string, CodeFile[]>())
   const byMsg = useMemo(() => {
     const map = new Map<string, CodeFile[]>()
-    for (const f of files) map.set(f.msgId, [...(map.get(f.msgId) ?? []), f])
+    for (const f of files) {
+      const l = map.get(f.msgId)
+      if (l) l.push(f)
+      else map.set(f.msgId, [f])
+    }
+    for (const [id, l] of map) {
+      const avant = parMsgPrec.current.get(id)
+      if (memesElements(avant, l)) map.set(id, avant!)
+    }
+    parMsgPrec.current = map
     return map
   }, [files])
+  const tours = useMemo(() => decouperTours(messages), [messages])
 
+  // Rendu progressif : une longue conversation s'ouvre sur ses derniers messages, les plus anciens arrivent par lots
+  // pendant que la page est libre (transition : une frappe ou un défilement passe avant). La conversation est montée
+  // à neuf à chaque changement (key), donc ce début ne vaut que pour elle.
+  const [debut, setDebut] = useState(() => debutDuTour(messages, messages.length - PREMIERS))
+  const premier = Math.min(debut, debutDuTour(messages, messages.length - 1))
+  const hauteurAvant = useRef(0)
+  const messagesRef = useRef(messages)
+  messagesRef.current = messages
   useEffect(() => {
+    if (premier <= 0) return
+    const suite = () => {
+      hauteurAvant.current = ref.current?.scrollHeight ?? 0
+      startTransition(() => setDebut((d) => debutDuTour(messagesRef.current, Math.min(d, premier) - PAR_LOT)))
+    }
+    if (typeof requestIdleCallback === 'function') {
+      const id = requestIdleCallback(suite, { timeout: 250 })
+      return () => cancelIdleCallback(id)
+    }
+    const t = setTimeout(suite, 30)
+    return () => clearTimeout(t)
+  }, [premier])
+  // Sans ancrage du défilement par le navigateur (Safari) : la lecture ne saute pas quand des messages arrivent au-dessus
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el || ancrageNatif || stick.current || !hauteurAvant.current) return
+    el.scrollTop += el.scrollHeight - hauteurAvant.current
+    hauteurAvant.current = 0
+  }, [premier])
+
+  useLayoutEffect(() => {
     stick.current = true
     const el = ref.current
     if (el) el.scrollTop = el.scrollHeight
@@ -368,6 +487,19 @@ function Thread({ conv, files }: { conv: Conversation; files: CodeFile[] }) {
     return () => ro.disconnect()
   }, [])
 
+  const rendus: ReactNode[] = []
+  for (let i = premier; i < messages.length; i++) {
+    const m = messages[i]
+    // Sous un message qui a fait travailler l'IA avec des outils : la vue d'ensemble animée du tour
+    const etapes = tours.etapes.get(i)
+    rendus.push(
+      <Fragment key={m.id}>
+        <MessageView msg={m} convId={conv.id} files={byMsg.get(m.id)} isLast={i === messages.length - 1} />
+        {etapes && <Deroule demande={m} etapes={etapes} enCours={enCours && i >= tours.dernier} />}
+      </Fragment>,
+    )
+  }
+
   return (
     <div
       className="thread"
@@ -379,16 +511,7 @@ function Thread({ conv, files }: { conv: Conversation; files: CodeFile[] }) {
     >
       <div className="thread-inner" ref={innerRef}>
         <OfflineBanner />
-        {conv.messages.map((m, i) => {
-          // Sous un message qui a fait travailler l'IA avec des outils : la vue d'ensemble animée du tour
-          const etapes = etapesDuTour(conv.messages, i)
-          return (
-            <Fragment key={m.id}>
-              <MessageView msg={m} convId={conv.id} files={byMsg.get(m.id)} isLast={i === conv.messages.length - 1} />
-              {etapes && <Deroule demande={m} etapes={etapes} enCours={enCours && !conv.messages.slice(i + 1).some((x) => x.role === 'user' && !x.midTurn && !x.relance)} />}
-            </Fragment>
-          )
-        })}
+        {rendus}
       </div>
     </div>
   )
