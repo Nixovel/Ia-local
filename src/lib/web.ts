@@ -21,9 +21,10 @@ async function pont<T>(chemin: string, corps?: unknown, retry = true): Promise<T
   return (await r.json()) as T
 }
 
-const enOutil = (p: Promise<{ ok?: boolean; output?: string }>): Promise<ToolResult> =>
+/** `complet` : la page entière pour l'interface quand le modèle n'en lit qu'un passage (agent/web.ts, pageEnTexte). */
+const enOutil = (p: Promise<{ ok?: boolean; output?: string; complet?: unknown }>): Promise<ToolResult> =>
   p.then(
-    (r) => ({ ok: r.ok !== false, output: String(r.output ?? '') }),
+    (r) => ({ ok: r.ok !== false, output: String(r.output ?? ''), ...(typeof r.complet === 'string' && r.complet ? { complet: r.complet } : {}) }),
     (e: Error) => ({ ok: false, output: `Recherche web injoignable : ${e.message}` }),
   )
 
@@ -36,8 +37,12 @@ export function webSearch(query: string, maxResults = 5, ville = ''): Promise<To
 }
 
 // ---------- Lecture d'une page ----------
-export function webFetch(url: string): Promise<ToolResult> {
-  return enOutil(pont('fetch', { url: url.trim() }))
+/**
+ * Le modèle lit un passage de la page (≈ 6 000 caractères) ; `start` : où commence le passage suivant (donné à la fin
+ * du précédent, avec les sections suivantes). L'interface reçoit la page entière (`complet`).
+ */
+export function webFetch(url: string, start = 0): Promise<ToolResult> {
+  return enOutil(pont('fetch', { url: url.trim(), start: Math.max(0, Math.floor(Number(start)) || 0) }))
 }
 
 // ---------- Voir une page (agent/navigateur.ts : navigateur sans interface, derrière le mandataire filtrant) ----------

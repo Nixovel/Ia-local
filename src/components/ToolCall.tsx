@@ -288,7 +288,7 @@ function SortieVue({ call }: { call: ToolCall }) {
     <>
       <pre className="tool-output">{call.sortieComplete}</pre>
       <span className="tool-note caption muted" title={call.output}>
-        L’IA en a lu une version raccourcie ({(call.output ?? '').length.toLocaleString('fr-FR')} caractères sur {call.sortieComplete.length.toLocaleString('fr-FR')}) : début, fin et lignes d’erreur.
+        L’IA en a lu une version raccourcie ({(call.output ?? '').length.toLocaleString('fr-FR')} caractères sur {call.sortieComplete.length.toLocaleString('fr-FR')}) : {call.name === 'web_fetch' ? 'un passage de la page, la suite à la demande' : 'début, fin et lignes d’erreur'}.
       </span>
     </>
   )

@@ -456,7 +456,7 @@ async function runClientTool(name: string, args: Record<string, unknown>): Promi
     return { ok: true, output: lines.join('\n') }
   }
   if (name === 'web_search') return webSearch(String(args.query ?? ''), Number(args.max_results) || 5)
-  if (name === 'web_fetch') return webFetch(String(args.url ?? ''))
+  if (name === 'web_fetch') return webFetch(String(args.url ?? ''), Number(args.start) || 0)
   if (name === 'web_view') return webView(String(args.url ?? ''), Number(args.defiler) || 0)
   if (name === 'weather') return weather(String(args.location ?? '').trim() || useStore.getState().userCity, Number(args.days) || 3)
   if (name === 'install_model') {

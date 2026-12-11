@@ -9,6 +9,7 @@ import { isPcModel, isRemoteModel, isStrataModel, ollama, type ModelInfo, type R
 import { PcDistantVue } from '../components/PcDistant'
 import { useMemoireMoteur } from '../lib/moteurMemoire'
 import { MemoireBadge, MemoireBascule } from '../components/MemoireMoteur'
+import { OccupationMemoire } from '../components/OccupationMemoire'
 import { capabilityTags, formatCtx, isGiantModel, modelSubtitle, prettyName, supportsThinking } from '../lib/models'
 import {
   BIENTOT_MOTEUR, CATALOG, CATALOGUE_MOTEUR, catalogueInstalle, CATEGORY_HINT, CATEGORY_LABEL, describeMachine, FIT_INFO, fitHint, fitMoteur, fitMoteurHint, fitOf, fluidLimit, GiB, memoryGB,
@@ -139,6 +140,9 @@ export function ModelsView() {
             </Button>
           </div>
         </div>
+
+        {/* Pression mémoire, swap, gros programmes et conteneurs ; risque pour Flash-Next (lecture seule) */}
+        <OccupationMemoire />
 
         <div className="tabs">
           <button type="button" className={`tab${tab === 'installed' ? ' is-on' : ''}`} onClick={() => setTab('installed')}>

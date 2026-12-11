@@ -72,8 +72,9 @@ export const WEB_TOOLS: OutilApi[] = [
     query: { type: 'string', description: 'La recherche, formulée comme dans un moteur de recherche' },
     max_results: { type: 'number', description: 'Nombre de résultats (1 à 10, 5 par défaut)' },
   }, ['query']),
-  fn('web_fetch', "Lit le contenu texte d'une page web (par exemple un résultat de web_search) pour obtenir le détail.", {
+  fn('web_fetch', "Lit le contenu texte d'une page web (par exemple un résultat de web_search) pour obtenir le détail. Une page longue se lit par passages : la fin du passage donne le start de la suite et des sections suivantes.", {
     url: { type: 'string', description: 'Adresse complète de la page (https://…)' },
+    start: { type: 'number', description: 'Où commencer, pour lire la suite ou aller à une section (le start donné à la fin du passage précédent ; 0 par défaut)' },
   }, ['url']),
   // agent/navigateur.ts : vrai navigateur sans interface, derrière le mandataire filtrant (adresses publiques seulement)
   fn('web_view', "Ouvre une page web dans un vrai navigateur (JavaScript exécuté) et la regarde comme une personne : renvoie une capture de l'écran (1280 × 800), le titre, l'adresse finale, le texte visible à l'écran, le texte de la suite et les liens. Pour les pages construites par JavaScript, la mise en page, les images, graphiques ou cartes, ou quand web_fetch ne renvoie presque rien.", {
