@@ -91,6 +91,11 @@ export type Message = {
    * la carte « Retenu ». La note (lib/memoire.ts, noteAnnulations) est gardée ici : l'historique se réécrit à l'identique.
    */
   noteMemoire?: string
+  /**
+   * Message de l'utilisateur : dossier de travail à son envoi (« » = le dossier personnel), repris dans ses repères à
+   * chaque tour (lib/historique.ts) : un set_working_dir ne réécrit plus les messages déjà envoyés.
+   */
+  dossier?: string
   createdAt: number
 }
 

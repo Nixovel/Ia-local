@@ -346,7 +346,38 @@ async function conclure(m: Moteur, res: ServerResponse, body: RequeteApi, id: st
   }
 }
 
-function toOpenAI(id: string, body: RequeteApi, connu: Connu | null = null, lumen = false): Obj {
+/**
+ * Gabarit à niveaux de réflexion (Qwen3.8 : « reasoning_effort », « xhigh ») : sans niveau, think: true y vaut
+ * « xhigh », dont la consigne (38 jetons) s'écrit EN TÊTE du prompt, avant les outils ; sans réflexion, rien. Passer
+ * d'une requête qui réfléchit à une qui ne réfléchit pas changeait donc le tout premier jeton : le moteur relisait tout
+ * (« 4410 jetons dont 0 repris » puis « 4371 dont 0 repris » au journal du 08/12/2026, scripts/test-prefixe.mjs).
+ */
+export const aNiveauxDeReflexion = (gabarit?: string) => !!gabarit && gabarit.includes('reasoning_effort') && gabarit.includes('xhigh')
+
+/** Gabarit du modèle que sert un processus du moteur de Lumen (adresse) : connu du pont, sinon lu dans son /props. */
+const gabarits = new Map<string, string>()
+async function gabaritServi(m: Moteur, id: string, adresse: string): Promise<string> {
+  const cle = `${adresse}|${id}`
+  const garde = gabarits.get(cle)
+  if (garde) return garde
+  let gabarit = ((await modelesActifs(m).catch(() => null)) ?? []).find((y) => y.id === id)?.template || (await enCache(m, id).catch(() => undefined))?.template || ''
+  if (!gabarit) {
+    // /props illisible quand le pont l'a lu (moteur occupé, démarrage) : le gabarit gardé est vide, on le redemande
+    const props: Obj = await fetch(`${adresse}/props`, { signal: AbortSignal.timeout(2000) })
+      .then((r): Promise<Obj> | Obj => (r.ok ? (r.json() as Promise<Obj>) : {}))
+      .catch((): Obj => ({}))
+    gabarit = String(props.chat_template ?? '')
+  }
+  if (gabarit) gabarits.set(cle, gabarit)
+  return gabarit
+}
+
+/**
+ * `niveaux` : le gabarit du modèle a des niveaux de réflexion (aNiveauxDeReflexion) ; think: true y devient « medium »,
+ * qui n'ajoute rien au prompt (moteur de Lumen seulement : l'interface le fait déjà, mais un autre client, ou une page
+ * qui n'a pas pu lire le gabarit, envoyait true tel quel).
+ */
+export function toOpenAI(id: string, body: RequeteApi, connu: Connu | null = null, lumen = false, niveaux = false): Obj {
   const messages: Obj[] = []
   // Consigne de la fiche, comme le SYSTEM d'un Modelfile : seulement si la requête n'en donne pas
   if (connu?.system && !(body.messages ?? []).some((x) => x.role === 'system')) messages.push({ role: 'system', content: connu.system })
@@ -395,6 +426,7 @@ function toOpenAI(id: string, body: RequeteApi, connu: Connu | null = null, lume
   else if (body.think !== undefined) {
     kwargs.enable_thinking = true
     if (typeof body.think === 'string') kwargs.reasoning_effort = body.think
+    else if (lumen && niveaux) kwargs.reasoning_effort = 'medium'
   }
   const streaming = body.stream !== false
   return {
@@ -541,7 +573,8 @@ async function chat(m: Moteur, req: IncomingMessage, res: ServerResponse, body: 
     let upstream: Response
     try {
       // Sans délai : une longue lecture de prompt (plusieurs minutes) n'est pas une panne (voir posterAuMoteur)
-      upstream = await posterAuMoteur(`${adresse}/v1/chat/completions`, toOpenAI(id, body, r.connu, m.cle === 'lumen'), ctl.signal)
+      const niveaux = m.cle === 'lumen' && body.think === true && aNiveauxDeReflexion(await gabaritServi(m, id, adresse))
+      upstream = await posterAuMoteur(`${adresse}/v1/chat/completions`, toOpenAI(id, body, r.connu, m.cle === 'lumen', niveaux), ctl.signal)
     } catch {
       if (!ctl.signal.aborted) send(res, 502, { error: await perdu(m, id, `ne répond pas (${adresse})`) })
       return
