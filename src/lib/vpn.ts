@@ -22,7 +22,7 @@ async function json<T>(r: Response): Promise<T> {
   return data as T
 }
 
-// ——— État partagé : interrogé toutes les 8 s tant qu'un composant l'affiche (1,2 s pendant une opération) ———
+// ——— État partagé : interrogé toutes les 8 s (20 s s'il est arrêté) tant qu'un composant l'affiche (1,2 s pendant une opération) ———
 let current: VpnStatus | null = null
 const listeners = new Set<() => void>()
 let timer = 0
@@ -32,7 +32,8 @@ const emit = () => listeners.forEach((l) => l())
 function schedule() {
   window.clearTimeout(timer)
   if (!listeners.size) return
-  timer = window.setTimeout(() => (document.hidden ? schedule() : void refreshVpn()), current?.busy || fast ? 1200 : 8000)
+  // VPN arrêté : relu toutes les 20 s (un démarrage lancé ailleurs apparaît vite quand même) ; actif : toutes les 8 s
+  timer = window.setTimeout(() => (document.hidden ? schedule() : void refreshVpn()), current?.busy || fast ? 1200 : current?.connected ? 8000 : 20_000)
 }
 /** Relit l'état ; refresh : revérifie aussi l'adresse vue par les sites (quelques secondes). */
 export async function refreshVpn(refresh = false): Promise<VpnStatus | null> {

@@ -10,7 +10,7 @@
  * Affichée sous votre message dès que le tour se sert d'outils (modes Agent, Web, Labo). Sans animation si le système
  * le demande (prefers-reduced-motion). Styles : Deroule.css.
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { Brain, Check, ChevronDown, Hand, MessageSquare, PenLine, Sparkles, X, type LucideIcon } from 'lucide-react'
 import type { Message, ToolCall } from '../store'
 import { toolMeta } from './ToolCall'
@@ -129,7 +129,10 @@ function disposer(cols: Bloc[][]) {
 
 const BADGES: Partial<Record<Etat, LucideIcon>> = { fait: Check, erreur: X, refuse: X, accord: Hand }
 
-export function Deroule({ demande, etapes, enCours }: { demande: Message; etapes: Message[]; enCours: boolean }) {
+const memesEtapes = (a: Message[], b: Message[]) => a === b || (a.length === b.length && a.every((m, i) => m === b[i]))
+
+// Redessinée seulement quand une de ses étapes change (pas à chaque image d'une réponse qui s'écrit ailleurs)
+export const Deroule = memo(function Deroule({ demande, etapes, enCours }: { demande: Message; etapes: Message[]; enCours: boolean }) {
   const [ouvert, setOuvert] = useState(true)
   const vue = useRef<HTMLDivElement>(null)
   const cols = colonnes(demande, etapes, enCours)
@@ -212,7 +215,7 @@ export function Deroule({ demande, etapes, enCours }: { demande: Message; etapes
       )}
     </div>
   )
-}
+}, (a, b) => a.demande === b.demande && a.enCours === b.enCours && memesEtapes(a.etapes, b.etapes))
 
 /**
  * Les étapes du tour qui commence au message de l'utilisateur `i` : les réponses de l'IA jusqu'au prochain message de

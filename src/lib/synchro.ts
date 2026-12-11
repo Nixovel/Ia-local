@@ -232,9 +232,15 @@ async function sonder() {
   }
 }
 
+/**
+ * Synchronisation coupée ici, ni jumelée à un PC, ni aucun appareil autorisé à synchroniser avec cet ordinateur : rien ne
+ * peut arriver, l'état est relu toutes les 30 s (et tout de suite après un réglage : reglerSynchro, relireSynchro).
+ */
+const auRepos = () => !!etat && !etat.reglages?.actif && !etat.client?.jumele && !Object.keys(etat.serveur?.appareils ?? {}).length
+
 function planifier(ms?: number) {
   clearTimeout(minuterie)
-  const attente = ms ?? (indisponible || (document.hidden ? 20_000 : 3000))
+  const attente = ms ?? (indisponible || (document.hidden ? 20_000 : auRepos() ? 30_000 : 3000))
   minuterie = setTimeout(() => void sonder().finally(() => planifier()), attente)
 }
 

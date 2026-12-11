@@ -1,5 +1,5 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { BookUser, Box, Command, Cpu, Folder, FolderKanban, LoaderCircle, PanelLeft, Pencil, Plus, Search, Settings, Shield, ShieldCheck, Trash, X } from 'lucide-react'
 import { useStore, type Conversation } from '../store'
 import { dayGroup, formatBytes, fr } from '../lib/format'
@@ -11,7 +11,7 @@ import { GiB, useLiveUsage } from '../lib/hardware'
 import { MemoireBadge } from './MemoireMoteur'
 import { situationMoteur } from '../lib/etatMoteur'
 import { flag, useVpn } from '../lib/vpn'
-import { IconeVenue } from './Synchro'
+import { IconeVenue } from './IconeVenue'
 
 const GROUP_ORDER = ["Aujourd'hui", 'Hier', '7 derniers jours', '30 derniers jours', 'Plus ancien']
 
@@ -205,7 +205,8 @@ export function Sidebar() {
   )
 }
 
-function ConversationItem({ c, project, active, streaming }: { c: Conversation; project?: string; active: boolean; streaming: boolean }) {
+// Pendant qu'une réponse s'écrit, sa conversation change à chaque image : les autres lignes de la liste ne bougent pas
+const ConversationItem = memo(function ConversationItem({ c, project, active, streaming }: { c: Conversation; project?: string; active: boolean; streaming: boolean }) {
   const [editing, setEditing] = useState(false)
   const [armed, trigger] = useArmed()
   const { openConversation, updateConversation, deleteConversation } = useStore.getState()
@@ -267,7 +268,7 @@ function ConversationItem({ c, project, active, streaming }: { c: Conversation; 
       )}
     </div>
   )
-}
+}, (a, b) => a.c.id === b.c.id && a.c.title === b.c.title && a.project === b.project && a.active === b.active && a.streaming === b.streaming)
 
 function RuntimeCard() {
   const runtime = useStore((s) => s.runtime)
@@ -277,7 +278,9 @@ function RuntimeCard() {
   const ici = runtime.running.filter((r) => !isPcModel(r.name))
   const loaded = ici[0] ?? runtime.running[0]
   const gpu = loaded?.size ? loaded.size_vram / loaded.size : 0
-  const live = useLiveUsage(3000)
+  // Mémoire en direct : seulement affichée avec un modèle chargé ; plus souvent pendant une génération
+  const occupe = useStore((s) => Object.keys(s.streaming).length > 0)
+  const live = useLiveUsage(loaded ? (occupe ? 3000 : 8000) : null)
   const models = GiB(ici.reduce((n, r) => n + r.size, 0))
   const other = live ? Math.max(0, live.ramUsedGB - models) : 0
   // Démarrage, veille (arrêt après inactivité), arrêt inattendu : dits tels quels, le moteur redémarre au prochain message

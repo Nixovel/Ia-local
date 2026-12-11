@@ -13,11 +13,45 @@
  * l'ancienne toile (contexte compris) avant de monter la nouvelle. Les toiles ne captent aucun clic
  * (pointer-events: none) et apparaissent en fondu une fois leur première image dessinée.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { useStore } from '../store'
-import { monterRobot, type EtatRobot, type Robot } from '../lib/robot3d'
+import type { EtatRobot, monterRobot as Monter, Robot } from '../lib/robot3d'
 import { useEtatRobot } from '../lib/robotEtat'
 import './Robot.css'
+
+// three.js (≈ 500 Ko) n'est chargé qu'une fois la page affichée : la zone de saisie répond avant que le robot arrive
+// (il apparaît en fondu à sa première image, comme avant). Sans le module (réseau coupé), comme sans WebGL : pas de robot.
+let monterCharge: typeof Monter | null = null
+let chargement: Promise<typeof Monter> | null = null
+const chargerRobot = () =>
+  (chargement ??= import('../lib/robot3d').then((m) => (monterCharge = m.monterRobot)))
+
+/** monterRobot une fois le module chargé (null avant) ; surEchec si le module ne se charge pas. */
+function useMonterRobot(surEchec: () => void): typeof Monter | null {
+  const [m, setM] = useState<typeof Monter | null>(() => monterCharge)
+  useEffect(() => {
+    if (m) return
+    let vivant = true
+    // Un peu après l'affichage (0,4 s), quand la page n'a rien d'autre à faire : les premières frappes dans la zone de
+    // saisie passent avant la mise en route du robot (module three.js, scène, premiers shaders)
+    const go = () =>
+      chargerRobot().then(
+        (f) => vivant && setM(() => f),
+        () => vivant && surEchec(),
+      )
+    let idle = 0
+    const t = window.setTimeout(() => {
+      if (typeof requestIdleCallback === 'function') idle = requestIdleCallback(go, { timeout: 1000 })
+      else go()
+    }, monterCharge || chargement ? 0 : 400)
+    return () => {
+      vivant = false
+      clearTimeout(t)
+      if (idle) cancelIdleCallback(idle)
+    }
+  }, [m, surEchec])
+  return m
+}
 
 /** Donne l'état courant au robot (et à un robot remonté, par exemple au rechargement à chaud). */
 function useEtatVers(robot: RefObject<Robot | null>): RefObject<EtatRobot> {
@@ -35,11 +69,12 @@ export function RobotAccueil({ bloc, surEchec }: { bloc: RefObject<HTMLElement |
   const robot = useRef<Robot | null>(null)
   const etat = useEtatVers(robot)
   const [pret, setPret] = useState(false)
+  const monterRobot = useMonterRobot(surEchec)
 
   useEffect(() => {
     const t = toile.current
     const b = bloc.current
-    if (!t || !b) return
+    if (!t || !b || !monterRobot) return
     let r: Robot | null = null
     try {
       r = monterRobot(t, { cadrage: 'accueil', pret: () => setPret(true), perdu: surEchec })
@@ -118,23 +153,24 @@ export function usePlaceRobot(col: RefObject<HTMLElement | null>): 'cote' | 'bar
   return place
 }
 
-export function RobotMini({ place }: { place: 'cote' | 'barre' }) {
+export const RobotMini = memo(function RobotMini({ place }: { place: 'cote' | 'barre' }) {
   const actif = useStore((s) => s.robotMini)
   const [echec, setEchec] = useState(false)
   const surEchec = useCallback(() => setEchec(true), [])
   if (!actif || echec) return null
   return <RobotMiniToile place={place} surEchec={surEchec} />
-}
+})
 
 function RobotMiniToile({ place, surEchec }: { place: 'cote' | 'barre'; surEchec: () => void }) {
   const toile = useRef<HTMLCanvasElement>(null)
   const robot = useRef<Robot | null>(null)
   const etat = useEtatVers(robot)
   const [pret, setPret] = useState(false)
+  const monterRobot = useMonterRobot(surEchec)
 
   useEffect(() => {
     const t = toile.current
-    if (!t) return
+    if (!t || !monterRobot) return
     let r: Robot | null = null
     try {
       r = monterRobot(t, { cadrage: place === 'cote' ? 'buste' : 'tete', pret: () => setPret(true), perdu: surEchec })

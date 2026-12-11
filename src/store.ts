@@ -299,9 +299,25 @@ export type State = Persisted & {
   setMemoireEnLigne: (on: boolean) => void
 }
 
-// --- Persistance IndexedDB, écrite au plus toutes les 600 ms (évite de sérialiser à chaque token),
-// avec une copie sur le disque par le serveur (lib/sauvegarde.ts → ~/.lumen/donnees) : conversations, projets, réglages.
+// --- Persistance IndexedDB, avec une copie sur le disque par le serveur (lib/sauvegarde.ts → ~/.lumen/donnees) :
+// conversations, projets, réglages. Chaque écriture recopie tout l'état (IndexedDB) et la conversation modifiée entière
+// (disque) : on écrit donc le moins souvent possible, sans jamais perdre la fin d'une réponse.
+//  - rien n'est écrit si rien de ce qui est gardé n'a changé (les relectures de l'état du moteur, toutes les quelques
+//    secondes, ne changent que `runtime`, qui n'est pas gardé) ;
+//  - hors génération : 600 ms après le dernier changement, au plus 3 s après le premier ;
+//  - pendant une génération, les jetons seuls n'écrivent qu'au plus toutes les 10 s, et seulement dans IndexedDB (filet
+//    en cas de panne) ; un changement qui compte (nouveau message, fin d'une étape, outil lancé ou fini, erreur) repasse
+//    à 600 ms / 3 s, disque compris ;
+//  - fin de la génération : écriture immédiate ;
+//  - onglet caché ou fermé : écriture immédiate, et la réponse en cours est aussi copiée dans le localStorage
+//    (écriture synchrone, garantie même si l'onglet se ferme avant la fin de l'écriture IndexedDB) : reprise au
+//    démarrage suivant si elle est plus avancée que ce qu'IndexedDB et le disque ont gardé (reprendreSecours).
 const STORE_KEY = 'lumen'
+/** Copie de secours de la réponse en cours, écrite quand l'onglet est caché ou fermé pendant une génération. */
+const SECOURS_KEY = 'lumen-secours'
+const DEBOUNCE_MS = 600
+const MAX_MS = 3000
+const MAX_FLUX_MS = 10_000
 /** Réglages copiés sur le disque et repris par une page qui n'a encore rien (autre port, navigateur nettoyé). */
 const REGLAGES = [
   'selectedModel', 'modelSettings', 'sidebarOpen', 'agentMode', 'agentCwd', 'suggestModels', 'handoffMode', 'modelVariant',
@@ -317,38 +333,230 @@ const donneesDe = (s: Persisted): Donnees => ({
   reglages: Object.fromEntries(REGLAGES.map((k) => [k, s[k]])),
 })
 let pending: StorageValue<Persisted> | null = null
+/** Dernier état confié à IndexedDB (ou lu au démarrage) : un état identique n'est pas réécrit. */
+let ecrit: Persisted | null = null
 let pendingSince = 0
+/** Un changement qui compte attend d'être écrit (sinon, pendant une génération, ce ne sont que des jetons). */
+let important = false
 let timer: ReturnType<typeof setTimeout> | undefined
 /** IndexedDB n'avait rien pour cette page au démarrage. */
 let pageVide = false
-const flush = () => {
+/** État complet du store (connu une fois le store créé) : générations en cours, pour le rythme des écritures. */
+let lireEtat: (() => State) | null = null
+let signaturePrecedente = ''
+let fluxPrecedent = false
+
+/** Mêmes données gardées (les objets du store sont immuables : même référence = même contenu). */
+function memeEtat(a: Persisted, b: Persisted): boolean {
+  for (const k of Object.keys(a) as (keyof Persisted)[]) {
+    if (k === 'draft') {
+      if (a.draft.text !== b.draft?.text) return false
+    } else if (a[k] !== b[k]) return false
+  }
+  return true
+}
+
+/**
+ * Ce qui compte dans les générations en cours, sans le texte : nombre de messages, fin d'une étape, état des outils,
+ * erreur. Un changement de cette signature est écrit vite ; des jetons en plus ne la changent pas.
+ */
+function signatureFlux(s: State): string {
+  let sig = ''
+  for (const id in s.streaming) {
+    const msgs = s.conversations[id]?.messages
+    if (!msgs) continue
+    const der = msgs[msgs.length - 1]
+    sig += `${id}:${msgs.length}:${der?.streaming ? 1 : 0}:${der?.error ? 1 : 0}:${der?.phase ?? ''}:${der?.toolCalls?.map((t) => t.status).join(',') ?? ''};`
+  }
+  return sig
+}
+
+/** La copie du disque attend la dernière écriture d'IndexedDB (écrite pendant une génération, sans le disque). */
+let disqueEnRetard = false
+
+/**
+ * `disque` : envoyer aussi au serveur la copie du disque. Pendant une génération, l'écriture périodique des jetons ne
+ * va qu'à IndexedDB : l'envoi d'une conversation entière au serveur coûte, lui, ~25 ms à la page par mégaoctet. Le
+ * disque reçoit tout à chaque changement qui compte et à la fin de la génération (et IndexedDB, plus avancé, repart
+ * vers le disque au démarrage suivant si la page s'est arrêtée entre-temps).
+ */
+const flush = (disque = true) => {
   clearTimeout(timer)
-  if (!pending) return
+  if (!pending) {
+    if (disque && disqueEnRetard && ecrit) {
+      disqueEnRetard = false
+      sauvegarderServeur(donneesDe(ecrit))
+    }
+    return
+  }
   const v = pending
   pending = null
   pendingSince = 0
-  idbSet(STORE_KEY, v).catch((e) => console.error('Sauvegarde impossible', e))
-  sauvegarderServeur(donneesDe(v.state))
+  important = false
+  ecrit = v.state
+  idbSet(STORE_KEY, v).then(
+    () => {
+      // Écrit pour de bon : la copie de secours ne sert plus, sauf si une génération continue (onglet caché)
+      if (!lireEtat || !Object.keys(lireEtat().streaming).length) retirerSecours()
+    },
+    (e) => console.error('Sauvegarde impossible', e),
+  )
+  if (disque) {
+    disqueEnRetard = false
+    sauvegarderServeur(donneesDe(v.state))
+  } else disqueEnRetard = true
 }
+
+/** `changement` : l'état gardé vient de changer (sinon : seulement voir si la génération vient de finir). */
+function planifier(changement: boolean) {
+  const s = lireEtat?.()
+  const flux = !!s && Object.keys(s.streaming).length > 0
+  // Fin de la génération : la réponse complète est écrite tout de suite
+  if (fluxPrecedent && !flux) {
+    fluxPrecedent = false
+    signaturePrecedente = ''
+    return flush()
+  }
+  fluxPrecedent = flux
+  if (!changement) return
+  if (flux) {
+    const sig = signatureFlux(s!)
+    if (sig !== signaturePrecedente) important = true
+    signaturePrecedente = sig
+  }
+  const now = Date.now()
+  pendingSince ||= now
+  const jetons = flux && !important
+  const limite = jetons ? MAX_FLUX_MS : MAX_MS
+  if (now - pendingSince >= limite) return flush(!jetons)
+  clearTimeout(timer)
+  timer = setTimeout(() => flush(!jetons), jetons ? pendingSince + limite - now : DEBOUNCE_MS)
+}
+
 const storage: PersistStorage<Persisted> = {
   getItem: async (name) => {
     const v = await idbGet<StorageValue<Persisted>>(name)
     pageVide = !v
+    ecrit = v?.state ?? null
     return v ?? null
   },
   setItem: (_name, value) => {
+    // Rien de ce qui est gardé n'a changé (état du moteur relu, panneau ouvert…) : rien à écrire
+    const base = pending?.state ?? ecrit
+    const meme = !!base && memeEtat(value.state, base)
+    if (meme && !pending) {
+      fluxPrecedent = !!lireEtat && Object.keys(lireEtat().streaming).length > 0
+      return
+    }
     pending = value
-    pendingSince ||= Date.now()
-    clearTimeout(timer)
-    // Pendant un long streaming, on sauvegarde quand même au moins toutes les 3 s.
-    if (Date.now() - pendingSince > 3000) flush()
-    else timer = setTimeout(flush, 600)
+    planifier(!meme)
   },
   removeItem: (name) => idbDel(name),
 }
+
+// ---------- Copie de secours de la réponse en cours (onglet caché ou fermé pendant une génération)
+
+type Secours = { at: number; conversations: { convId: string; messages: Message[] }[] }
+
+function retirerSecours() {
+  try {
+    localStorage.removeItem(SECOURS_KEY)
+  } catch {
+    /* stockage indisponible */
+  }
+}
+
+/** Les messages du tour en cours de chaque génération (depuis le dernier message de l'utilisateur), sans les images lourdes. */
+function ecrireSecours() {
+  const s = lireEtat?.()
+  if (!s) return
+  const conversations: Secours['conversations'] = []
+  for (const convId in s.streaming) {
+    const msgs = s.conversations[convId]?.messages
+    if (!msgs?.length) continue
+    let i = msgs.length - 1
+    while (i > 0 && !(msgs[i].role === 'user' && !msgs[i].midTurn && !msgs[i].relance)) i--
+    conversations.push({
+      convId,
+      messages: msgs.slice(i).map((m) =>
+        m.attachments?.some((a) => a.dataUrl && a.dataUrl.length > 200_000)
+          ? { ...m, attachments: m.attachments.map((a) => (a.dataUrl && a.dataUrl.length > 200_000 ? { ...a, dataUrl: undefined } : a)) }
+          : m,
+      ),
+    })
+  }
+  try {
+    if (conversations.length) localStorage.setItem(SECOURS_KEY, JSON.stringify({ at: Date.now(), conversations } satisfies Secours))
+    else localStorage.removeItem(SECOURS_KEY)
+  } catch {
+    /* plein ou indisponible : IndexedDB reste la copie principale */
+  }
+}
+
+const tailleTexte = (m: Message) => m.content.length + (m.thinking?.length ?? 0) + (m.toolCalls?.length ?? 0)
+
+/**
+ * Au démarrage : une réponse copiée en secours (onglet fermé pendant qu'elle s'écrivait) plus avancée que celle
+ * d'IndexedDB la remplace ; un message qui manque à la fin de sa conversation est ajouté. La conversation, plus avancée,
+ * part ensuite vers le disque comme toute modification.
+ */
+function reprendreSecours() {
+  let brut: string | null = null
+  try {
+    brut = localStorage.getItem(SECOURS_KEY)
+  } catch {
+    return
+  }
+  if (!brut) return
+  let sec: Secours
+  try {
+    sec = JSON.parse(brut) as Secours
+  } catch {
+    return retirerSecours()
+  }
+  const s = useStore.getState()
+  const conversations = { ...s.conversations }
+  let change = false
+  for (const { convId, messages } of sec.conversations ?? []) {
+    const c = conversations[convId]
+    if (!c || !Array.isArray(messages)) continue
+    const msgs = [...c.messages]
+    let modifie = false
+    for (const m of messages) {
+      if (!m?.id) continue
+      const k = msgs.findIndex((x) => x.id === m.id)
+      if (k >= 0) {
+        const x = msgs[k]
+        if (tailleTexte(m) > tailleTexte(x)) {
+          msgs[k] = { ...m, attachments: x.attachments ?? m.attachments }
+          modifie = true
+        }
+      } else if (msgs.length && messages.indexOf(m) > 0 && msgs[msgs.length - 1].id === messages[messages.indexOf(m) - 1]?.id) {
+        msgs.push(m)
+        modifie = true
+      }
+    }
+    if (modifie) {
+      conversations[convId] = { ...c, messages: msgs, updatedAt: Math.max(c.updatedAt ?? 0, sec.at ?? 0) }
+      change = true
+    }
+  }
+  if (change) useStore.setState({ conversations })
+  // Retirée après la prochaine écriture réussie (flush) ; rien à reprendre : retirée tout de suite
+  else retirerSecours()
+}
+
 if (typeof window !== 'undefined') {
-  window.addEventListener('pagehide', flush)
-  document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && flush())
+  const cacher = () => {
+    ecrireSecours()
+    flush(true)
+  }
+  window.addEventListener('pagehide', cacher)
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') cacher()
+    // La page est toujours là : sa copie de secours ne sert plus (elle sera réécrite si l'onglet est de nouveau caché)
+    else if (lireEtat && !Object.keys(lireEtat().streaming).length) retirerSecours()
+  })
 }
 
 const mapConv = (s: State, id: string, fn: (c: Conversation) => Conversation) => {
@@ -358,6 +566,7 @@ const mapConv = (s: State, id: string, fn: (c: Conversation) => Conversation) =>
 
 /** Relectures de l'état des moteurs en cours (refreshRuntime). */
 let relectures = 0
+const memeJson = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b)
 
 export const useStore = create<State>()(
   persist(
@@ -567,11 +776,29 @@ export const useStore = create<State>()(
         if (relectures > 0 && !full) return
         relectures++
         try {
-          const [v, running, etat] = await Promise.all([ollama.version(), ollama.ps(), ollama.etat()])
-          let models = get().runtime.models
-          if (full || !models.length) models = await ollama.tags()
-          retenirModeles(models)
-          set({ runtime: { connected: true, version: v.version, moteur: v.moteur, models, running, etat } })
+          const avant = get().runtime
+          // La version ne change qu'avec un redémarrage de Lumen : relue avec la liste complète, pas à chaque relecture
+          const leger = !full && avant.connected === true && !!avant.version
+          const [v, running, etat] = await Promise.all([leger ? null : ollama.version(), ollama.ps(), ollama.etat()])
+          let models = avant.models
+          if (full || !models.length) {
+            const lus = await ollama.tags()
+            if (!memeJson(lus, models)) models = lus
+          }
+          if (models !== avant.models) retenirModeles(models)
+          // Mêmes valeurs : mêmes objets (les composants abonnés ne se redessinent pas), et rien du tout si rien n'a changé
+          const runtime: Runtime = {
+            connected: true,
+            version: v ? v.version : avant.version,
+            moteur: v && !memeJson(v.moteur, avant.moteur) ? v.moteur : avant.moteur,
+            models,
+            running: memeJson(running, avant.running) ? avant.running : running,
+            etat: memeJson(etat, avant.etat) ? avant.etat : etat,
+          }
+          const inchange =
+            avant.connected === true && !avant.error && runtime.version === avant.version && runtime.moteur === avant.moteur &&
+            runtime.models === avant.models && runtime.running === avant.running && runtime.etat === avant.etat
+          if (!inchange) set({ runtime })
           if (get().hydrated) {
             const chat = models.filter(isChatModel)
             const choisi = get().selectedModel
@@ -727,7 +954,11 @@ function stopInterrupted() {
   if (changed) useStore.setState({ conversations })
 }
 
+lireEtat = useStore.getState
+
 async function onHydrated() {
+  // Réponse en cours quand l'onglet s'est fermé : sa copie de secours, si elle est plus avancée, avant la fusion
+  reprendreSecours()
   // Copie du disque d'abord (2,5 s au plus : sinon la page démarre avec IndexedDB et fusionne dès que le serveur répond)
   const disque = demarrerSauvegarde({ lire: () => donneesDe(useStore.getState()), appliquer: appliquerDisque }, pageVide)
   await Promise.race([disque, new Promise((r) => setTimeout(r, 2500))])

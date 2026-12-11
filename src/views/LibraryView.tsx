@@ -60,7 +60,7 @@ export function LibraryView() {
           <Button
             icon={FileArchive}
             disabled={!fls.length}
-            onClick={() => downloadBlob(zipFiles(fls.map(({ f }) => ({ name: f.filename, content: f.code }))), 'lumen-fichiers.zip')}
+            onClick={() => void zipFiles(fls.map(({ f }) => ({ name: f.filename, content: f.code }))).then((b) => downloadBlob(b, 'lumen-fichiers.zip'))}
           >
             Tout télécharger (.zip)
           </Button>

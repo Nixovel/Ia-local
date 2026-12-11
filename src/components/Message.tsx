@@ -1,5 +1,5 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeftRight, Brain, Check, ChevronDown, Clock, Copy, Download, ExternalLink, FastForward, FileCode, ListCollapse, LoaderCircle, Play, RefreshCw, RotateCcw, ShieldCheck, Square, TriangleExclamationPoint, Volume2 } from 'lucide-react'
 import { useStore, type Message } from '../store'
 import { answerWithoutThinking, regenerate, resolveOverflow } from '../chat'
@@ -28,7 +28,7 @@ export const MessageView = memo(
     if (props.msg.relance) return null
     return props.msg.role === 'user' ? <UserMessage {...props} /> : <AssistantMessage {...props} />
   },
-  (a, b) => a.msg === b.msg && a.isLast === b.isLast && filesKey(a.files) === filesKey(b.files),
+  (a, b) => a.msg === b.msg && a.isLast === b.isLast && a.convId === b.convId && (a.files === b.files || filesKey(a.files) === filesKey(b.files)),
 )
 
 function UserMessage({ msg }: Props) {
@@ -85,26 +85,27 @@ function RestartButton({ convId }: { convId: string }) {
 }
 
 function AssistantMessage({ msg, convId, files, isLast }: Props) {
-  const busy = useStore((s) => !!s.streaming[convId])
-  const running = useStore((s) => s.runtime.running)
-  const etatMoteurs = useStore((s) => s.runtime.etat)
-  const panel = useStore((s) => s.panel)
+  const model = msg.model ?? ''
+  const named = (files ?? []).filter((f) => f.named && f.complete && f.source === 'assistant')
+  // Conversation vocale : le texte suit la voix (sous-titres) ; sinon il suit le modèle
+  const voiced = useVoiceReveal(msg.id, msg.content)
+  const waiting = (msg.streaming && !msg.content && !msg.thinking) || voiced === ''
+  // Abonnements étroits : un message ne se redessine que si ce qu'il montre change (pas à chaque relecture de l'état
+  // du moteur, ni quand un panneau s'ouvre pour un autre message). Seul le dernier message dépend de la génération.
+  const busy = useStore((s) => isLast && !!s.streaming[convId])
+  const loaded = useStore((s) => !!waiting && s.runtime.running.some((r) => r.name === model))
+  const etatMoteurs = useStore((s) => (waiting ? s.runtime.etat : undefined))
+  const panelKey = useStore((s) => (named.length && (s.panel?.type === 'code' || s.panel?.type === 'artifact') ? s.panel.key : null))
   const openPanel = useStore((s) => s.openPanel)
   const [copied, copy] = useCopy()
   const reading = useVoice((s) => s.readingId === msg.id)
   const readingLoading = useVoice((s) => s.readingId === msg.id && s.readingLoading)
   const voiceOn = useVoice((s) => s.phase !== 'off')
-  const named = (files ?? []).filter((f) => f.named && f.complete && f.source === 'assistant')
-  // Conversation vocale : le texte suit la voix (sous-titres) ; sinon il suit le modèle
-  const voiced = useVoiceReveal(msg.id, msg.content)
-  const waiting = (msg.streaming && !msg.content && !msg.thinking) || voiced === ''
   const now = useNow(!!waiting)
   const elapsed = Math.max(0, Math.floor((now - msg.createdAt) / 1000))
   // Le texte s'écrit à un rythme régulier au lieu d'apparaître par paquets de tokens.
   const shown = useSmoothText(voiced ?? msg.content, !!msg.streaming || voiced !== null)
   const typing = !!msg.streaming || voiced !== null || shown.length < msg.content.length
-  const model = msg.model ?? ''
-  const loaded = running.some((r) => r.name === model)
 
   return (
     <div className={`msg msg-assistant${msg.agentStep ? ' is-step' : ''}`}>
@@ -226,7 +227,7 @@ function AssistantMessage({ msg, convId, files, isLast }: Props) {
       {named.length > 0 && (
         <div className="file-cards">
           {named.map((f) => {
-            const active = (panel?.type === 'code' || panel?.type === 'artifact') && panel.key === f.key
+            const active = panelKey === f.key
             const apercu = genreArtefact(f)
             return (
               <div key={f.key} className={`file-card${active ? ' is-active' : ''}`}>
@@ -339,6 +340,7 @@ function useSmoothText(target: string, streaming: boolean): string {
     if (!streaming && shownRef.current >= targetRef.current.length) return
     let raf = 0
     let last = performance.now()
+    let dernierRendu = 0
     const tick = (now: number) => {
       const dt = Math.min(64, now - last) / 1000
       last = now
@@ -355,7 +357,10 @@ function useSmoothText(target: string, streaming: boolean): string {
         const speed = streaming ? Math.max(base, backlog / 0.6) : Math.max(base * 2, backlog / 0.25)
         pos.current = Math.min(total, pos.current + speed * dt)
         const n = Math.floor(pos.current)
-        if (n !== shownRef.current) {
+        // Au plus une mise à jour toutes les 15 ms (60 par seconde, même sur un écran 120 Hz) : le texte coule pareil
+        // à l'œil, pour deux fois moins de rendus ; le dernier caractère n'attend jamais.
+        if (n !== shownRef.current && (now - dernierRendu >= 15 || n >= total)) {
+          dernierRendu = now
           shownRef.current = n
           setShown(n)
         }
@@ -477,12 +482,40 @@ function useNow(active: boolean) {
   return now
 }
 
-const lastLine = (text: string) =>
-  text
-    .split('\n')
-    .map((l) => l.replace(/[*#`_>-]+/g, ' ').trim())
-    .filter(Boolean)
-    .pop() ?? ''
+/** Dernière ligne non vide (sans marques Markdown), lue depuis la fin : la réflexion peut faire 60 000 caractères. */
+function lastLine(text: string): string {
+  let fin = text.length
+  while (fin > 0) {
+    const debut = text.lastIndexOf('\n', fin - 1)
+    const l = text.slice(debut + 1, fin).replace(/[*#`_>-]+/g, ' ').trim()
+    if (l) return l
+    fin = Math.max(0, debut)
+  }
+  return ''
+}
+
+/**
+ * Texte de la réflexion découpé en morceaux d'une quarantaine de lignes, chacun dans son bloc : pendant qu'elle s'écrit,
+ * seul le dernier morceau change (les autres ne sont ni recomparés par React ni remis en page par le navigateur). Les
+ * coupures tombent après une ligne non vide : le rendu est identique à un seul bloc.
+ */
+const LIGNES_PAR_MORCEAU = 40
+function morceaux(text: string): string[] {
+  const lignes = text.split('\n')
+  const out: string[] = []
+  let debut = 0
+  for (let i = 0; i < lignes.length; i++) {
+    if (i - debut + 1 >= LIGNES_PAR_MORCEAU && lignes[i] !== '' && i < lignes.length - 1) {
+      out.push(lignes.slice(debut, i + 1).join('\n'))
+      debut = i + 1
+    }
+  }
+  out.push(lignes.slice(debut).join('\n'))
+  return out
+}
+const Morceau = memo(function Morceau({ texte }: { texte: string }) {
+  return <div className="thinking-morceau">{texte}</div>
+})
 
 /**
  * `niveau` : niveau de réflexion demandé (lib/reflexion.ts), dit discrètement en tête (« Réflexion rapide »), avec sa
@@ -518,7 +551,18 @@ function Thinking({ text, seconds, startedAt, live, onSkip, niveau, raison, coup
         )}
       </div>
       {live && !open && <div className="thinking-preview">{lastLine(text)}</div>}
-      {open && <div className="thinking-body">{text}</div>}
+      {open && <ThinkingBody text={text} />}
+    </div>
+  )
+}
+
+function ThinkingBody({ text }: { text: string }) {
+  const parts = useMemo(() => morceaux(text), [text])
+  return (
+    <div className="thinking-body">
+      {parts.map((t, i) => (
+        <Morceau key={i} texte={t} />
+      ))}
     </div>
   )
 }

@@ -1,5 +1,5 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
-import { useEffect, useRef } from 'react'
+import { memo, useEffect, useRef } from 'react'
 import { Hand, Mic, MicOff, X } from 'lucide-react'
 import { meter, useVoice } from '../voice/state'
 import { interrupt, stopConversation, toggleMic } from '../voice/conversation'
@@ -16,7 +16,7 @@ const STATUS = {
 } as const
 
 /** Conversation vocale (à la place de la zone de saisie) : orbe qui vit avec la voix, ce qui a été compris, ce qui est dit. */
-export function VoiceDock() {
+export const VoiceDock = memo(function VoiceDock() {
   const phase = useVoice((s) => s.phase)
   const heard = useVoice((s) => s.heard)
   const saying = useVoice((s) => s.saying)
@@ -108,4 +108,4 @@ export function VoiceDock() {
       </div>
     </div>
   )
-}
+})

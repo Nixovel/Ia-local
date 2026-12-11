@@ -1,5 +1,4 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
-import { strToU8, zipSync } from 'fflate'
 
 export function downloadBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob)
@@ -117,7 +116,9 @@ export const isTextFile = (f: File) =>
   TEXT_NAMES.test(f.name) ||
   ['application/json', 'application/xml', 'application/javascript', 'application/x-sh', 'application/sql'].includes(f.type)
 
-export function zipFiles(files: { name: string; content: string }[]): Blob {
+/** Archive .zip (fflate, chargé seulement quand on télécharge une archive). */
+export async function zipFiles(files: { name: string; content: string }[]): Promise<Blob> {
+  const { strToU8, zipSync } = await import('fflate')
   const entries: Record<string, Uint8Array> = {}
   for (const f of files) {
     let name = f.name.replace(/^\/+/, '')

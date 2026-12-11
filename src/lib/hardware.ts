@@ -355,10 +355,11 @@ export async function fetchUsage(): Promise<Usage> {
   return (await r.json()) as Usage
 }
 
-/** Mesure en direct toutes les `ms` millisecondes, seulement quand la page est visible. */
-export function useLiveUsage(ms = 2000): Usage | null {
+/** Mesure en direct toutes les `ms` millisecondes, seulement quand la page est visible ; null : aucune mesure. */
+export function useLiveUsage(ms: number | null = 2000): Usage | null {
   const [u, setU] = useState<Usage | null>(null)
   useEffect(() => {
+    if (ms === null) return
     let alive = true
     const tick = () => {
       if (!document.hidden) fetchUsage().then((x) => alive && setU(x), () => {})
