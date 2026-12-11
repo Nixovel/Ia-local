@@ -214,6 +214,8 @@ def ple(R: mx.array, ids: list[int], p: dict, table: TablePLE, etat: EtatPLE, me
     C = acc * mx.sigmoid(acc)                                  # silu
 
     # 4. Mise à jour de l'état, puis ajout de G (non normalisé) et de C aux 4 flux.
-    etat.hist = H[T:]                                          # les 9 dernières lignes de N
+    # Les 9 dernières lignes de N ; pour un long passage, une COPIE (× 1 : mêmes bits) : la tranche H[T:] est une vue qui
+    # garderait H entier ((9 + T) × 40 Kio) dans l'état et ses instantanés
+    etat.hist = H[T:] if T <= 64 else H[T:] * 1
     etat.derniers = [p1, p2]
     return R.astype(mx.float32) + G + C.reshape(T, hc, d)

@@ -169,6 +169,11 @@ class ExpertsEnCache:
         # Lecture d'avance (anticiper) : (couche, expert) → (classe, place réservée, lectures) ; pas encore demandés
         self._vol: dict[tuple[int, int], tuple[int, int, list]] = {}
         self.avance = {"lancees": 0, "utiles": 0, "perdues": 0, "annulees": 0, "attente_s": 0.0}
+        # Lecture d'un prompt par l'union des experts choisis (lancer_experts, places_experts) : lancés en fond (prédits),
+        # utiles (prédits et demandés), urgents (demandés sans avoir été prédits), inutiles (prédits à tort)
+        self.prompt = {"lances": 0, "utiles": 0, "urgents": 0, "inutiles": 0}
+        self._proteges: set[tuple[int, int]] = set()                         # mode cache : jamais évincés
+        self._en_lecture: dict[tuple[int, int], list] = {}                    # mode cache : lus en fond dans le cache
         self._fond: threading.Thread | None = None
         self._stop_fond = threading.Event()
         self.trouves = self.lus = 0
@@ -483,6 +488,8 @@ class ExpertsEnCache:
         """Après un long prompt (et au départ) : la mémoire des zones tampon sert de places de cache en plus, découpée
         en places de chaque classe (selon _parts, comme le cache, la plus grande classe complétée jusqu'à la
         garantie d'emprunt ; une seule classe : 2 × 512 places, comme avant)."""
+        for zone in list(self._en_fond):                                       # plus aucune lecture en vol vers les
+            self._attendre_zone(zone)                                          # zones (elles redeviennent du cache)
         if not self.zones:
             return
         grande = self.classes[-1]
@@ -527,6 +534,184 @@ class ExpertsEnCache:
             sortie[e] = place
             self.lus += 1
         return sortie
+
+    # ---------- lecture d'un prompt par l'UNION des experts choisis (décembre 2026, branche opti-prefill)
+
+    def _attendre_zone(self, zone: int) -> None:
+        """Les lectures encore en vol vers la zone `zone` (d'une autre couche) finissent avant qu'on la réécrive : un
+        expert e de la couche l et l'expert e de la couche l + 2 ont la même place dans la zone."""
+        _, lectures = self._en_fond.pop(zone, (None, {}))
+        for fs in lectures.values():
+            for f in fs:
+                if not f.cancel():
+                    f.result()
+
+    def lancer_experts(self, l: int, zone: int, experts) -> int:
+        """Lance EN FOND la lecture des experts `experts` de la couche l absents du cache (et pas déjà lancés vers
+        cette zone pour cette couche) vers la zone tampon `zone`, sans rien évincer du cache. Plusieurs appels pour
+        la même couche s'ajoutent. Rend le nombre d'experts lancés."""
+        couche, lectures = self._en_fond.get(zone, (None, None))
+        if couche != l:
+            self._attendre_zone(zone)
+            lectures = {}
+            self._en_fond[zone] = (l, lectures)
+        debut, pas = self._zone(zone), self.tailles[l]
+        n = 0
+        for e in experts:
+            e = int(e)
+            if e in lectures or (l, e) in self._ou:
+                continue
+            place = (debut + e * pas) // self.unite
+            lectures[e] = [self._fils.submit(self._lire, (place, l, e, k)) for k in range(3)]
+            n += 1
+        self.prompt["lances"] += n
+        return n
+
+    def places_experts(self, l: int, zone: int, experts) -> np.ndarray:
+        """(nombre,) int32 : la place de chacun des experts `experts` de la couche l (celle du cache s'il y est, sinon
+        celle de la zone tampon : on attend sa lecture, lancée par lancer_experts ou faite ici, en urgence) ; −1 pour
+        les autres. Les lectures lancées pour des experts qui n'en font pas partie (prédiction fausse) sont annulées
+        si elles n'ont pas commencé ; au retour, plus aucune lecture n'est en vol vers cette zone."""
+        couche, lectures = self._en_fond.pop(zone, (None, {}))
+        if couche != l:
+            self._en_fond[zone] = (couche, lectures)
+            self._attendre_zone(zone)
+            lectures = {}
+        voulus = sorted({int(e) for e in experts})
+        garder = set(voulus)
+        for e, fs in lectures.items():
+            if e not in garder:
+                for f in fs:
+                    f.cancel()
+                self.prompt["inutiles"] += 1
+        debut, pas = self._zone(zone), self.tailles[l]
+        sortie = np.full(self.nombre, -1, dtype=np.int32)
+        attente = []
+        for e in voulus:
+            place = self._place_en_cache((l, e))
+            if place is not None:
+                sortie[e] = place
+                self.trouves += 1
+                continue
+            place = (debut + e * pas) // self.unite
+            fs = lectures.get(e)
+            if fs is None:
+                fs = [self._fils.submit(self._lire, (place, l, e, k)) for k in range(3)]
+                self.prompt["urgents"] += 1
+            else:
+                self.prompt["utiles"] += 1
+            attente += fs
+            sortie[e] = place
+            self.lus += 1
+        for f in attente:
+            f.result()
+        for fs in lectures.values():                     # aussi celles d'un expert trouvé entre-temps dans le cache,
+            for f in fs:                                 # ou prédit à tort et déjà commencées : la zone sera réécrite
+                if not f.cancelled():
+                    f.result()
+        return sortie
+
+    # ---------- petit segment de prompt : l'union lue DANS le cache, au bout froid (sans reprendre les zones tampon)
+
+    def lancer_cache(self, l: int, experts) -> int:
+        """Comme lancer_experts, mais vers des places du CACHE : chaque expert absent prend la place du plus ancien non
+        protégé, entre au bout FROID du LRU (évincé le premier ensuite, comme un segment lu « à la demande ») et reste
+        protégé jusqu'à la couche d'après la sienne (places_cache). Les zones tampon restent prêtées au cache : un petit
+        segment n'en oublie plus le contenu (≈ 1 200 experts, un tiers du cache d'econome). Rend le nombre lancé."""
+        n = 0
+        with self._verrou:
+            for e in experts:
+                cle = (l, int(e))
+                if cle in self._ou or cle in self._vol:
+                    continue
+                try:
+                    j, place = self._place_libre(l, self._proteges)
+                except RuntimeError:                                   # tout est protégé : le reste attendra
+                    break
+                self._ranger(cle, j, place)
+                self.classes[j].lru.move_to_end(cle, last=False)
+                self._proteges.add(cle)
+                self._en_lecture[cle] = [self._fils.submit(self._lire, (place, l, int(e), k)) for k in range(3)]
+                n += 1
+        self.prompt["lances"] += n
+        return n
+
+    def _oublier(self, cle) -> None:
+        """Sous le verrou : l'expert quitte le cache, sa place redevient libre."""
+        j = self._ou.pop(cle)
+        self.classes[j].libres.append(self.classes[j].lru.pop(cle))
+
+    def places_cache(self, l: int, experts) -> np.ndarray:
+        """Comme places_experts, en mode cache (lancer_cache) : (nombre,) int32, la place de chaque expert demandé (−1
+        pour les autres), une fois lu. Les protections des couches d'avant sont levées (leurs calculs sont évalués) ;
+        celles de la couche l restent jusqu'à la suivante. Un expert lancé à tort est annulé (place rendue) ou, déjà
+        lu, gardé au bout froid. Les absents non lancés sont lus ici, en urgence."""
+        voulus = sorted({int(e) for e in experts})
+        garder = set(voulus)
+        sortie = np.full(self.nombre, -1, dtype=np.int32)
+        attente, travaux = [], []
+        with self._verrou:
+            self._proteges = {c for c in self._proteges if c[0] >= l}
+            for cle in [c for c in self._en_lecture if c[0] == l and c[1] not in garder]:
+                fs = self._en_lecture.pop(cle)
+                annulees = [f.cancel() for f in fs]
+                for f, a in zip(fs, annulees):
+                    if not a:
+                        f.result()
+                if any(annulees):                                       # lecture incomplète : place rendue
+                    self._oublier(cle)
+                self._proteges.discard(cle)
+                self.prompt["inutiles"] += 1
+            demandes = self._proteges | {(l, e) for e in voulus}
+            for e in voulus:
+                cle = (l, e)
+                fs = self._en_lecture.pop(cle, None)
+                if fs is not None:
+                    attente += fs
+                    self.prompt["utiles"] += 1
+                    self.lus += 1
+                    sortie[e] = self._place_en_cache(cle)
+                    continue
+                place = self._place_en_cache(cle)
+                if place is not None:
+                    self.trouves += 1
+                else:
+                    j, place = self._place_libre(l, demandes)
+                    self._ranger(cle, j, place)
+                    self.classes[j].lru.move_to_end(cle, last=False)
+                    travaux += [(place, l, e, k) for k in range(3)]
+                    self.prompt["urgents"] += 1
+                    self.lus += 1
+                self._proteges.add(cle)
+                sortie[e] = place
+            if travaux:
+                attente += [self._fils.submit(self._lire, t) for t in travaux]
+        for f in attente:
+            f.result()
+        return sortie
+
+    def rechauffer(self, l: int, experts) -> None:
+        """Les experts de la couche l (ceux des derniers jetons d'un segment, qui serviront aux premiers mots de la
+        réponse) passent au bout CHAUD du LRU (mode cache ; en mode zones, adopter les copie dans le cache)."""
+        with self._verrou:
+            for e in experts:
+                cle = (l, int(e))
+                j = self._ou.get(cle)
+                if j is not None:
+                    self.classes[j].lru.move_to_end(cle)
+
+    def finir_cache(self) -> None:
+        """Fin d'un segment en mode cache (ou erreur au milieu) : plus de lecture en vol, plus de protection."""
+        with self._verrou:
+            for cle, fs in list(self._en_lecture.items()):
+                annulees = [f.cancel() for f in fs]
+                for f, a in zip(fs, annulees):
+                    if not a:
+                        f.result()
+                if any(annulees):
+                    self._oublier(cle)
+            self._en_lecture.clear()
+            self._proteges.clear()
 
     def adopter(self, l: int, zone: int, experts, places: np.ndarray | None = None) -> None:
         """Copie dans le cache (par le processeur, ~0,1 ms par expert) les experts de la couche l pris dans la zone
@@ -697,7 +882,7 @@ class ExpertsEnCache:
         return {"places": self.places, "occupees": len(self._ou), "trouves": self.trouves, "lus": self.lus,
                 "taux": self.trouves / total if total else 0.0, "classes": len(self.classes),
                 "places_par_classe": [len(c.lru) + len(c.libres) for c in self.classes],
-                "lecture_avance": dict(self.avance)}
+                "lecture_avance": dict(self.avance), "prompt": dict(self.prompt)}
 
     def fermer(self) -> None:
         self.arreter_fond()

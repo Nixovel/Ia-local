@@ -222,6 +222,23 @@ class Architecture(abc.ABC):
         """Copie indépendante de etat (par défaut etat.copie())."""
         return etat.copie()
 
+    points_en_une_passe: bool = False         # True : avancer_points lit un segment d'un trait en gardant l'état à
+                                              # chaque point (qwen4exp sur MLX : les experts de chaque couche ne sont
+                                              # lus qu'une fois sur le SSD) ; sinon le générateur coupe la lecture
+
+    def avancer_points(self, ids: Sequence[int], etat: Etat, points: Sequence[int]):
+        """Comme avancer(ids, etat), et rend (logits, [état après ids[:c] pour chaque c de points]) : des copies
+        indépendantes, aux mêmes nombres (aux arrondis près) que si la lecture avait été coupée à chaque point. Par
+        défaut : coupée à chaque point (une passe par morceau), comme le faisait le générateur."""
+        copies, fait = [], 0
+        logits = None
+        for c in sorted({int(c) for c in points if 0 < int(c) < len(ids)}) + [len(ids)]:
+            logits = self.avancer(list(ids[fait:c]), etat)
+            if c < len(ids):
+                copies.append(self.copier_etat(etat))
+            fait = c
+        return logits, copies
+
     def tronquable(self, n: int, c: int) -> bool:
         """Vrai si l'état d'une séquence de n jetons peut donner, par tronquer, celui de ses c premiers jetons (0 < c
         ≤ n) : le générateur lit alors un prompt d'un trait et prend ses instantanés après coup, au lieu de couper la

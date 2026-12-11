@@ -427,6 +427,21 @@ class GenerateurLumen:
         arrets = [c for c in coupures if c not in apres_coup]
         reste = ids[etat.longueur :]
         logits = None
+        # Une architecture qui garde l'état aux points sans couper la lecture (Architecture.points_en_une_passe :
+        # qwen4exp sur MLX, décembre 2026) lit chaque morceau d'un trait : avant, un ajout de l'agent (appel d'outil,
+        # résultat, début de réponse) se lisait en 2 ou 3 passes, chacune relisant ses experts sur le SSD.
+        une_passe = bool(getattr(self.modele, "points_en_une_passe", False)) and not images
+        while reste and une_passe:
+            pas = reste[:MORCEAU]
+            debut = etat.longueur
+            points = [c - debut for c in arrets if debut < c < debut + len(pas)]
+            if points:
+                logits, copies = self.modele.avancer_points(pas, etat, points)
+                for c, copie in zip(points, copies):
+                    self._garder(copie, images, copier=False, socle=debut + c == socle)
+            else:
+                logits = self.modele.avancer(pas, etat)
+            reste = reste[len(pas) :]
         while reste:
             pas = reste[:MORCEAU]
             suivante = next((c for c in arrets if etat.longueur < c < etat.longueur + len(pas)), None)

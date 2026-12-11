@@ -211,6 +211,14 @@ class Qwen4Exp(Architecture):
             return self.modele.avancer(ids, etat, tous_les_logits, images=self._verifier_images(images))
         return self.modele.avancer(ids, etat, tous_les_logits)
 
+    points_en_une_passe = True                   # avancer_points : un segment lu d'un trait (modele.Modele.avancer_points)
+
+    def avancer_points(self, ids: Sequence[int], etat: Etat, points: Sequence[int]):
+        lire = getattr(self.modele, "avancer_points", None)                # un Modele enveloppé par les tests : coupée
+        if not callable(lire):
+            return super().avancer_points(ids, etat, points)
+        return lire([int(i) for i in ids], etat, [int(c) for c in points])
+
     def _verifier_images(self, images) -> list[tuple]:
         """Les ImageEncodee du prompt, vérifiées (qwen35.verifier_images) ; refus clair sans projecteur branché, ou si
         la M-RoPE de l'en-tête n'est pas celle que blocs/qsa.py calcule ([11, 11, 10, 0], 64 dimensions)."""

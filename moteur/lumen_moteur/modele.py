@@ -79,6 +79,14 @@ SEUIL_COUCHE = 256             # au-delà de ce nombre de jetons, lecture couche
                                # 7,9 (384). Était 64 : la question d'une nouvelle conversation (65 à 90 jetons avec ses
                                # repères) passait par le chemin lent.
 MORCEAU = 1024                 # jetons calculés ensemble dans une couche (mémoire bornée)
+PREDITS = 10                   # lecture d'un prompt par union (experts autres que Q2_0, _couches_generiques) : choix du
+                               # routeur de la couche l + 1, appliqué à l'entrée du MoE de la couche l, gardés par jeton
+                               # pour prédire l'union de la couche suivante (lue en fond pendant le calcul)
+SEUIL_ZONES = 512              # jusqu'à ce nombre de jetons, l'union est lue DANS le cache, au bout froid du LRU
+                               # (ExpertsEnCache.lancer_cache) : les zones tampon restent prêtées au cache et rien n'y est
+                               # oublié ; au-delà, dans les zones tampon (qui sont alors reprises au cache)
+SEUIL_TOUT = 2048              # à partir de ce nombre de jetons, l'union d'une couche approche ses 512 experts : on lit
+                               # tous les absents de la couche suivante dès le début de la couche (comme avant)
 GROUPE_MOE = 4096              # experts autres que Q2_0 : jetons calculés ensemble par le MoE d'une couche
 ADOPTES = 8                    # derniers jetons du prompt dont on garde les experts en cache
 DENSE = 1 << 40                # budget de l'indexeur « illimité » : attention dense quelle que soit la longueur
@@ -431,7 +439,7 @@ class Modele:
         images : celles de tout le prompt, (debut, plongements (n, 2560), gh, gw) triées (voir l'en-tête), ou None.
         """
         rope, morceaux = self._positions(etat, len(ids), images)
-        if len(ids) > SEUIL_COUCHE and getattr(self.experts, "zones", 0) >= 2:
+        if self._par_couche(len(ids)):
             return self._avancer_par_couche(ids, etat, tous_les_logits, rope, morceaux)
         R = self._passe(ids, etat, rope, morceaux)
         logits = tete(R if tous_les_logits else R[-1:], self.poids.globaux())
@@ -441,6 +449,37 @@ class Modele:
             self.crochet_mtp(R, ids, etat)
         mx.async_eval(logits, *etat.tableaux())                            # état complet calculé dans ce fil
         return logits
+
+    def _generiques(self) -> bool:
+        """Experts autres que Q2_0 « classique », calculés par tuiles (noyaux.moe_tuiles) : Flash-Next IQ3_XXS…"""
+        disp = getattr(self.experts, "dispositions", {})
+        return bool(disp) and all(not d.q2_0_classique and noyaux.tuiles_possibles(d) for d in disp.values())
+
+    def _par_couche(self, T: int) -> bool:
+        """Lecture couche par couche (une lecture de chaque couche d'experts pour tout le segment, en fond) ? Il faut
+        les deux zones tampon. Experts génériques : dès plus de NT_MAX jetons (seule l'union des experts choisis est
+        lue, prédite une couche d'avance : _couches_generiques) ; Q2_0 : au-delà de SEUIL_COUCHE (tous les absents)."""
+        if getattr(self.experts, "zones", 0) < 2:
+            return False
+        return T > (NT_MAX if self._generiques() else SEUIL_COUCHE)
+
+    def avancer_points(self, ids: list[int], etat: Etat, points: list[int]) -> tuple[mx.array, list[Etat]]:
+        """Comme avancer(ids, etat), et rend aussi l'état après ids[:c] pour chaque c de `points` (0 < c < len(ids),
+        croissants), des états indépendants comme Etat.copie() : les points de sauvegarde du générateur (frontières
+        de message). Lecture couche par couche : les experts de chaque couche ne sont lus qu'UNE fois pour tout le
+        segment, au lieu d'une passe (et d'une lecture de ses experts sur le SSD) par morceau entre deux points ; seuls
+        les états qui en dépendent (GDN, caches QSA, PLE, tête MTP) sont copiés au passage de chaque point. Sinon (pas
+        de zones, Q2_0, images, peu de jetons) : lecture morceau par morceau, comme avant."""
+        points = sorted({int(c) for c in points if 0 < int(c) < len(ids)})
+        if not points or etat.rope is not None or not self._par_couche(len(ids)) or not self._generiques():
+            copies, fait = [], 0
+            for c in points + [len(ids)]:
+                logits = self.avancer(ids[fait:c], etat)
+                if c < len(ids):
+                    copies.append(etat.copie())
+                fait = c
+            return logits, copies
+        return self._avancer_par_couche(ids, etat, False, None, (), points=points)
 
     def _passe(self, ids: list[int], etat: Etat, rope, morceaux, gardes: list | None = None,
                etats_ple: list | None = None) -> mx.array:
@@ -543,7 +582,7 @@ class Modele:
         mx.async_eval(*etat.tableaux())
 
     def _avancer_par_couche(self, ids: list[int], etat: Etat, tous_les_logits: bool, rope: np.ndarray | None = None,
-                            morceaux: list = ()) -> mx.array:
+                            morceaux: list = (), points: list[int] | None = None):
         """
         Long prompt, couche par couche : tous les jetons passent la couche l (par morceaux de MORCEAU jetons, dans
         l'ordre, pour borner la mémoire) avant la couche l + 1. Chaque couche d'experts n'est donc lue qu'une fois
@@ -555,24 +594,50 @@ class Modele:
         k = self.k
         x0 = self._entree(ids, list(morceaux))
         R = mx.contiguous(mx.broadcast_to(x0[:, None, :], (T, 4, x0.shape[1])))
-        bornes = [(a, min(T, a + MORCEAU)) for a in range(0, T, MORCEAU)]
+        coupes = sorted({*range(MORCEAU, T, MORCEAU), *(points or [])})           # morceaux : aussi aux points
+        bornes = list(zip([0, *coupes], [*coupes, T]))
         ex = self.experts
-        ex.liberer_zones()
-        ex.lancer_couche(0, 0)
+        generique = self._generiques()
+        avant = (etat.longueur, list(etat.ids), etat.mtp)                         # pour les états aux points
+        # États aux points : leurs couches et leur PLE sont copiées au passage (_couches_generiques)
+        etats_points = {c: Etat([None] * n, etat.ple.copie(), etat.longueur + c, decalage=etat.decalage)
+                        for c in (points or [])}
+        # Petit segment aux experts génériques : l'union lue dans le cache lui-même (mode cache, zones gardées prêtées)
+        cache = generique and T <= SEUIL_ZONES and hasattr(ex, "lancer_cache") and ex.places >= 2 * ex.nombre
+        if not cache:
+            ex.liberer_zones()
+        if not generique or T >= SEUIL_TOUT:
+            ex.lancer_couche(0, 0)
         Lineaire.garder_deq = True
         try:
-            logits, R = self._couches_du_prompt(ids, etat, tous_les_logits, R, bornes, k, rope)
+            if generique:
+                logits, R = self._couches_generiques(ids, etat, tous_les_logits, R, bornes, k, rope, etats_points,
+                                                     cache=cache)
+            else:
+                logits, R = self._couches_du_prompt(ids, etat, tous_les_logits, R, bornes, k, rope)
         finally:
-            ex.rendre_zones()
+            if cache:
+                ex.finir_cache()
+            else:
+                ex.rendre_zones()
             Lineaire.garder_deq = False
             for l in range(n):
                 for v in self.poids.couche(l).values():
                     if isinstance(v, Lineaire):
                         v.oublier()
+        copies = []
+        for c, e in sorted(etats_points.items()):
+            e.ids = avant[1] + list(ids[:c])
+            e.mtp = None if avant[2] is None else avant[2].copie()
+            if self.crochet_mtp is not None:              # tête MTP : les c premiers jetons de la passe ; peu de
+                # jetons : leurs lignes restent en attente dans l'état, d'où une copie (une tranche de R garderait R entier)
+                self.crochet_mtp(R[:c] * 1 if c <= 64 else R[:c], ids[:c], e)
+            mx.eval(e.tableaux())
+            copies.append(e)
         if self.crochet_mtp is not None:                   # hors de garder_deq : la tête ne garde rien de déquantifié
             self.crochet_mtp(R, ids, etat)
         mx.async_eval(logits, *etat.tableaux())
-        return logits
+        return logits if points is None else (logits, copies)
 
     def _couches_du_prompt(self, ids, etat, tous_les_logits, R, bornes, k, rope=None) -> mx.array:
         T, n, ex = len(ids), self.nb_couches, self.experts
@@ -613,6 +678,93 @@ class Modele:
                 if isinstance(v, Lineaire):
                     v.oublier()
             ex.adopter(l, l % 2, np.unique(derniers[-ADOPTES:]), places)      # pour les premiers mots de la réponse
+        logits = tete(R if tous_les_logits else R[-1:], self.poids.globaux())
+        etat.longueur += T
+        etat.ids.extend(ids)
+        return logits, R
+
+    def _couches_generiques(self, ids, etat, tous_les_logits, R, bornes, k, rope, etats_points: dict,
+                            cache: bool = False):
+        """Long prompt (ou segment de plus de NT_MAX jetons), experts autres que Q2_0, couche par couche (décembre 2026,
+        branche opti-prefill ; docs/mlx-et-ssd.md § 13) :
+          - l'attention (et la PLE) de la couche l pour tous les morceaux, puis le routeur pour TOUS les jetons : l'union
+            des experts choisis par la couche ;
+          - le routeur de la couche l + 1, appliqué à la même entrée, en prédit l'union (PREDITS choix par jeton) ;
+          - les experts de l'union absents du cache viennent de la zone tampon de la couche (lus en fond depuis la
+            prédiction de la couche précédente ; ceux qu'elle avait manqués, lus ici en urgence ; les prédits inutiles,
+            annulés), puis l'union prédite de l + 1 part en lecture vers l'autre zone pendant le calcul de l ;
+          - le MoE par tuiles (noyaux.moe_tuiles) : chaque expert décodé une fois pour ses jetons.
+        Avant, chaque couche lisait TOUS ses experts absents (≈ 470 sur 512 en econome, 40 Go par passe, 6 s de SSD)
+        quel que soit le nombre de jetons, et un segment de ≤ 256 jetons lisait son union sans recouvrement. Au-delà de
+        SEUIL_TOUT jetons, l'union approche 512 : tous les absents de l + 1 sont lancés dès le début de la couche l.
+        etats_points : {c: Etat} des points de sauvegarde (avancer_points) ; leurs couches et leur PLE sont copiées
+        au passage du point c (fin d'un morceau).
+        cache : petit segment (≤ SEUIL_ZONES jetons) : l'union est lue dans le cache, au bout froid du LRU, protégée le
+        temps de sa couche (ExpertsEnCache.lancer_cache, places_cache), au lieu des zones tampon ; les experts des
+        derniers jetons passent ensuite au bout chaud (rechauffer)."""
+        from .blocs.moe import _partage, _projection_f32, router
+        T, n, ex = len(ids), self.nb_couches, self.experts
+        tout = T >= SEUIL_TOUT
+        for l in range(n):
+            p = self.poids.couche(l)
+            disp = ex.dispositions[l]
+            if tout and l + 1 < n:
+                ex.lancer_couche(l + 1, (l + 1) % 2)                          # tous les absents de l + 1, en fond
+            parts = []
+            for a, b in bornes:
+                Rc, xin, inj = self._avant_moe(R[a:b], ids[a:b], p, etat, l, rope)
+                mx.eval(Rc, xin, inj)
+                parts.append((a, b, Rc, xin, inj))
+                e = etats_points.get(b)
+                if e is not None:                                               # point de sauvegarde : état de la
+                    e.couches[l] = etat.couches[l].copie()                      # couche après les b premiers jetons
+                    if l in self.couches_ple:
+                        e.ple = etat.ple.copie()
+            R = None                                                            # l'entrée de la couche n'est plus utile
+            X = parts[0][3] if len(parts) == 1 else mx.concatenate([q[3] for q in parts], axis=0)
+            idx, w = router(X, p, k)
+            if tout:
+                places = ex.places_couche(l, l % 2)
+            else:
+                if l + 1 < n:
+                    # Union prédite de la couche suivante (calculée avant d'attendre les lectures de celle-ci)
+                    q = self.poids.couche(l + 1)
+                    pr = _projection_f32(q["ffn_gate_inp"], X)
+                    kp = min(PREDITS, pr.shape[-1])
+                    choix = mx.argpartition(-pr, kth=kp - 1, axis=-1)[:, :kp]
+                    suivante = np.unique(np.array(choix))
+                if cache:
+                    places = ex.places_cache(l, np.unique(idx))
+                    if l + 1 < n:
+                        ex.lancer_cache(l + 1, suivante)
+                else:
+                    if l == 0:
+                        ex.lancer_experts(0, 0, np.unique(idx))
+                    places = ex.places_experts(l, l % 2, np.unique(idx))
+                    if l + 1 < n:
+                        ex.lancer_experts(l + 1, (l + 1) % 2, suivante)
+            pl = places[idx].astype(np.int32)
+            morceaux = []
+            for g0 in range(0, len(parts), GROUPE_MOE // MORCEAU):
+                groupe = parts[g0 : g0 + GROUPE_MOE // MORCEAU]
+                a, b = groupe[0][0], groupe[-1][1]
+                Rg, Xg, Ig = (mx.concatenate([q[i] for q in groupe], axis=0) if len(groupe) > 1 else groupe[0][i]
+                              for i in (2, 3, 4))
+                ym = noyaux.moe_tuiles(Xg, ex.arene, pl[a:b], w[a:b], disp) + _partage(Xg, p)
+                Rg = combiner_rapide(Rg, Ig, ym)
+                mx.eval(Rg)
+                morceaux.append(Rg)
+                for i in range(g0, g0 + len(groupe)):
+                    parts[i] = None
+            R = morceaux[0] if len(morceaux) == 1 else mx.concatenate(morceaux, axis=0)
+            del X, parts
+            for v in p.values():
+                if isinstance(v, Lineaire):
+                    v.oublier()
+            if cache:                                                          # pour les premiers mots de la réponse
+                ex.rechauffer(l, np.unique(idx[-ADOPTES:]))
+            else:
+                ex.adopter(l, l % 2, np.unique(idx[-ADOPTES:]), places)
         logits = tete(R if tous_les_logits else R[-1:], self.poids.globaux())
         etat.longueur += T
         etat.ids.extend(ids)

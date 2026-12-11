@@ -325,7 +325,10 @@ class TeteMTPQwen4Exp(TeteMTP):
             # 0,6 Gio) ; rien n'est gardé pour retenir (seule une vérification, de quelques jetons, en a besoin)
             self.ecrire_attente(em)
             self._ecrire_prompt(em, prec, R, list(ids), p0)
-            em.h = R[T - 1 : T]
+            # Une COPIE de la dernière ligne (× 1 : mêmes bits) : la tranche R[T − 1 : T] est une vue qui garde tout R
+            # en mémoire (T × 40 Kio : 671 Mio pour 16 384 jetons), dans l'état et dans chaque instantané qui le
+            # partage (décembre 2026, mesuré : 320 Mio retenus par la tranche d'un R de 8 192 jetons)
+            em.h = R[T - 1 : T] * 1
             self._derniere = None
             return
         if prec is not None:                                       # paires (R_{p0−1}, t_p0) … (R_{p0+T−2}, t_…)
