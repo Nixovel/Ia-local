@@ -10,6 +10,8 @@ import type { ApiMessage } from './ollama'
 import { langFromFilename } from './codeblocks'
 import { noteDuNiveau, type NiveauReflexion, type Pas } from './reflexion'
 import { etapeEchouee } from './brouillon'
+import { detectTask } from './strengths'
+import { prettyName } from './models'
 
 /** Raccourcit un long texte en gardant le début et la fin. */
 export function clip(text: string, max: number): string {
@@ -50,12 +52,58 @@ export const MIDTURN_NOTE =
   "(ce qui est fait, ce qui est en cours, ce qui reste), puis, si la tâche n'est pas finie, continue-la dans le même message avec tes outils. " +
   "S'il te corrige ou change la demande, adapte la suite. S'il te dit d'arrêter, arrête-toi et dis où tu en es.)"
 
+/** Demande d'image : Lumen ne génère pas de photo, le modèle dessine en SVG (affiché comme une image dans le fil). */
+export const IMAGE_PROMPT = [
+  "L'utilisateur veut une image. Tu la crées en dessinant un SVG, que l'interface affiche directement comme une image (téléchargeable en SVG et PNG).",
+  "- Réponds par une phrase courte, puis un seul bloc ```svg contenant un SVG complet et autonome : <svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 L H\" width=\"L\" height=\"H\"> (512 × 512 par défaut, 1200 × 630 pour une bannière).",
+  '- Soigne le rendu : composition centrée et équilibrée, palette harmonieuse, dégradés et ombres douces dans <defs>, formes et chemins précis, fond adapté.',
+  "- Pas de script, pas d'image ni de police externes ; le texte éventuel utilise font-family=\"sans-serif\".",
+  '- Après le bloc, une ou deux lignes : ce que montre le dessin et des variantes possibles (couleurs, style, format).',
+  "- Pour dessiner, n'utilise aucun outil : écris le bloc svg dans ta réponse. Seulement si l'utilisateur demande d'enregistrer l'image (et que tu as write_file), écris aussi ce SVG dans un fichier.",
+  "Ne dis pas que tu ne peux pas créer d'image : dessine-la.",
+].join('\n')
+
+/**
+ * Jointe à la demande d'image (detectTask), comme les autres notes : elle dépend du message seul. Dans les consignes, elle
+ * changeait le début du prompt à chaque demande d'image, puis au message suivant : tout l'historique était relu deux fois.
+ */
+export const NOTE_IMAGE = `(Note de Lumen, pas de l'utilisateur :\n${IMAGE_PROMPT})`
+
+/**
+ * Passage de relais entre modèles, joint au message de l'utilisateur auquel le nouveau modèle répond en premier. Dans
+ * les consignes, elle n'était envoyée qu'avec la première requête : l'étape suivante et le message suivant relisaient
+ * toute la conversation. `resume` : la conversation a été résumée pour lui.
+ */
+export function noteRelais(ancien: string, resume: boolean): string {
+  return (
+    `(Note de Lumen, pas de l'utilisateur : à partir de ce message, tu prends le relais d'un autre modèle (${ancien}), avec qui cette ` +
+    `conversation a commencé. ${resume ? 'Le résumé et les messages ci-dessus te donnent' : "Tout l'historique ci-dessus te donne"} le contexte : ` +
+    'tiens-en compte et garde la continuité (fichiers, décisions, ton).)'
+  )
+}
+
+export type OptionsHistorique = {
+  /**
+   * Passage de relais de la requête en cours : note jointe au message `id` (la réponse qui le dira, Message.context.from,
+   * n'est pas encore dans l'historique). Ensuite, elle se lit sur cette réponse : l'historique se réécrit à l'identique.
+   */
+  relais?: { id: string; de: string; resume: boolean }
+  /**
+   * Mémoire allégée (`compact` > 0) : les messages d'avant cet indice de `msgs` sont allégés, les suivants restent
+   * entiers (sauf au niveau 3 : sorties de 6 000 caractères au plus). Sans elle : tout, sauf la dernière étape.
+   * requete.ts (historiqueAllege) la choisit parmi des paliers fixes : elle ne bouge que par gros blocs.
+   */
+  limite?: number
+}
+
 /**
  * `compact` allège l'historique quand la mémoire du modèle déborde :
  * 1 = longues sorties d'outils des étapes passées raccourcies ; 2 = en plus, contenus déjà écrits par les outils réduits
  * à leur début ; 3 = en dernier recours, la dernière étape aussi (sortie gardée plus longue : le modèle en a besoin).
  * `context` (date, dossier de travail : voir turnContext) donne les repères de chaque message de l'utilisateur, d'après
- * son heure d'envoi : un message garde les mêmes repères d'un tour à l'autre, l'historique se réécrit à l'identique.
+ * son heure d'envoi et le dossier de travail d'alors (Message.dossier) : un message garde les mêmes repères d'un tour à
+ * l'autre, l'historique se réécrit à l'identique (avant, le dossier actuel était remis dans TOUS les messages : un
+ * set_working_dir faisait relire toute la conversation).
  * `pensees` : les notes de réflexion de chaque réponse (Message.notesReflexion, lib/brouillon.ts) partent avec elle
  * (champ « thinking », que le pont passe au moteur en reasoning_content : le gabarit de Qwen3.8 les replace dans le
  * bloc <think> de la réponse, pour TOUTES les réponses tant que preserve_thinking n'est pas false). Moteurs locaux
@@ -63,10 +111,11 @@ export const MIDTURN_NOTE =
  * Mémoire allégée (compact) : celles des étapes passées sont retirées, comme leurs longues sorties d'outils.
  */
 export function buildMessages(msgs: Message[], system: string, vision: boolean, summary?: Conversation['summary'], compact = 0,
-  context: ((quand: Date) => string) | null = null, pensees = false): ApiMessage[] {
+  context: ((quand: Date, dossier?: string) => string) | null = null, pensees = false, o: OptionsHistorique = {}): ApiMessage[] {
   const out: ApiMessage[] = []
   // Messages envoyés juste après un arrêt en pleine tâche : ils portent la consigne de répondre d'abord (RESUME_NOTE)
   const resumed = new Set(msgs.flatMap((m, i) => (m.role === 'user' && !m.relance && i > 0 && cutShort(msgs[i - 1]) ? [m.id] : [])))
+  const indice = new Map(msgs.map((m, i) => [m.id, i]))
   // Avec un résumé, les messages qu'il couvre sont remplacés par lui.
   const cut = summary ? msgs.findIndex((m) => m.id === summary.uptoId) : -1
   const sys = [
@@ -83,7 +132,7 @@ export function buildMessages(msgs: Message[], system: string, vision: boolean, 
   }
   const lastAssistant = kept.findLastIndex((m) => m.role === 'assistant')
   for (const [i, m] of kept.entries()) {
-    const latest = i >= lastAssistant
+    const latest = o.limite !== undefined ? (indice.get(m.id) ?? i) >= o.limite : i >= lastAssistant
     const old = compact > 0 && (!latest || compact >= 3)
     const maxOut = latest ? 6000 : compact >= 2 ? 600 : 1500
     if (m.role === 'user' && m.relance) {
@@ -91,8 +140,9 @@ export function buildMessages(msgs: Message[], system: string, vision: boolean, 
       out.push({ role: 'user', content: m.content })
     } else if (m.role === 'user') {
       const files = (m.attachments ?? []).filter((a) => a.kind === 'file')
+      const avecImages = (m.attachments ?? []).some((a) => a.kind === 'image')
       const parts = files.map((f) => `Fichier joint « ${f.name} » :\n\`\`\`${langFromFilename(f.name)}\n${f.text ?? ''}\n\`\`\``)
-      if (context) parts.unshift(context(new Date(m.createdAt)))
+      if (context) parts.unshift(context(new Date(m.createdAt), m.dossier))
       if (m.content) parts.push(m.content)
       // Changements de la mémoire annulés depuis la conversation (lib/memoire.ts) : gardés sur le message, historique identique
       if (m.noteMemoire) parts.push(m.noteMemoire)
@@ -100,6 +150,13 @@ export function buildMessages(msgs: Message[], system: string, vision: boolean, 
       // historique identique
       const noteNiveau = noteDuNiveau(m.reflexion)
       if (noteNiveau) parts.push(noteNiveau)
+      if (detectTask(m.content, avecImages) === 'image') parts.push(NOTE_IMAGE)
+      // Premier message auquel répond un autre modèle (passage de relais) : lu sur la réponse qui suit, ou sur la requête en cours
+      const suivant = msgs[(indice.get(m.id) ?? -2) + 1]
+      const relais = suivant?.role === 'assistant' && suivant.context?.from
+        ? { de: suivant.context.from, resume: suivant.context.mode === 'summary' }
+        : o.relais?.id === m.id ? o.relais : undefined
+      if (relais) parts.push(noteRelais(prettyName(relais.de), relais.resume))
       if (m.midTurn) parts.push(MIDTURN_NOTE)
       else if (resumed.has(m.id)) parts.push(RESUME_NOTE)
       const images = vision

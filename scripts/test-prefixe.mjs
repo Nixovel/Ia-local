@@ -18,10 +18,13 @@
  * Scénarios : conversation en mode Agent avec plusieurs appels d'outils (dossier de travail changé en route, fichier
  * écrit et vérifié), notes de réflexion, relance cachée après une annonce sans action, vérification du code avec
  * correction, nouveau message, message écrit pendant le travail, Recherche Internet activée toute seule, souvenir
- * retenu, demande d'image, réflexion qui alterne (aucune, moyenne…), nouvelle conversation (socle), passage de relais
- * à un autre modèle, mémoire pleine (« continuer » : fin seule ; historique allégé).
- * Chaque requête doit reprendre TOUT le rendu de la précédente (jusqu'au début de sa réponse), sauf ce qui est
- * légitimement nouveau ; le tableau donne, pour chacune : jetons, jetons repris par le moteur, préfixe commun.
+ * retenu, demande d'image, réflexion qui alterne (aucune, moyenne…), nouvelle conversation (socle), images (pièce
+ * jointe, capture d'écran), passage de relais à un autre modèle, mémoire pleine (historique allégé, puis « continuer » :
+ * fin seule), « Calculer » proposé en cours de conversation, think: true reçu tel quel par le pont.
+ * Chaque requête (préchauffage compris) doit reprendre TOUT le rendu de la précédente (jusqu'au début de sa réponse,
+ * ou jusqu'au message vide du préchauffage), sauf ce qui est légitimement nouveau (outils d'un mode qui s'active) ;
+ * --detail montre, pour chacune : jetons, jetons repris par le moteur, préfixe commun et la première différence. Le
+ * bilan sépare ce que seul le moteur peut éviter (instantanés).
  *
  * LUMEN_TEST_PY : le Python d'un environnement du moteur (par défaut moteur/.venv de cette copie). LUMEN_MODELE : le GGUF
  * dont on lit l'en-tête (par défaut Flash-Next IQ3_XXS de ~/modeles-geants).
@@ -59,7 +62,7 @@ const vf = await lib('verification.ts')
 const st = await lib('strengths.ts')
 const it = await lib('intent.ts')
 const md = await lib('models.ts')
-const { toOpenAI } = await import(pathToFileURL(path.join(RACINE, 'agent', 'strata.ts')).href)
+const { toOpenAI, aNiveauxDeReflexion } = await import(pathToFileURL(path.join(RACINE, 'agent', 'strata.ts')).href)
 
 // ---------- rendu par le moteur (scripts/rendu-prefixe.py)
 const py = spawn(PY, [path.join(RACINE, 'scripts', 'rendu-prefixe.py'), '--jsonl', '--modele', MODELE, '--memoire', MEMOIRE], {
@@ -72,6 +75,9 @@ const moteur = (c) =>
     attente.push((r) => (r.erreur ? reject(new Error(r.erreur)) : resolve(r)))
     py.stdin.write(`${JSON.stringify(c)}\n`)
   })
+
+/** Le gabarit a des niveaux de réflexion (Qwen3.8) : le pont fait alors de think: true « medium » (agent/strata.ts). */
+const NIVEAUX = aNiveauxDeReflexion((await moteur({ op: 'gabarit' })).gabarit)
 
 // ---------- vérifications
 let ok = 0
@@ -99,6 +105,8 @@ const lumen = {
   voix: false,
   /** Rendus de toutes les requêtes, dans l'ordre (le moteur en garde le cache) */
   journal: [],
+  /** Relectures que seul le moteur peut éviter (voir le rapport) */
+  limites: [],
 }
 for (const [texte, cat] of [
   ["L'utilisateur s'appelle Arthur.", 'identite'],
@@ -131,7 +139,7 @@ class Conversation {
     return { ...m, calc: m.agent || m.web || !!this.c.calcul }
   }
   /** promptSetup de chat.ts */
-  setup(modes, ask, figee) {
+  setup(modes, figee) {
     const entrees = {
       modes,
       pont: modes.agent || modes.lab ? PONT : null,
@@ -145,7 +153,7 @@ class Conversation {
       voix: lumen.voix,
     }
     const cwd = modes.agent ? this.c.cwd || PONT.home : undefined
-    return rq.preparerPrompt(entrees, { projet: '', demandeImage: !!ask && st.detectTask(ask.content, ask.images) === 'image', cwd })
+    return rq.preparerPrompt(entrees, { projet: '', cwd })
   }
   /** Corps reçu par le moteur : requête de Lumen (ollama.chat), traduite par le pont */
   corps(messages, tools, think) {
@@ -157,9 +165,10 @@ class Conversation {
       keep_alive: -1,
       ...(tools.length ? { tools } : {}),
     }
-    return toOpenAI(this.modele, req, null, true)
+    return toOpenAI(this.modele, req, null, true, req.think === true && NIVEAUX)
   }
   async rendre(nom, corps, attendu, o = {}) {
+    if (o.sansAttendu) attendu = undefined
     const r = await moteur({ op: 'rendre', id: `${this.nom}/${nom}`, corps })
     const entree = { conv: this.nom, nom, ...r, attendu, legitime: o.legitime, reference: o.reference }
     lumen.journal.push(entree)
@@ -185,7 +194,7 @@ class Conversation {
     const agent = lumen.modes.agent || (it.wantsHostAction(texte, false) && !it.wantsLab(texte))
     const web = lumen.modes.web || it.wantsWeb(texte)
     const modes = { agent, web, lab, calc: agent || web || !!this.c.calcul || it.wantsCalc(texte) }
-    const { system, tools, context } = this.setup(modes, { content: texte, images: false })
+    const { system, tools, context } = this.setup(modes)
     const messages = [...h.buildMessages(this.msgs, system, true, this.c.summary, 0, context, true), { role: 'user', content: '' }]
     const think = rf.thinkPour(niveauEnvoi(texte))
     // Le préchauffage doit lui aussi reprendre la requête d'avant (sinon il relit tout pendant la saisie, et la réponse
@@ -205,8 +214,12 @@ class Conversation {
     if (it.wantsWeb(texte)) lumen.modes.web = true
     if (it.wantsLab(texte)) lumen.modes.lab = true
     if (it.wantsCalc(texte)) this.c.calcul = true
-    const reflexion = niveauEnvoi(texte)
-    this.msgs.push({ id: uid(), role: 'user', content: texte, createdAt: maintenant(), ...(reflexion !== 'aucune' ? { reflexion } : {}), ...(o.midTurn ? { midTurn: true } : {}) })
+    const reflexion = niveauEnvoi(texte, { images: (o.pieces ?? []).filter((a) => a.kind === 'image').length })
+    // Dossier de travail au moment de l'envoi (chat.ts, dossierActuel ; « » = dossier personnel)
+    this.msgs.push({
+      id: uid(), role: 'user', content: texte, createdAt: maintenant(), ...(o.pieces ? { attachments: o.pieces } : {}),
+      ...(reflexion !== 'aucune' ? { reflexion } : {}), dossier: this.c.cwd || '',
+    })
     this.figee = mem.souvenirsPour(lumen.souvenirs, this.c)
     return this.requete(o.nom ?? `message « ${texte.slice(0, 24)} »`, { ...o, apresPrechauffage: o.prechauffer !== false })
   }
@@ -218,15 +231,23 @@ class Conversation {
     const prev = msgs.at(-1)
     const isStep = prev?.role === 'assistant' || !!prev?.relance
     const modes = this.modes()
-    let { system, tools, context } = this.setup(modes, task && { content: task.content, images: false }, this.figee)
-    // Passage de relais (chat.ts) : seulement pour la réponse au message de l'utilisateur
+    const { system, tools, context } = this.setup(modes, this.figee)
+    // Passage de relais (chat.ts) : seulement pour la réponse au message de l'utilisateur ; sa note va dans ce message
     const prevModel = msgs.findLast((m) => m.role === 'assistant' && m.model)?.model
-    const relais = !isStep && !!prevModel && prevModel !== this.modele
-    if (relais) system = [system.trim(), rq.noteRelais(md.prettyName(prevModel), false)].join('\n\n')
-    this.relais = relais ? prevModel : undefined
+    const relais = !isStep && !!prevModel && prevModel !== this.modele ? { id: lastUser.id, de: prevModel, resume: false } : undefined
+    this.relais = relais?.de
     const budget = this.numCtx * (1 - rq.ANSWER_RESERVE)
-    let historique = rq.historiqueAllege({ messages: msgs, system, vision: true, summary: this.c.summary, context, pensees: true, tools, budget })
-    if (rq.estimateRequest(historique, tools) > budget && this.c.overflow === 'trim') historique = rq.trimToFit(historique, tools, budget)
+    // fit de chat.ts : allégé s'il le faut ; « continuer » : la fin seule, et elle le reste une fois coupée
+    const entrees = { messages: msgs, system, vision: true, summary: this.c.summary, context, pensees: true, tools, budget, relais }
+    let historique
+    if (this.c.overflow === 'trim' && rq.dejaCoupee(msgs)) historique = rq.finSeule(entrees)
+    else {
+      historique = rq.historiqueAllege(entrees)
+      if (rq.estimateRequest(historique, tools) > budget && this.c.overflow === 'trim') {
+        historique = rq.finSeule(entrees)
+        this.coupe = true // repère « trim » posé sur la réponse qui suit
+      }
+    }
     const code = vf.demandeDeCode(task?.content ?? '', {})
     const premier = rf.niveauSelonMode('auto', rf.plusHaut(niveauEnvoi(task?.content ?? ''), code ? 'moyenne' : 'aucune'))
     const niveau = rf.niveauEtape('auto', premier, isStep ? h.pasDuTour(msgs) : { etape: 0 }).niveau
@@ -241,13 +262,15 @@ class Conversation {
   }
   /** Le modèle a répondu par des appels d'outils (étape de l'agent) : ils tournent, puis l'étape suivante part */
   async etape(appels, o = {}) {
+    const coupe = this.coupe
+    this.coupe = false
     const prev = this.msgs.at(-1)
     const isStep = prev?.role === 'assistant' || !!prev?.relance
     const notes = br.notesPourReponse(o.pensee ?? 'Je fais la chose suivante avec un outil.', !isStep)
     this.msgs.push({
       id: uid(), role: 'assistant', content: o.texte ?? '', model: this.modele, createdAt: maintenant(), ...(isStep ? { agentStep: true } : {}),
-      ...(this.relais ? { context: { from: this.relais, mode: 'full', count: 0 } } : {}),
-      toolCalls: appels.map((a) => ({ id: uid().padStart(9, 'x'), name: a.name, args: a.args, status: a.status ?? 'done', output: a.output })),
+      ...(this.relais ? { context: { from: this.relais, mode: 'full', count: 0 } } : coupe ? { context: { mode: 'trim', count: 0 } } : {}),
+      toolCalls: appels.map((a) => ({ id: uid().padStart(9, 'x'), name: a.name, args: a.args, status: a.status ?? 'done', output: a.output, ...(a.image ? { image: a.image } : {}) })),
       ...(notes ? { notesReflexion: notes } : {}),
     })
     for (const a of appels) {
@@ -260,7 +283,7 @@ class Conversation {
     if (o.ecritPendant) {
       // Message écrit pendant le travail (chat.ts, deliverQueued) : remis avant l'étape suivante
       const reflexion = niveauEnvoi(o.ecritPendant)
-      this.msgs.push({ id: uid(), role: 'user', content: o.ecritPendant, createdAt: maintenant(), midTurn: true, ...(reflexion !== 'aucune' ? { reflexion } : {}) })
+      this.msgs.push({ id: uid(), role: 'user', content: o.ecritPendant, createdAt: maintenant(), midTurn: true, ...(reflexion !== 'aucune' ? { reflexion } : {}), dossier: this.c.cwd || '' })
     }
     return this.requete(o.nom ?? `étape ${appels.map((a) => a.name).join(', ')}`, o)
   }
@@ -330,14 +353,28 @@ await A.etape([{ name: 'run_command', args: { command: 'python3 hello.py' }, out
 })
 await A.reponse('Le script est écrit et testé : il affiche « Bonjour ».', { pensee: 'Tout est fait, je résume.' })
 
-titre('Nouveau message, code vérifié puis corrigé')
-await A.envoyer('Ajoute une fonction saluer(nom) et montre-moi le code complet du fichier.')
+// ======================================================================================================================
+titre('Nouvelle conversation, mêmes modes : les consignes et les outils sont repris (socle)')
+const socleA = A.derniere.frontieres[1]
+const B = new Conversation('B')
+await B.envoyer('Liste les fichiers de mon dossier personnel.', { prechauffer: false, attendu: socleA, nom: 'premier message (sans préchauffage)' })
+await B.reponse('Voici tes fichiers : Documents, Images, projet.')
+
+titre('Retour à la première conversation, code vérifié puis corrigé')
+// Le moteur (« econome » : 2 instantanés) a servi B entre-temps : A ne reprend que son socle, relu pendant la saisie
+await A.envoyer('Ajoute une fonction saluer(nom) et montre-moi le code complet du fichier.', { attenduPrechauffage: socleA })
 const corrige = await A.reponse(
   "Voici le fichier :\n\n```python\n# hello.py\ndef saluer(nom):\n    print(f\"Bonjour {prenom}\")\n\n\nsaluer('Arthur')\n```\n\nLance-le avec `python3 hello.py`.",
   { pensee: 'Il veut une fonction avec un paramètre nom. Je réécris le fichier entier.', correction: "```python\n# hello.py\ndef saluer(nom):\n    print(f\"Bonjour {nom}\")\n\n\nsaluer('Arthur')\n```" },
 )
 const avantCorrection = lumen.journal.at(-2)
-await A.envoyer('Merci, parfait.', { attenduPrechauffage: avantCorrection.frontieres.at(-1), nom: 'message après la correction (réponse corrigée relue)' })
+// Le début de la réponse corrigée est le dernier point commun. Mais la requête de correction prend deux instantanés
+// (après la réponse fautive, avant la sienne) : en « econome » (2), celui du début de la réponse est évincé et le moteur
+// repart du socle. Limite du moteur (voir le rapport), vérifiée seulement en « rapide » (4 instantanés)
+const pCorr = await A.prechauffer('Merci, parfait.', { attenduPrechauffage: MEMOIRE === 'rapide' ? avantCorrection.frontieres.at(-1) : socleA })
+if (pCorr.repris < avantCorrection.frontieres.at(-1))
+  lumen.limites.push(`après une correction du code, le message suivant relit ${pCorr.jetons - pCorr.repris} jetons au lieu de ${pCorr.jetons - avantCorrection.frontieres.at(-1)} (« ${MEMOIRE} »)`)
+await A.envoyer('Merci, parfait.', { prechauffer: false, attendu: pCorr.frontieres.at(-2), reference: pCorr.id, nom: 'message après la correction' })
 
 titre('Recherche Internet activée toute seule, puis un souvenir retenu')
 const avantWeb = A.derniere
@@ -361,10 +398,33 @@ await A.envoyer('Super, merci !', { nom: 'message après l’image' })
 await A.reponse('Avec plaisir !')
 
 // ======================================================================================================================
-titre('Nouvelle conversation, mêmes modes : les consignes et les outils sont repris (socle)')
-const B = new Conversation('B')
-const socleA = A.derniere.frontieres[1]
-await B.envoyer('Liste les fichiers de mon dossier personnel.', { prechauffer: false, attendu: socleA, nom: 'premier message (sans préchauffage)' })
+titre('Nouvelle conversation après un souvenir retenu : seuls les souvenirs diffèrent')
+const E = new Conversation('E')
+const e1 = await E.envoyer('Liste les fichiers de mon dossier personnel.', { prechauffer: false, nom: 'premier message (souvenirs changés)' })
+// Mêmes modes que la dernière requête de A ; A ne compte pas le souvenir qu'elle a écrit elle-même (lib/memoire.ts)
+const refE = lumen.journal.filter((r) => r.conv === 'A').at(-1)
+const bloc = await moteur({ op: 'position', id: refE.id, texte: "Ce que tu sais de l'utilisateur" })
+const ea = await moteur({ op: 'comparer', a: refE.id, b: e1.id })
+verifier(
+  'E — tout ce qui précède les souvenirs (outils, consignes, consigne de la mémoire) est identique à A',
+  ea.commun >= bloc.position,
+  `préfixe commun ${ea.commun} jetons, souvenirs à ${bloc.position} (${court(ea.apercu.nouveau)})`,
+)
+if (e1.repris < bloc.position)
+  lumen.limites.push(`nouvelle conversation après un souvenir : ${e1.repris} jetons repris sur ${bloc.position} identiques (pas d'instantané avant les souvenirs)`)
+
+// ======================================================================================================================
+titre('Images : capture jointe par l’utilisateur, capture d’écran prise par l’agent')
+// Deux images différentes (un pixel rouge, un pixel bleu) : le moteur les distingue par leur empreinte
+const ROUGE = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=='
+const BLEU = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPj/HwADBwIAMCbHYQAAAABJRU5ErkJggg=='
+const F = new Conversation('F')
+await F.envoyer('Que montre cette capture ? Ouvre ensuite le dossier dont il est question.', {
+  pieces: [{ id: uid(), kind: 'image', name: 'capture.png', mime: 'image/png', size: 70, dataUrl: ROUGE, width: 1, height: 1 }],
+})
+await F.etape([{ name: 'screenshot', args: {}, output: 'Capture de l’écran (1 × 1).', image: BLEU }], { pensee: 'Je regarde l’écran.' })
+await F.reponse('La capture montre un pixel rouge ; l’écran, un pixel bleu.')
+await F.envoyer('Merci.', { nom: 'message après les images' })
 
 // ======================================================================================================================
 titre('Passage de relais à un autre modèle')
@@ -382,11 +442,11 @@ await D.envoyer('Merci.', { nom: 'message suivant au nouveau modèle' })
 
 // ======================================================================================================================
 titre('Mémoire pleine, « continuer » : seule la fin de la conversation est envoyée')
-const C = new Conversation('C', { numCtx: 12288, overflow: 'trim' })
+const C = new Conversation('C', { numCtx: 24576, overflow: 'trim' })
 await C.envoyer('Analyse les journaux du serveur un par un et résume les erreurs.', { prechauffer: false })
 const rupturesAvant = echecs.length
 let reprisFaibles = 0
-for (let k = 0; k < 14; k++) {
+for (let k = 0; k < 40; k++) {
   const r = await C.etape([{ name: 'run_command', args: { command: `cat journal-${k}.log` }, output: SORTIE_LONGUE.slice(0, 2400) }], {
     pensee: `Je lis le journal ${k}.`,
     nom: `étape ${k + 1} (journal ${k})`,
@@ -396,19 +456,42 @@ for (let k = 0; k < 14; k++) {
 }
 const etapesC = lumen.journal.filter((r) => r.conv === 'C' && r.nom.startsWith('étape'))
 const relusC = etapesC.reduce((s, r) => s + (r.jetons - r.repris), 0)
-console.log(`    ${etapesC.length} étapes, ${reprisFaibles} relues depuis les consignes, ${relusC} jetons relus en tout`)
-verifier('C — la fin seule glisse par gros blocs : au plus 1 étape sur 4 relit depuis les consignes', reprisFaibles <= Math.ceil(etapesC.length / 4), `${reprisFaibles} sur ${etapesC.length}`)
+console.log(`    ${etapesC.length} étapes, ${reprisFaibles} qui relisent plus que leur nouveauté, ${relusC} jetons lus en tout`)
+verifier(
+  'C — allègement et fin seule par gros blocs : au plus 1 étape sur 4 relit plus que sa nouveauté',
+  reprisFaibles <= Math.ceil(etapesC.length / 4),
+  `${reprisFaibles} sur ${etapesC.length}`,
+)
+lumen.limites.push(`mémoire pleine : ${reprisFaibles} étapes sur ${etapesC.length} relisent depuis les consignes (allègement ou coupe qui avance d'un bloc)`)
 void rupturesAvant
+
+// ======================================================================================================================
+titre('Conversation sans mode : « Calculer » proposé dès qu’un calcul est demandé')
+lumen.modes = { agent: false, web: false, lab: false }
+const G = new Conversation('G')
+await G.envoyer('Bonjour !')
+await G.reponse('Bonjour ! Que puis-je faire pour toi ?')
+// Nouvel outil (run_python) et repères dans les messages : le préchauffage relit la conversation pendant la saisie
+await G.envoyer('Combien font 15 % de 2 340 ?', { legitime: 'outils', nom: 'message avec un calcul (après le préchauffage)' })
+verifier('G — l’outil Calculer est proposé à la conversation', !!G.c.calcul)
+await G.etape([{ name: 'run_python', args: { code: 'print(2340 * 0.15)' }, output: '351.0' }], { pensee: 'Je calcule.' })
+await G.reponse('15 % de 2 340, c’est 351.')
+await G.envoyer('Merci.', { nom: 'message suivant (Calculer gardé)' })
 
 // ======================================================================================================================
 titre('Réflexion : le choix du moteur pour `think` ne change pas le début du prompt')
 {
-  const { system, tools } = A.setup(A.modes(), undefined, A.figee)
+  const { system, tools } = A.setup(A.modes(), A.figee)
   const base = [{ role: 'system', content: system }, { role: 'user', content: 'Bonjour' }]
-  const req = (think) => toOpenAI(MODELE_ID, { model: MODELE_ID, messages: base, think, tools }, null, true)
+  // Comme le pont (agent/strata.ts, chat) : il sait si le gabarit du modèle a des niveaux
+  const req = (think) => toOpenAI(MODELE_ID, { model: MODELE_ID, messages: base, think, tools }, null, true, think === true && NIVEAUX)
   const sans = await moteur({ op: 'rendre', id: 'think/false', corps: req(false) })
   const medium = await moteur({ op: 'rendre', id: 'think/medium', corps: req('medium') })
   const brut = await moteur({ op: 'rendre', id: 'think/true', corps: req(true) })
+  verifier(
+    'le pont ne force jamais preserve_thinking (à false, le gabarit réécrirait les anciennes réponses sans leurs notes)',
+    [false, true, 'medium'].every((t) => req(t).chat_template_kwargs.preserve_thinking === undefined),
+  )
   const cm = await moteur({ op: 'comparer', a: 'think/false', b: 'think/medium' })
   const cb = await moteur({ op: 'comparer', a: 'think/false', b: 'think/true' })
   verifier('sans réflexion / « medium » : même début jusqu’au dernier message', cm.commun >= sans.frontieres.at(-1))
@@ -424,9 +507,10 @@ titre('Bilan')
 const tableau = lumen.journal.filter((r) => r.attendu !== undefined)
 const relus = tableau.reduce((s, r) => s + (r.jetons - r.repris), 0)
 const inutiles = tableau.reduce((s, r) => s + Math.max(0, r.attendu - r.repris), 0)
-console.log(`  ${tableau.length} requêtes : ${relus} jetons lus, dont ${inutiles} relus sans nécessité (≈ ${Math.round(inutiles / 55)} s à 55 jetons/s)`)
+console.log(`  ${tableau.length} requêtes : ${relus} jetons lus, dont ${inutiles} au-delà de leur nouveauté (≈ ${Math.round(inutiles / 55)} s à 55 jetons/s)`)
 for (const r of tableau.filter((r) => r.repris < r.attendu))
   console.log(`    ${r.conv}/${r.nom} : ${r.jetons} jetons, ${r.repris} repris au lieu de ${r.attendu}`)
+if (lumen.limites.length) console.log(`  Ce que seul le moteur peut éviter :\n${lumen.limites.map((l) => `    - ${l}`).join('\n')}`)
 
 py.stdin.end()
 console.log(`\n${ok} vérifications réussies, ${echecs.length} échec(s).`)

@@ -15,7 +15,6 @@ import {
 import { entreeCatalogue, startPull } from './lib/pull'
 import { formatTime, uid } from './lib/format'
 import { captureScreen, isTextFile, normalizeImage, readAsDataUrl } from './lib/files'
-import { detectTask } from './lib/strengths'
 import { voiceActive } from './voice/state'
 import { asksForUpdate, wantsCalc, wantsHostAction, wantsLab, wantsWeb } from './lib/intent'
 import {
@@ -25,8 +24,8 @@ import {
 import { annonceSansAction, noteBrouillon, noteRelance, notesPourReponse, RELANCES_MAX } from './lib/brouillon'
 import { buildMessages, cutShort, pasDuTour } from './lib/historique'
 import {
-  ANSWER_RESERVE, contextFor, estimateRequest, estimateTokens, historiqueAllege, noteRelais, outilsDeLaRequete, preparerPrompt, projectPrompt, tailStart,
-  trimToFit, type Modes,
+  ANSWER_RESERVE, contextFor, dejaCoupee, estimateRequest, estimateTokens, finSeule, historiqueAllege, outilsDeLaRequete, preparerPrompt, projectPrompt, tailStart,
+  type Modes,
 } from './lib/requete'
 import { useLabScreen } from './lib/labScreen'
 import { enqueue, takeQueue, type Queued } from './lib/queue'
@@ -293,6 +292,7 @@ export async function send(text_?: string, opts?: { think?: boolean }) {
     id: msgId, role: 'user', content: text, attachments: attachments.length ? attachments : undefined, createdAt: Date.now(),
     ...(reflexion !== 'aucune' ? { reflexion } : {}),
     ...(noteMemoire ? { noteMemoire } : {}),
+    dossier: dossierActuel(convId),
   })
   if (text_ === undefined) s.setDraft({ text: '', attachments: [] })
   // « Retiens que … » à un modèle qui ne peut pas écrire dans la mémoire (sans outils) : Lumen le range lui-même
@@ -494,8 +494,18 @@ function deliverQueued(convId: string): boolean {
     midTurn: true,
     ...(reflexion !== 'aucune' ? { reflexion } : {}),
     ...(noteMemoire ? { noteMemoire } : {}),
+    dossier: dossierActuel(convId),
   })
   return true
+}
+
+/**
+ * Dossier de travail d'une conversation au moment où l'utilisateur écrit (« » : son dossier personnel, que le pont
+ * donne). Gardé sur le message (Message.dossier) : ses repères ne changent plus quand l'agent change de dossier.
+ */
+function dossierActuel(convId: string): string {
+  const s = useStore.getState()
+  return s.conversations[convId]?.cwd || s.agentCwd || ''
 }
 
 /** Remet des messages pas encore lus par le modèle dans la zone de saisie, avant ce qui y est déjà : rien ne se perd. */
@@ -786,7 +796,6 @@ async function promptSetup(
   info: ModelInfo | undefined,
   want: Modes,
   conv: Conversation | undefined,
-  ask: { content: string; images: boolean } | undefined,
   onAgentError?: (e: Error) => void,
   memoireFigee?: Souvenir[],
 ) {
@@ -836,11 +845,9 @@ async function promptSetup(
   const numCtx = realCtx ? Math.min(wantedCtx, realCtx) : wantedCtx
   // Projet : ses consignes et ses documents, dans chaque conversation qui lui appartient
   const project = projectOf(conv)
-  const { system, tools, context } = preparerPrompt(entrees, {
-    projet: project ? projectPrompt(project, numCtx) : '',
-    demandeImage: !!ask && detectTask(ask.content, ask.images) === 'image',
-    cwd,
-  })
+  // Demande d'image, passage de relais : joints à leur message (lib/historique.ts), jamais aux consignes, qui restent
+  // les mêmes d'un message à l'autre
+  const { system, tools, context } = preparerPrompt(entrees, { projet: project ? projectPrompt(project, numCtx) : '', cwd })
   return { system, tools, numCtx, context }
 }
 
@@ -967,8 +974,7 @@ export async function prewarm(text: string, o: { ouverture?: boolean } = {}) {
   const agent = s.agentMode || (auto && wantsHostAction(text, s.labMode && useLabScreen.getState().open) && !wantsLab(text))
   const web = s.webSearch || (auto && wantsWeb(text))
   const want = { agent, web, lab, calc: agent || web || !!conv?.calcul || wantsCalc(text, nomsFichiers(s.draft.attachments)) }
-  const images = s.draft.attachments.some((a) => a.kind === 'image')
-  const setup = await promptSetup(model, info, want, conv, { content: text, images })
+  const setup = await promptSetup(model, info, want, conv)
   // Un nouveau message vide à la fin : le moteur garde un point de reprise juste avant lui, là où arrivera la question
   // Avec les repères de chaque message (setup.context) : le préchauffage lit exactement le début de la vraie requête
   // Notes de réflexion des réponses comprises (moteurs locaux : ici toujours, un modèle en ligne n'est pas préchauffé)
@@ -1051,16 +1057,15 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
   if (!vision && lastUser?.attachments?.some((a) => a.kind === 'image') && prev?.role === 'user')
     toast("Ce modèle ne lit pas les images : elles ne lui sont pas envoyées.", 'danger')
 
-  const ask = task && { content: task.content, images: !!task.attachments?.some((a) => a.kind === 'image') }
   // Demande de calcul d'une conversation commencée avant l'outil « Calculer » (régénérée) : il y est proposé désormais
   if (task && !conv.calcul && wantsCalc(task.content, nomsFichiers(task.attachments))) s.updateConversation(convId, { calcul: true })
   const calc = s.agentMode || s.webSearch || !!useStore.getState().conversations[convId]?.calcul
-  const setup = await promptSetup(model, info, { agent: s.agentMode, web: s.webSearch, lab: s.labMode, calc }, conv, ask, (e) =>
+  const setup = await promptSetup(model, info, { agent: s.agentMode, web: s.webSearch, lab: s.labMode, calc }, conv, (e) =>
     toast(`Mode agent indisponible : ${e.message}`, 'danger'),
   memoireFigee)
   const { tools, context } = setup
   let numCtx = setup.numCtx
-  let system = setup.system
+  const system = setup.system
   // Mode Agent ou Labo : une réponse qui annonce une action sans la faire sera relancée (generate)
   const outils = (s.agentMode || s.labMode) && supportsTools(info)
 
@@ -1076,6 +1081,9 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
   // ---------- Passage de relais entre modèles / mémoire trop pleine ----------
   let summary = conv.summary
   let marked = false // un repère (relais, résumé, fin seule) est déjà posé sur ce message
+  // Passage de relais : sa note est jointe au message de l'utilisateur (lib/historique.ts), jamais aux consignes (elle
+  // n'aurait été envoyée qu'avec cette requête : l'étape et le message suivants auraient tout relu)
+  let relais: { id: string; de: string; resume: boolean } | undefined
   if (!isStep) {
     const prevModel = [...conv.messages].reverse().find((m) => m.role === 'assistant' && m.model)?.model
     // Même modèle sous son ancien nom (conversation commencée avant le passage au moteur) : pas un passage de relais
@@ -1111,9 +1119,7 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
       patch({ context: { from: handoff ? prevModel : undefined, mode: summarized ? 'summary' : 'full', count: lastUserIdx } })
       marked = true
     }
-    if (handoff) {
-      system = [system.trim(), noteRelais(prettyName(prevModel!), summarized)].filter(Boolean).join('\n\n')
-    }
+    if (handoff) relais = { id: conv.messages[lastUserIdx].id, de: prevModel!, resume: summarized }
   }
 
   // Avant chaque requête (étapes de l'agent comprises) : si l'historique ne laisse pas assez de place pour la réponse,
@@ -1123,7 +1129,10 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
   let squeeze = 1 // part de la mémoire visée, réduite quand le moteur refuse malgré l'estimation
   const fit = async (): Promise<ApiMessage[] | null> => {
     const budget = numCtx * (1 - ANSWER_RESERVE) * squeeze
-    const lightest = () => historiqueAllege({ messages: conv.messages, system, vision, summary, context, pensees, tools, budget })
+    const entrees = { messages: conv.messages, system, vision, summary, context, pensees, tools, budget, relais }
+    const lightest = () => historiqueAllege(entrees)
+    // Déjà réduite à sa fin (« continuer ») : elle le reste, par paliers fixes (voir finSeule)
+    if (conv.overflow === 'trim' && dejaCoupee(conv.messages)) return finSeule(entrees)
     let h = lightest()
     if (estimateRequest(h, tools) <= budget) return h
     const choice = useStore.getState().conversations[convId]?.overflow
@@ -1141,7 +1150,9 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
           if (text) {
             summary = { text, uptoId: msgs[cut - 1].id, model, count: (summary?.count ?? 0) + (cut - start) }
             useStore.getState().updateConversation(convId, { summary })
-            patch({ context: { mode: 'summary', count: summary.count } })
+            // Le relais reste dit (sa note se lit sur ce repère aux tours suivants)
+            if (relais) relais = { ...relais, resume: true }
+            patch({ context: { ...(relais ? { from: relais.de } : {}), mode: 'summary', count: summary.count } })
             marked = true
           }
         } catch (e) {
@@ -1150,15 +1161,15 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
           toast(`Résumé impossible, seule la fin de la conversation est envoyée : ${(e as Error).message}`, 'danger')
         }
         patch({ phase: undefined })
-        h = lightest()
+        h = historiqueAllege({ ...entrees, summary, relais })
         if (estimateRequest(h, tools) <= budget) return h
       }
     }
-    if (!marked && [...conv.messages].reverse().find((m) => m.context)?.context?.mode !== 'trim') {
+    if (!marked && !dejaCoupee(conv.messages)) {
       patch({ context: { mode: 'trim', count: 0 } })
       marked = true
     }
-    return trimToFit(h, tools, budget)
+    return finSeule({ ...entrees, summary, relais })
   }
   let history: ApiMessage[] = []
   const native: ApiToolCall[] = []

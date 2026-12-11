@@ -18,7 +18,7 @@ import {
 import { MEMOIRE_TOOLS } from './memoire'
 import { CONSIGNE_CODE } from './verification'
 import { tokensOf } from './jetons'
-import { buildMessages, clip } from './historique'
+import { buildMessages, clip, type OptionsHistorique } from './historique'
 
 /** calc : outil « Calculer » (run_python) proposé : avec Agent ou Web, ou pour une conversation où un calcul a été demandé. */
 export type Modes = { agent: boolean; web: boolean; lab: boolean; calc: boolean }
@@ -30,32 +30,6 @@ export const VOICE_PROMPT = [
   "- Si du code ou un long contenu est utile, mets-le dans un bloc et annonce-le en une phrase (il s'affiche à l'écran).",
   "- Ce que tu reçois est la transcription de la voix de l'utilisateur : des mots peuvent être mal compris, devine le sens.",
 ].join('\n')
-
-export const IMAGE_PROMPT = [
-  "L'utilisateur veut une image. Tu la crées en dessinant un SVG, que l'interface affiche directement comme une image (téléchargeable en SVG et PNG).",
-  "- Réponds par une phrase courte, puis un seul bloc ```svg contenant un SVG complet et autonome : <svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 L H\" width=\"L\" height=\"H\"> (512 × 512 par défaut, 1200 × 630 pour une bannière).",
-  '- Soigne le rendu : composition centrée et équilibrée, palette harmonieuse, dégradés et ombres douces dans <defs>, formes et chemins précis, fond adapté.',
-  "- Pas de script, pas d'image ni de police externes ; le texte éventuel utilise font-family=\"sans-serif\".",
-  '- Après le bloc, une ou deux lignes : ce que montre le dessin et des variantes possibles (couleurs, style, format).',
-  "Ne dis pas que tu ne peux pas créer d'image : dessine-la.",
-].join('\n')
-
-/** Consigne d'une demande d'image (avec le mode Agent : dessiner sans outil). */
-export function consigneImage(agent: boolean): string {
-  return [
-    IMAGE_PROMPT,
-    agent ? "Pour dessiner, n'utilise aucun outil : écris le bloc svg dans ta réponse. Seulement si l'utilisateur demande d'enregistrer l'image, écris aussi ce SVG avec write_file." : '',
-  ].filter(Boolean).join('\n\n')
-}
-
-/** Passage de relais entre modèles : consigne pour le modèle qui reprend la conversation. */
-export function noteRelais(ancien: string, resume: boolean): string {
-  return (
-    `Tu prends le relais dans une conversation commencée avec un autre modèle (${ancien}). ` +
-    (resume ? 'Le résumé et les derniers messages ci-dessous' : "Tout l'historique ci-dessous") +
-    ' te donnent le contexte : tiens-en compte et garde la continuité (fichiers, décisions, ton).'
-  )
-}
 
 /**
  * Ce dont dépendent les consignes et les outils d'une requête, lu par chat.ts (réglages du modèle, pont local, outil
@@ -84,18 +58,28 @@ export type EntreesPrompt = {
   voix: boolean
 }
 
-/** Outils de la requête, dans un ordre fixe. */
+/**
+ * Outils de la requête, dans un ordre fixe : les plus communs d'abord (mémoire : presque toutes les conversations ;
+ * Calculer et la boîte à outils : avec Agent ou Web), puis ceux des modes, puis les outils fabriqués par l'IA (ils
+ * changent quand elle en crée un). Le gabarit écrit la liste des outils EN TÊTE du prompt, avant les consignes : un
+ * outil ajouté ne change ainsi le prompt qu'à partir de lui (Recherche Internet activée en cours de route : avant,
+ * ses outils se glissaient entre ceux de l'Agent et Calculer).
+ */
 export function outilsDeLaRequete(e: EntreesPrompt): OutilApi[] {
   const { agent, web, lab, calc } = e.modes
   // AppleScript n'existe que sur macOS : inutile de le proposer au modèle ailleurs
   const platform = agent ? e.pont?.platform : undefined
   const agentTools = TOOLS.filter((t) => t.function.name !== 'applescript' || platform === 'darwin')
-  // Méta-outils (fabriquer / lister / retirer) et outils déjà installés, disponibles dès qu'Agent ou Web est actif.
-  const metaTools = agent || web ? [...e.boite.meta, ...e.boite.perso] : []
-  // Outils de la mémoire en dernier : ceux des modes gardent leur place
+  const boite = agent || web
   return [
-    ...(agent ? agentTools : []), ...(lab ? LAB_TOOLS : []), ...(web ? WEB_TOOLS : []), ...(calc ? CALC_TOOLS : []), ...metaTools,
     ...(e.memoire?.outils ? MEMOIRE_TOOLS : []),
+    ...(calc ? CALC_TOOLS : []),
+    // Méta-outils (fabriquer / lister / retirer), disponibles dès qu'Agent ou Web est actif
+    ...(boite ? e.boite.meta : []),
+    ...(agent ? agentTools : []),
+    ...(web ? WEB_TOOLS : []),
+    ...(lab ? LAB_TOOLS : []),
+    ...(boite ? e.boite.perso : []),
   ]
 }
 
@@ -123,7 +107,8 @@ export function consignesDeLaRequete(e: EntreesPrompt): string {
   if (!system.trim() && e.ficheSystem) system = e.ficheSystem
   joindre(CONSIGNE_CODE)
   // Mémoire de l'utilisateur (lib/memoire.ts) : juste après les consignes fixes, toujours à la même place, texte identique
-  // tant que la mémoire ne change pas. Ce qui suit (voix, projet, image, relais, résumé) peut changer sans la faire relire.
+  // tant que la mémoire ne change pas, ses souvenirs à la fin. Ce qui suit (voix, projet, résumé) peut changer sans la
+  // faire relire. Tout ce qui précède les souvenirs ne dépend que des modes : le même pour toutes les conversations.
   if (e.memoire) joindre(e.memoire.texte)
   if (e.voix) joindre(VOICE_PROMPT)
   return system
@@ -131,23 +116,24 @@ export function consignesDeLaRequete(e: EntreesPrompt): string {
 
 /**
  * Consignes, outils et repères d'une requête (réponse comme préchauffage : ils doivent envoyer le même début de prompt).
- * `projet` : consignes et documents du projet de la conversation ; `ask` : la demande en cours ; `cwd` : dossier de
- * travail (mode Agent).
+ * `projet` : consignes et documents du projet de la conversation ; `cwd` : dossier de travail actuel (mode Agent), pour
+ * les messages envoyés avant cette version (sans Message.dossier). Ce qui dépend d'une demande (image, relais) est joint
+ * à son message (lib/historique.ts), jamais aux consignes : elles restent les mêmes d'un message à l'autre.
  */
 export function preparerPrompt(
   e: EntreesPrompt,
-  o: { projet?: string; ask?: { content: string; images: boolean }; demandeImage?: boolean; cwd?: string } = {},
-): { system: string; tools: OutilApi[]; context: ((quand: Date) => string) | null } {
+  o: { projet?: string; cwd?: string } = {},
+): { system: string; tools: OutilApi[]; context: ((quand: Date, dossier?: string) => string) | null } {
   const { agent, web, calc } = e.modes
   const tools = outilsDeLaRequete(e)
   let system = consignesDeLaRequete(e)
   // Projet : ses consignes et ses documents, dans chaque conversation qui lui appartient
   if (o.projet) system = [system.trim(), o.projet].filter(Boolean).join('\n\n')
-  // Demande d'image : Lumen ne génère pas de photo, le modèle dessine en SVG (affiché comme une image dans le fil)
-  if (o.demandeImage) system = [system.trim(), consigneImage(agent)].filter(Boolean).join('\n\n')
-  // Date et dossier de travail : avec chaque message de l'utilisateur (son heure d'envoi), pas dans les consignes (voir turnContext).
-  // Avec « Calculer » aussi : « combien de jours avant Noël ? » demande la date du jour
-  const context = agent || web || calc ? (quand: Date) => turnContext(agent ? o.cwd : undefined, quand) : null
+  // Date et dossier de travail : avec chaque message de l'utilisateur (son heure d'envoi, son dossier d'alors), pas dans
+  // les consignes (voir turnContext). Avec « Calculer » aussi : « combien de jours avant Noël ? » demande la date du jour
+  const home = e.pont?.home
+  const dossierDe = (dossier?: string) => (dossier === undefined ? o.cwd : dossier || home || o.cwd)
+  const context = agent || web || calc ? (quand: Date, dossier?: string) => turnContext(agent ? dossierDe(dossier) : undefined, quand) : null
   return { system, tools, context }
 }
 
@@ -230,14 +216,45 @@ export function tailStart(msgs: Message[], start: number, room: number): number 
 }
 
 /**
+ * Écart entre deux paliers, en part de la place laissée à l'historique (budget moins consignes et outils) : l'allègement
+ * et la fin seule ne bougent que par blocs de cette taille.
+ * Le moteur ne reprend qu'aux frontières qu'il a gardées (fin des consignes, début des derniers messages) : un message
+ * réécrit au milieu de l'historique lui fait tout relire depuis les consignes. Mieux vaut donc alléger ou oublier un
+ * gros bloc de temps en temps qu'un peu à chaque étape.
+ */
+export const PALIER = 0.4
+
+/**
+ * Paliers fixes : indices où la taille cumulée de `tailles` (depuis le début) franchit un multiple de `pas` jetons. Ils
+ * ne bougent pas quand la conversation s'allonge (seule la fin change).
+ */
+export function paliers(tailles: number[], pas: number, debut = 0): number[] {
+  const out: number[] = []
+  let cumul = 0
+  let prochain = pas
+  for (let i = Math.max(0, debut); i < tailles.length; i++) {
+    if (cumul >= prochain) {
+      out.push(i)
+      while (prochain <= cumul) prochain += pas
+    }
+    cumul += tailles[i]
+  }
+  return out
+}
+
+/**
  * « Continuer » quand la mémoire est pleine : seule la fin de l'historique qui tient est envoyée, les plus anciens messages
  * sont oubliés. Une demande de l'utilisateur reste en tête (la dernière, remise si besoin : certains gabarits, dont celui
  * de Qwen, l'exigent) ; en dernier recours, les très longs contenus sont raccourcis.
+ * La coupe se fait à un palier fixe (le plus proche du début qui fait tenir le reste) : elle ne bouge que quand la
+ * conversation a grandi d'un bloc (PALIER de la place de l'historique). Avant, un groupe de plus était oublié à chaque
+ * étape : le début de l'historique changeait à chaque requête et le moteur relisait tout (12 étapes sur 14 mesurées,
+ * scripts/test-prefixe.mjs). Voir finSeule : la fin gardée l'est telle quelle, sans allègement qui bougerait aussi.
  */
 export function trimToFit(history: ApiMessage[], tools: unknown[], budget: number): ApiMessage[] {
   const head = history[0]?.role === 'system' ? history[0].content : ''
-  let rest = head ? history.slice(1) : history.slice()
-  const ask = rest.findLast((m) => m.role === 'user' && m.content.trim() !== '')
+  const tout = head ? history.slice(1) : history.slice()
+  const ask = tout.findLast((m) => m.role === 'user' && m.content.trim() !== '')
   const note: ApiMessage = {
     role: 'system',
     content: [head, '[Mémoire pleine : les plus anciens messages de cette conversation ne te sont plus envoyés. Continue à partir de ce qui suit.]']
@@ -247,17 +264,28 @@ export function trimToFit(history: ApiMessage[], tools: unknown[], budget: numbe
   const size = (r: ApiMessage[]) => estimateRequest([note, ...r], tools)
   // Par groupes : un appel d'outil ne se sépare jamais de ses résultats (un résultat seul n'aurait plus de sens)
   const groups: ApiMessage[][] = []
-  for (const m of rest) {
+  for (const m of tout) {
     if (m.role === 'tool' && groups.length) groups[groups.length - 1].push(m)
     else groups.push([m])
   }
-  while (groups.length > 1 && size(groups.flat()) > budget) groups.shift()
-  rest = groups.flat()
-  if (rest[0]?.role !== 'user') {
-    const i = rest.findIndex((m) => m.role === 'user')
-    if (i > 0) rest = rest.slice(i)
-    else if (ask) rest = [ask, ...rest]
+  const depuis = (k: number) => {
+    let rest = groups.slice(k).flat()
+    if (rest[0]?.role !== 'user') {
+      const i = rest.findIndex((m) => m.role === 'user')
+      if (i > 0) rest = rest.slice(i)
+      else if (ask) rest = [ask, ...rest]
+    }
+    return rest
   }
+  const place = budget - size([])
+  const pas = Math.max(300, Math.floor(place * PALIER))
+  const coupes = [0, ...paliers(groups.map((g) => estimateRequest(g, [])), pas)]
+  // Avec la place d'un bloc devant elle si possible : sinon la coupe suivante viendrait dès l'étape d'après
+  const palier = coupes.find((k) => size(depuis(k)) + pas <= budget) ?? coupes.find((k) => size(depuis(k)) <= budget)
+  let k = palier ?? 0
+  // Aucun palier ne suffit (un dernier bloc énorme) : on retire au début jusqu'à tenir, comme avant
+  if (palier === undefined) while (k < groups.length - 1 && size(depuis(k)) > budget) k++
+  let rest = depuis(k)
   if (size(rest) > budget) {
     const max = Math.max(1500, Math.floor((budget * 3) / Math.max(1, rest.length)))
     rest = rest.map((m) => (m.content.length > max ? { ...m, content: clip(m.content, max) } : m))
@@ -268,18 +296,80 @@ export function trimToFit(history: ApiMessage[], tools: unknown[], budget: numbe
 /**
  * Historique de la requête, allégé juste assez pour tenir dans `budget` jetons (voir buildMessages, `compact`) ; peut
  * encore dépasser (mémoire pleine : résumé ou fin seule, au choix de l'utilisateur).
+ * Par gros blocs stables : on allège tout ce qui précède le dernier palier fixe (PALIER de la place, compté depuis le début
+ * de la conversation), la partie récente reste entière. Le palier, donc la partie allégée, ne bouge que quand la
+ * conversation a grandi d'un bloc : d'une étape à l'autre l'historique se réécrit à l'identique. Avant, l'étape d'avant
+ * était allégée à chaque nouvelle étape (notes retirées, sortie raccourcie) et le moteur relisait tout depuis les
+ * consignes. Historique plus court qu'un palier : l'allègement d'avant (tout sauf la dernière étape).
  */
 export function historiqueAllege(o: {
   messages: Message[]
   system: string
   vision: boolean
   summary?: Conversation['summary']
-  context: ((quand: Date) => string) | null
+  context: ((quand: Date, dossier?: string) => string) | null
   pensees: boolean
   tools: unknown[]
   budget: number
+  relais?: OptionsHistorique['relais']
 }): ApiMessage[] {
-  let h = buildMessages(o.messages, o.system, o.vision, o.summary, 0, o.context, o.pensees)
-  for (let lvl = 1; lvl <= 3 && estimateRequest(h, o.tools) > o.budget; lvl++) h = buildMessages(o.messages, o.system, o.vision, o.summary, lvl, o.context, o.pensees)
+  const construire = (lvl: number, limite?: number) =>
+    buildMessages(o.messages, o.system, o.vision, o.summary, lvl, o.context, o.pensees, { relais: o.relais, limite })
+  let h = construire(0)
+  if (estimateRequest(h, o.tools) <= o.budget) return h
+  const debut = o.summary ? o.messages.findIndex((m) => m.id === o.summary!.uptoId) + 1 : 0
+  const derniere = o.messages.findLastIndex((m) => m.role === 'assistant')
+  const place = o.budget - estimateRequest(h.filter((m) => m.role === 'system'), o.tools)
+  const pas = Math.max(300, Math.floor(place * PALIER))
+  const grille = paliers(o.messages.map((m) => estimateTokens([m])), pas, debut)
+  // Niveaux 1 et 2 : jamais la dernière étape ; niveau 3 : tout (la partie récente garde des sorties plus longues).
+  // Le niveau se choisit au palier : le plus bas qui laisse après lui la place d'un bloc et demi (la partie récente
+  // entière, jusqu'au palier suivant, plus la dernière étape). Il ne dépend que de ce
+  // qui précède le palier, donc ne change qu'avec lui, et ne redescend jamais (plus de messages à alléger, jamais moins).
+  // Si rien ne tient (une dernière étape énorme), c'est le plus allégé de ces historiques qui est rendu.
+  if (grille.length) {
+    let choisi: [number, number] | undefined
+    for (let lvl = 1; lvl <= 3 && !choisi; lvl++) {
+      const limite = grille.filter((p) => lvl === 3 || p <= derniere).at(-1)
+      if (limite === undefined) continue
+      const avant = buildMessages(o.messages.slice(0, limite), o.system, o.vision, o.summary, lvl, o.context, o.pensees, { limite })
+      if (estimateRequest(avant, o.tools) + 1.5 * pas <= o.budget || lvl === 3) choisi = [lvl, limite]
+    }
+    if (choisi) {
+      for (let lvl = choisi[0]; lvl <= 3; lvl++) {
+        const limite = lvl === choisi[0] ? choisi[1] : grille.filter((p) => lvl === 3 || p <= derniere).at(-1)!
+        h = construire(lvl, limite)
+        if (estimateRequest(h, o.tools) <= o.budget) return h
+      }
+      return h
+    }
+  }
+  // Historique plus court qu'un palier (petite mémoire) : tout, sauf la dernière étape, comme avant
+  for (let lvl = 1; lvl <= 3; lvl++) {
+    h = construire(lvl)
+    if (estimateRequest(h, o.tools) <= o.budget) return h
+  }
   return h
 }
+
+/**
+ * « Continuer » (mémoire pleine, choix de l'utilisateur) : la fin de la conversation, entière, à partir d'un palier fixe
+ * (trimToFit). Une fois la conversation coupée, elle le reste (`coupee`), même si un historique allégé tiendrait de
+ * nouveau : passer de l'un à l'autre changerait les consignes (note « Mémoire pleine ») et tout serait relu.
+ */
+export function finSeule(o: {
+  messages: Message[]
+  system: string
+  vision: boolean
+  summary?: Conversation['summary']
+  context: ((quand: Date, dossier?: string) => string) | null
+  pensees: boolean
+  tools: unknown[]
+  budget: number
+  relais?: OptionsHistorique['relais']
+}): ApiMessage[] {
+  return trimToFit(buildMessages(o.messages, o.system, o.vision, o.summary, 0, o.context, o.pensees, { relais: o.relais }), o.tools, o.budget)
+}
+
+/** La conversation est déjà réduite à sa fin (repère « trim » de la dernière réponse qui en porte un, voir chat.ts). */
+export const dejaCoupee = (msgs: Message[]) => msgs.findLast((m) => m.context)?.context?.mode === 'trim'

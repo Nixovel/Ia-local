@@ -16,7 +16,8 @@ Deux usages :
              commun : préfixe commun, en jetons, avec la requête rendue juste avant ;
              apercu : le texte de part et d'autre de la première différence avec elle.
         {"op": "comparer", "a": "a2", "b": "a3"} → {"commun", "apercu"} entre deux requêtes déjà rendues ;
-        {"op": "reinit"} : cache du moteur vidé (moteur redémarré) ; {"op": "texte", "id"} : le prompt rendu.
+        {"op": "reinit"} : cache du moteur vidé (moteur redémarré) ; {"op": "texte", "id"} : le prompt rendu ;
+        {"op": "position", "id", "texte"} : jeton où commence ce texte dans le prompt ; {"op": "gabarit"} : le gabarit.
 
   python scripts/rendu-prefixe.py --serveur 18093 [--journal requetes.jsonl]
       Faux moteur de Lumen qui ENREGISTRE ce qu'il reçoit (pour l'interface lancée sur un port de test, avec
@@ -184,6 +185,13 @@ def boucle_jsonl(r: Rendu) -> None:
                 a, b = rendus[str(c["a"])], rendus[str(c["b"])]
                 k = commun(a, b)
                 sortie = {"commun": k, "apercu": r.apercu(a, b, k), "jetons_a": len(a), "jetons_b": len(b)}
+            elif op == "gabarit":
+                sortie = {"gabarit": r.meta.get("tokenizer.chat_template", "")}
+            elif op == "position":
+                # Jeton où commence `texte` dans le prompt rendu (première occurrence ; -1 s'il n'y est pas)
+                prompt = r.tok.decoder([i for i in rendus[str(c["id"])] if i >= 0])
+                k = prompt.find(c["texte"])
+                sortie = {"position": len(r.tok.encoder(prompt[:k])) if k >= 0 else -1}
             elif op == "texte":
                 sortie = {"texte": r.tok.decoder([i for i in rendus[str(c["id"])] if i >= 0])}
             else:
