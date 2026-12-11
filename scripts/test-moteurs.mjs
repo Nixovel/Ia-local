@@ -584,6 +584,35 @@ try {
     const showMuet = await postJson(`${base}/lumen/api/show`, { model: LUMEN })
     verifier('/props muet : show garde la réflexion et le gabarit', showMuet.status === 200 && showMuet.body.capabilities.includes('thinking') && String(showMuet.body.template ?? '').includes('reasoning_effort'), JSON.stringify(showMuet.body).slice(0, 200))
     rmSync(muet, { force: true })
+    // Appels d'outils en flux : chacun part dès qu'il est complet (l'interface lance une lecture pendant que le modèle
+    // écrit les suivants, src/chat.ts), dans l'ordre, une seule fois
+    const t0 = Date.now()
+    const rf = await fetch(`${base}/lumen/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: LUMEN, stream: true, think: false, keep_alive: '30m',
+        messages: [{ role: 'user', content: 'Lis ces fichiers. [[outil read_file {"path": "a.py"}]] [[outil web_fetch {"url": "https://exemple.fr/une-page-assez-longue"}]] [[outil list_dir {"path": "."}]]' }],
+        tools: ['read_file', 'web_fetch', 'list_dir'].map((name) => ({ type: 'function', function: { name, description: name, parameters: { type: 'object', properties: {}, required: [] } } })),
+      }),
+    })
+    const recus = []
+    let finFlux = 0
+    let tampon = ''
+    const dec = new TextDecoder()
+    for await (const morceau of rf.body) {
+      tampon += dec.decode(morceau, { stream: true })
+      for (let nl; (nl = tampon.indexOf('\n')) >= 0; ) {
+        const l = tampon.slice(0, nl).trim()
+        tampon = tampon.slice(nl + 1)
+        if (!l) continue
+        const c = JSON.parse(l)
+        for (const a of c.message?.tool_calls ?? []) recus.push({ nom: a.function.name, args: a.function.arguments, ms: Date.now() - t0 })
+        if (c.done) finFlux = Date.now() - t0
+      }
+    }
+    verifier('appels d’outils : les trois, dans l’ordre, une seule fois', recus.map((a) => a.nom).join() === 'read_file,web_fetch,list_dir' && recus[0].args.path === 'a.py', JSON.stringify(recus))
+    verifier('appels d’outils : chacun envoyé dès qu’il est complet, bien avant la fin de la réponse', recus.length === 3 && recus[0].ms + 300 < recus[1].ms && recus[0].ms + 300 < finFlux, JSON.stringify({ recus, finFlux }))
   }
 
   console.log('\n3. Bascule : démarrer Strata arrête le moteur de Lumen')

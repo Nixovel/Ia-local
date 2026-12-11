@@ -29,6 +29,7 @@ import {
 } from './lib/requete'
 import { useLabScreen } from './lib/labScreen'
 import { enqueue, takeQueue, type Queued } from './lib/queue'
+import { executerAppels, OUTILS_LECTURE, type Prepare } from './lib/executionOutils'
 import { tokensOf } from './lib/jetons'
 import {
   appliquerCorrections, blocsAVerifier, contientDuCode, demandeDeCode, echantillonnagePour, erreursDe, etatFinal, fichiersVerifies,
@@ -536,7 +537,7 @@ async function generate(convId: string, opts?: { think?: boolean; etapeSeule?: b
     const debut = useStore.getState()
     const memoireFigee = souvenirsPour(Object.values(debut.souvenirs), debut.conversations[convId])
     for (;;) {
-      const { msgId, calls, outils } = await runGeneration(convId, ctrl.signal, opts, memoireFigee)
+      const { msgId, calls, outils, precoces } = await runGeneration(convId, ctrl.signal, opts, memoireFigee)
       if (opts?.etapeSeule) opts = undefined
       if (ctrl.signal.aborted) break
       // Mémoire pleine (carte de choix) ou erreur : on s'arrête là, les messages en attente reviennent dans la saisie
@@ -548,7 +549,7 @@ async function generate(convId: string, opts?: { think?: boolean; etapeSeule?: b
           for (const c of calls)
             useStore.getState().patchToolCall(convId, msgId, c.id, { status: 'denied', needsApproval: false, output: HELD_TOOL })
         } else {
-          await executeTools(convId, msgId, ctrl.signal)
+          await executeTools(convId, msgId, ctrl.signal, precoces)
           if (ctrl.signal.aborted) break
           // Mêmes actions, mêmes résultats qu'à l'étape d'avant : à la 3e fois, il est prévenu (sans être arrêté)
           const sig = stepSignature(convId, msgId)
@@ -597,7 +598,12 @@ async function generate(convId: string, opts?: { think?: boolean; etapeSeule?: b
   }
 }
 
-async function executeTools(convId: string, msgId: string, signal: AbortSignal) {
+/**
+ * Exécute les appels d'outils d'une étape. Lectures sans validation en parallèle, le reste dans l'ordre, un par un
+ * (lib/executionOutils.ts). `precoces` : lectures déjà lancées pendant que le modèle écrivait encore sa réponse (voir
+ * runGeneration), par position dans la réponse : leur résultat est repris au lieu de les relancer.
+ */
+async function executeTools(convId: string, msgId: string, signal: AbortSignal, precoces?: Map<number, Promise<ToolResult>>) {
   const s = useStore.getState()
   const calls = s.conversations[convId]?.messages.find((m) => m.id === msgId)?.toolCalls ?? []
   const patch = (id: string, p: Partial<ToolCall>) => useStore.getState().patchToolCall(convId, msgId, id, p)
@@ -610,81 +616,103 @@ async function executeTools(convId: string, msgId: string, signal: AbortSignal) 
     sansPont = (e as Error).message
   }
   let cwd = s.conversations[convId]?.cwd || s.agentCwd || info?.home || ''
-  for (const call of calls) {
-    if (signal.aborted) {
-      patch(call.id, { status: 'denied', needsApproval: false, output: "Arrêté par l'utilisateur." })
-      continue
-    }
-    // Mémoire de l'utilisateur : dans toutes les conversations, sans validation (elle ne quitte pas cet ordinateur)
-    if (MEMOIRE_TOOL_NAMES.has(call.name)) {
-      patch(call.id, executerMemoire(convId, msgId, call))
-      continue
-    }
-    if (!info) {
-      patch(call.id, { status: 'error', output: sansPont })
-      continue
-    }
-    // Outils dynamiques : méta-outils (fabriquer/lister/retirer) et outils installés dans la boîte.
-    const dyn = dynamicKind(call.name)
-    if (!TOOL_NAMES.has(call.name) && !dyn) {
-      patch(call.id, { status: 'error', output: `Outil inconnu : ${call.name}` })
-      continue
-    }
-    // Un outil n'est utilisable que si son option est activée (mode Agent, Recherche Internet, ou Labo).
-    // Les méta-outils ne touchent pas l'ordinateur (ils éditent la boîte) : toujours permis.
-    const st = useStore.getState()
-    const kind: 'agent' | 'web' | 'lab' | 'calc' | 'meta' =
-      dyn === 'command' ? 'agent'
-      : dyn === 'web' ? 'web'
-      : dyn === 'meta' ? 'meta'
-      : WEB_TOOL_NAMES.has(call.name) ? 'web'
-      : LAB_TOOL_NAMES.has(call.name) ? 'lab'
-      : CALC_TOOL_NAMES.has(call.name) ? 'calc'
-      : 'agent'
-    // « Calculer » : proposé avec Agent ou Web, ou dans une conversation où un calcul a été demandé
-    const calcOn = st.agentMode || st.webSearch || !!st.conversations[convId]?.calcul
-    if (kind !== 'meta' && (kind === 'web' ? !st.webSearch : kind === 'lab' ? !st.labMode : kind === 'calc' ? !calcOn : !st.agentMode)) {
-      const why =
-        kind === 'web' ? 'La recherche Internet est désactivée.' : kind === 'lab' ? 'Le labo est désactivé.' : kind === 'calc' ? "L'outil Calculer n'est pas proposé dans cette conversation." : 'Le mode Agent est désactivé.'
-      patch(call.id, { status: 'error', output: `Outil non activé : ${call.name}. ${why}` })
-      continue
-    }
-    const allowed = useStore.getState().conversations[convId]?.allowedTools ?? []
-    // « Calculer » : sans validation si le Python tourne dans un vrai bac à sable (macOS, Linux avec bwrap), sinon comme run_command
-    const calcIsole = kind === 'calc' && (await calculInfo().catch(() => null))?.isole === true
-    // Un outil custom « command » s'exécute sur l'ordinateur : il se valide comme run_command. Web et méta : sans validation.
-    const approve =
-      !useStore.getState().approveAll &&
-      (dyn === 'command' ? !allowed.includes(call.name) : dyn ? false : needsApproval(call.name, call.args, cwd, info.home, allowed, calcIsole))
-    if (approve) {
-      patch(call.id, { status: 'pending', needsApproval: true })
-      notifier(convId, 'accord')
-      const d = await waitDecision(call.id, signal)
-      if (d === 'deny') {
-        patch(call.id, { status: 'denied', needsApproval: false, output: signal.aborted ? "Arrêté par l'utilisateur." : "Refusé par l'utilisateur." })
-        continue
+  await executerAppels(calls, {
+    signal,
+    arreter: (call) => patch(call.id, { status: 'denied', needsApproval: false, output: "Arrêté par l'utilisateur." }),
+    preparer: async (call): Promise<Prepare> => {
+      // Mémoire de l'utilisateur : dans toutes les conversations, sans validation (elle ne quitte pas cet ordinateur)
+      if (MEMOIRE_TOOL_NAMES.has(call.name)) {
+        patch(call.id, executerMemoire(convId, msgId, call))
+        return null
       }
-      if (d === 'always') useStore.getState().updateConversation(convId, { allowedTools: [...new Set([...allowed, call.name])] })
-      if (d === 'all') useStore.getState().setApproveAll(true)
-    }
-    patch(call.id, { status: 'running', needsApproval: false })
-    try {
-      const r =
-        dyn === 'meta' ? await runMetaTool(call.name, call.args)
-        : dyn ? await runCustomTool(call.name, call.args, cwd)
-        : CLIENT_TOOLS.has(call.name) ? await runClientTool(call.name, call.args)
-        : await callTool(call.name, call.args, cwd)
-      // Fichier de code écrit (write_file, lab_write_file) : vérifié aussitôt, le modèle lit le résultat avec la sortie
-      const verif = r.ok && (call.name === 'write_file' || call.name === 'lab_write_file') ? await verifierFichierEcrit(call.args) : ''
-      patch(call.id, { status: r.ok ? 'done' : 'error', output: r.output + verif, ...(r.image ? { image: r.image } : {}), ...(r.page ? { page: r.page } : {}) })
-      if (call.name === 'set_working_dir' && r.ok && r.cwd) {
-        cwd = r.cwd
-        useStore.getState().updateConversation(convId, { cwd })
+      if (!info) {
+        patch(call.id, { status: 'error', output: sansPont })
+        return null
       }
-    } catch (e) {
-      patch(call.id, { status: 'error', output: `Pont de l'agent injoignable : ${(e as Error).message}` })
-    }
+      const mode = await modeOutil(convId, call, cwd, info.home)
+      if (typeof mode === 'string') {
+        patch(call.id, { status: 'error', output: mode })
+        return null
+      }
+      const { approve, parallele, allowed } = mode
+      // Déjà lancée pendant la réponse (même décision : lecture sans validation) : son résultat est repris
+      const deja = parallele ? precoces?.get(calls.indexOf(call)) : undefined
+      return {
+        parallele,
+        lancer: async (vivant) => {
+          if (approve) {
+            patch(call.id, { status: 'pending', needsApproval: true })
+            notifier(convId, 'accord')
+            const d = await waitDecision(call.id, signal)
+            if (d === 'deny') {
+              patch(call.id, { status: 'denied', needsApproval: false, output: signal.aborted ? "Arrêté par l'utilisateur." : "Refusé par l'utilisateur." })
+              return
+            }
+            if (d === 'always') useStore.getState().updateConversation(convId, { allowedTools: [...new Set([...allowed, call.name])] })
+            if (d === 'all') useStore.getState().setApproveAll(true)
+          }
+          patch(call.id, { status: 'running', needsApproval: false })
+          try {
+            const r = await (deja ?? executerOutil(call, cwd))
+            // Fichier de code écrit (write_file, lab_write_file) : vérifié aussitôt, le modèle lit le résultat avec la sortie
+            const verif = r.ok && (call.name === 'write_file' || call.name === 'lab_write_file') ? await verifierFichierEcrit(call.args) : ''
+            if (!vivant()) return // lecture abandonnée (arrêt) : déjà marquée arrêtée
+            patch(call.id, { status: r.ok ? 'done' : 'error', output: r.output + verif, ...(r.image ? { image: r.image } : {}), ...(r.page ? { page: r.page } : {}) })
+            if (call.name === 'set_working_dir' && r.ok && r.cwd) {
+              cwd = r.cwd
+              useStore.getState().updateConversation(convId, { cwd })
+            }
+          } catch (e) {
+            if (vivant()) patch(call.id, { status: 'error', output: `Pont de l'agent injoignable : ${(e as Error).message}` })
+          }
+        },
+      }
+    },
+  })
+}
+
+/**
+ * Ce qu'il faut pour lancer un appel : un texte d'erreur s'il ne peut pas l'être (outil inconnu, option coupée), sinon
+ * s'il demande une validation et s'il peut partir en parallèle (lecture seule sans validation, lib/executionOutils.ts).
+ */
+async function modeOutil(convId: string, call: Pick<ToolCall, 'name' | 'args'>, cwd: string, home: string): Promise<string | { approve: boolean; parallele: boolean; allowed: string[] }> {
+  // Outils dynamiques : méta-outils (fabriquer/lister/retirer) et outils installés dans la boîte.
+  const dyn = dynamicKind(call.name)
+  if (!TOOL_NAMES.has(call.name) && !dyn) return `Outil inconnu : ${call.name}`
+  // Un outil n'est utilisable que si son option est activée (mode Agent, Recherche Internet, ou Labo).
+  // Les méta-outils ne touchent pas l'ordinateur (ils éditent la boîte) : toujours permis.
+  const st = useStore.getState()
+  const kind: 'agent' | 'web' | 'lab' | 'calc' | 'meta' =
+    dyn === 'command' ? 'agent'
+    : dyn === 'web' ? 'web'
+    : dyn === 'meta' ? 'meta'
+    : WEB_TOOL_NAMES.has(call.name) ? 'web'
+    : LAB_TOOL_NAMES.has(call.name) ? 'lab'
+    : CALC_TOOL_NAMES.has(call.name) ? 'calc'
+    : 'agent'
+  // « Calculer » : proposé avec Agent ou Web, ou dans une conversation où un calcul a été demandé
+  const calcOn = st.agentMode || st.webSearch || !!st.conversations[convId]?.calcul
+  if (kind !== 'meta' && (kind === 'web' ? !st.webSearch : kind === 'lab' ? !st.labMode : kind === 'calc' ? !calcOn : !st.agentMode)) {
+    const why =
+      kind === 'web' ? 'La recherche Internet est désactivée.' : kind === 'lab' ? 'Le labo est désactivé.' : kind === 'calc' ? "L'outil Calculer n'est pas proposé dans cette conversation." : 'Le mode Agent est désactivé.'
+    return `Outil non activé : ${call.name}. ${why}`
   }
+  const allowed = st.conversations[convId]?.allowedTools ?? []
+  // « Calculer » : sans validation si le Python tourne dans un vrai bac à sable (macOS, Linux avec bwrap), sinon comme run_command
+  const calcIsole = kind === 'calc' && (await calculInfo().catch(() => null))?.isole === true
+  // Un outil custom « command » s'exécute sur l'ordinateur : il se valide comme run_command. Web et méta : sans validation.
+  const approve =
+    !st.approveAll && (dyn === 'command' ? !allowed.includes(call.name) : dyn ? false : needsApproval(call.name, call.args, cwd, home, allowed, calcIsole))
+  return { approve, parallele: !approve && (OUTILS_LECTURE.has(call.name) || dyn === 'web'), allowed }
+}
+
+/** Exécute un appel (validation déjà réglée) : méta-outil, outil de la boîte, outil de l'interface ou du pont local. */
+function executerOutil(call: Pick<ToolCall, 'name' | 'args'>, cwd: string): Promise<ToolResult> {
+  const dyn = dynamicKind(call.name)
+  return dyn === 'meta' ? runMetaTool(call.name, call.args)
+    : dyn ? runCustomTool(call.name, call.args, cwd)
+    : CLIENT_TOOLS.has(call.name) ? runClientTool(call.name, call.args)
+    : callTool(call.name, call.args, cwd)
 }
 
 // ---------- Vérification du code avant de le rendre (lib/verification.ts, agent/verif-code.ts) ----------
@@ -1027,7 +1055,7 @@ export async function preparerALOuverture() {
   await prewarm('', { ouverture: true })
 }
 
-async function runGeneration(convId: string, signal: AbortSignal, opts?: { think?: boolean }, memoireFigee?: Souvenir[]): Promise<{ msgId: string; calls: ToolCall[]; outils: boolean }> {
+async function runGeneration(convId: string, signal: AbortSignal, opts?: { think?: boolean }, memoireFigee?: Souvenir[]): Promise<{ msgId: string; calls: ToolCall[]; outils: boolean; precoces?: Map<number, Promise<ToolResult>> }> {
   const s = useStore.getState()
   const model = s.selectedModel
   const info = s.runtime.models.find((m) => m.name === model)
@@ -1180,6 +1208,32 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
   }
   let history: ApiMessage[] = []
   const native: ApiToolCall[] = []
+  // Lectures lancées dès que leur appel est complet dans le flux (le pont envoie chaque appel fini, agent/strata.ts) :
+  // le modèle écrit peut-être encore les suivants. Seulement tant que tous les appels d'avant en sont aussi (lecture
+  // sans validation : sinon l'ordre compte, executeTools s'en charge). Reprises par executeTools, par position ;
+  // ignorées si la réponse est refaite (restart) ou si les appels ne partent pas.
+  const precoces = new Map<number, Promise<ToolResult>>()
+  let suitePrecoce: Promise<void> = Promise.resolve()
+  let tentative = 0
+  const lancerPrecoces = (debut: number) => {
+    const t = tentative
+    suitePrecoce = suitePrecoce.then(async () => {
+      for (let k = debut; k < native.length; k++) {
+        if (t !== tentative || signal.aborted || precoces.size !== k) return
+        const call = { name: native[k].function.name, args: native[k].function.arguments ?? {} }
+        if (MEMOIRE_TOOL_NAMES.has(call.name)) return
+        const pont = await agentInfo().catch(() => null)
+        if (!pont) return
+        const st = useStore.getState()
+        const cwd = st.conversations[convId]?.cwd || st.agentCwd || pont.home
+        const mode = await modeOutil(convId, call, cwd, pont.home)
+        if (typeof mode === 'string' || !mode.parallele || t !== tentative || signal.aborted) return
+        const r = executerOutil(call, cwd)
+        r.catch(() => {}) // son erreur est lue par executeTools ; une lecture jamais reprise ne doit pas en laisser
+        precoces.set(k, r)
+      }
+    })
+  }
   let content = ''
   let thinking = ''
   let thinkStart: number | null = null
@@ -1235,7 +1289,11 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
       (c) => {
         const t = c.message?.thinking
         const d = c.message?.content
-        if (c.message?.tool_calls?.length) native.push(...c.message.tool_calls)
+        if (c.message?.tool_calls?.length) {
+          const debut = native.length
+          native.push(...c.message.tool_calls)
+          if (tools.length) lancerPrecoces(debut)
+        }
         if (t) {
           thinkStart ??= performance.now()
           thinking += t
@@ -1300,6 +1358,8 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
     content = ''
     thinking = ''
     native.length = 0
+    tentative++
+    precoces.clear()
     thinkStart = thinkEnd = null
     stats = undefined
     cutByLength = false
@@ -1395,7 +1455,9 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
       ...(!content.trim() && !thinking.trim() && !calls.length ? { error: 'Le modèle a renvoyé une réponse vide.' } : {}),
     })
     if (stats?.tps) useStore.getState().pushTps(stats.tps)
-    return { msgId: assistant.id, calls, outils }
+    // Appels natifs (pas lus dans le texte) : les lectures déjà lancées sont à leur place
+    await suitePrecoce
+    return { msgId: assistant.id, calls, outils, ...(native.length && calls.length === native.length ? { precoces } : {}) }
   } catch (e) {
     cancelAnimationFrame(raf)
     const aborted = (e as Error).name === 'AbortError'

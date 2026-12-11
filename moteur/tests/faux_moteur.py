@@ -18,6 +18,10 @@ avec un générateur qui récite une phrase. Il ne lit que l'en-tête du GGUF (j
 Variable LUMEN_FAUX_PROPS_MUET : tant que le fichier qu'elle nomme existe, /props ne répond pas (connexion fermée sans
 réponse), comme un moteur trop occupé pour répondre.
 
+Appels d'outils : « [[outil nom {json}]] » (une ou plusieurs fois) dans le dernier message de l'utilisateur fait écrire
+ces appels, à la suite, au format du modèle (un à un dans le flux, comme le vrai moteur) ; après leurs résultats, la
+réponse est « Fait. ».
+
 Utilisé par scripts/test-moteurs.mjs (démarrage et arrêt automatiques des moteurs par Lumen).
 """
 from __future__ import annotations
@@ -25,6 +29,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -64,10 +69,27 @@ class FauxGenerateur:
         self.changements += 1
         return {"changements": self.changements}
 
+    def reponse(self, prompt: str) -> str:
+        """« Bonjour de … ! », ou les appels « [[outil nom {json}]] » du dernier message de l'utilisateur (« Fait. » après
+        leurs résultats)."""
+        dernier = prompt.rsplit("<|im_start|>user", 1)[-1]
+        if "<tool_response>" in dernier:
+            return "Fait."
+        appels = re.findall(r"\[\[outil\s+(\w+)\s*(\{.*?\})?\]\]", dernier, re.S)
+        if not appels:
+            return f"Bonjour de {self.nom} !"
+        blocs = []
+        for nom, brut in appels:
+            args = json.loads(brut or "{}")
+            params = "".join(f"<parameter={k}>\n{v if isinstance(v, str) else json.dumps(v)}\n</parameter>\n" for k, v in args.items())
+            blocs.append(f"<tool_call>\n<function={nom}>\n{params}</function>\n</tool_call>")
+        return "\n".join(blocs)
+
     def generer(self, ids, max_jetons, ech, arret):
         # Réflexion ouverte par le gabarit (« <think> » en fin de prompt) : une courte réflexion, puis la réponse
-        reflexion = self.tok.decoder(ids).rstrip("\n").endswith("<think>")
-        texte = ("Je réfléchis.\n</think>\n\n" if reflexion else "") + f"Bonjour de {self.nom} !<|im_end|>"
+        prompt = self.tok.decoder(ids)
+        reflexion = prompt.rstrip("\n").endswith("<think>")
+        texte = ("Je réfléchis.\n</think>\n\n" if reflexion else "") + f"{self.reponse(prompt)}<|im_end|>"
         for n, i in enumerate(self.tok.encoder(texte)):
             if n >= max_jetons:
                 return

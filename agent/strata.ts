@@ -458,6 +458,17 @@ export function toOpenAI(id: string, body: RequeteApi, connu: Connu | null = nul
   }
 }
 
+/** Arguments d'un appel arrivés en entier : un objet JSON complet (aucun début d'objet ne l'est). */
+export function objetJsonComplet(raw: string): boolean {
+  if (!raw.trim().endsWith('}')) return false
+  try {
+    const v = JSON.parse(raw) as unknown
+    return !!v && typeof v === 'object' && !Array.isArray(v)
+  } catch {
+    return false
+  }
+}
+
 function parseArgs(raw: string): Record<string, unknown> {
   try {
     const v = JSON.parse(raw || '{}') as unknown
@@ -629,8 +640,27 @@ async function chat(m: Moteur, req: IncomingMessage, res: ServerResponse, body: 
     res.setHeader('Cache-Control', 'no-cache')
     const write = (o: Obj) => res.write(`${JSON.stringify({ ...base, created_at: now(), ...o })}\n`)
 
-    // Les appels d'outils arrivent en morceaux (nom, puis arguments par bouts) : on les assemble, puis on les envoie d'un bloc
+    // Les appels d'outils arrivent en morceaux (nom, puis arguments par bouts) : on les assemble, et chacun part dès qu'il
+    // est complet (ses arguments forment un objet JSON entier ; le moteur de Lumen les envoie d'un bloc), dans l'ordre :
+    // l'interface lance une lecture pendant que le modèle écrit encore les appels suivants (src/chat.ts, precoces).
+    // Les autres partent à la fin, comme avant.
     const calls = new Map<number, { id: string; name: string; args: string }>()
+    let envoyes = 0 // appels déjà envoyés : les `envoyes` premiers, par ordre d'index
+    const ordre = () => [...calls.entries()].sort(([a], [b]) => a - b)
+    const envoyer = (liste: [number, { id: string; name: string; args: string }][]) => {
+      if (!liste.length) return
+      const toolCalls = liste.map(([index, c]) => ({ ...(c.id ? { id: c.id } : {}), function: { index, name: c.name, arguments: parseArgs(c.args) } }))
+      write({ message: { role: 'assistant', content: '', tool_calls: toolCalls }, done: false })
+      envoyes += liste.length
+    }
+    const complets = () => {
+      const prets: [number, { id: string; name: string; args: string }][] = []
+      for (const e of ordre().slice(envoyes)) {
+        if (!e[1].name || !objetJsonComplet(e[1].args)) break
+        prets.push(e)
+      }
+      envoyer(prets)
+    }
     let firstAt: bigint | null = null
     let usage: OpenAIReply['usage'] | null = null
     let finish = 'stop'
@@ -659,6 +689,7 @@ async function chat(m: Moteur, req: IncomingMessage, res: ServerResponse, body: 
             if (tc.function?.arguments) cur.args += tc.function.arguments
             calls.set(i, cur)
           }
+          if (d.tool_calls?.length) complets()
           if (choice.finish_reason) {
             finish = choice.finish_reason
             raisonVue = true
@@ -672,12 +703,7 @@ async function chat(m: Moteur, req: IncomingMessage, res: ServerResponse, body: 
       return res.end()
     }
     if (ctl.signal.aborted) return
-    if (calls.size) {
-      const toolCalls = [...calls.entries()]
-        .sort(([a], [b]) => a - b)
-        .map(([index, c]) => ({ ...(c.id ? { id: c.id } : {}), function: { index, name: c.name, arguments: parseArgs(c.args) } }))
-      write({ message: { role: 'assistant', content: '', tool_calls: toolCalls }, done: false })
-    }
+    envoyer(ordre().slice(envoyes))
     const end = process.hrtime.bigint()
     write({
       message: { role: 'assistant', content: '' },
