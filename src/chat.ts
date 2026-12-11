@@ -22,9 +22,9 @@ import {
   thinkPour, type Jugement, type NiveauReflexion,
 } from './lib/reflexion'
 import { annonceSansAction, noteBrouillon, noteRelance, notesPourReponse, RELANCES_MAX } from './lib/brouillon'
-import { buildMessages, cutShort, pasDuTour } from './lib/historique'
+import { cutShort, pasDuTour } from './lib/historique'
 import {
-  ANSWER_RESERVE, contextFor, dejaCoupee, estimateRequest, estimateTokens, finSeule, historiqueAllege, outilsDeLaRequete, preparerPrompt, projectPrompt, tailStart,
+  ANSWER_RESERVE, contextFor, dejaCoupee, estimateRequest, estimateTokens, finSeule, historiqueAllege, historiquePrevu, outilsDeLaRequete, preparerPrompt, projectPrompt, tailStart,
   type Modes,
 } from './lib/requete'
 import { useLabScreen } from './lib/labScreen'
@@ -978,7 +978,14 @@ export async function prewarm(text: string, o: { ouverture?: boolean } = {}) {
   // Un nouveau message vide à la fin : le moteur garde un point de reprise juste avant lui, là où arrivera la question
   // Avec les repères de chaque message (setup.context) : le préchauffage lit exactement le début de la vraie requête
   // Notes de réflexion des réponses comprises (moteurs locaux : ici toujours, un modèle en ligne n'est pas préchauffé)
-  const messages: ApiMessage[] = [...buildMessages(conv?.messages ?? [], setup.system, supportsVision(info), conv?.summary, 0, setup.context, true), { role: 'user', content: '' }]
+  // Le même historique que la requête (allégé, compacté ou coupé quand la mémoire est pleine : lib/requete.ts)
+  const messages: ApiMessage[] = [
+    ...historiquePrevu({
+      messages: conv?.messages ?? [], system: setup.system, vision: supportsVision(info), summary: conv?.summary, context: setup.context, pensees: true,
+      tools: setup.tools, budget: setup.numCtx * (1 - ANSWER_RESERVE), coupee: !!conv && conv.overflow === 'trim' && dejaCoupee(conv.messages),
+    }),
+    { role: 'user', content: '' },
+  ]
   const settings = s.settingsFor(model)
   const key = JSON.stringify([model, messages, setup.tools.map((t) => t.function.name), setup.numCtx])
   const loaded = useStore.getState().runtime.running.some((r) => r.name === model)

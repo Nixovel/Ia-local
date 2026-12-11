@@ -225,19 +225,21 @@ export function tailStart(msgs: Message[], start: number, room: number): number 
 export const PALIER = 0.4
 
 /**
- * Paliers fixes : indices où la taille cumulée de `tailles` (depuis le début) franchit un multiple de `pas` jetons. Ils
- * ne bougent pas quand la conversation s'allonge (seule la fin change).
+ * Paliers fixes : chaque palier commence au premier indice où au moins `pas` jetons de `tailles` se sont accumulés depuis
+ * le précédent. Ils ne dépendent que de ce qui les précède, donc ne bougent pas quand la conversation s'allonge (seule la
+ * fin change). Avant, un palier tombait à chaque multiple de `pas` compté depuis le début : un message plus gros qu'un
+ * bloc (fichier lu, page web, fichier écrit) en faisait deux de suite, et l'historique bougeait deux étapes de suite
+ * (scripts/test-prefixe.mjs, séance « bot » : 4 relectures de moins sur 40 étapes).
  */
 export function paliers(tailles: number[], pas: number, debut = 0): number[] {
   const out: number[] = []
-  let cumul = 0
-  let prochain = pas
+  let depuis = 0
   for (let i = Math.max(0, debut); i < tailles.length; i++) {
-    if (cumul >= prochain) {
+    if (depuis >= pas) {
       out.push(i)
-      while (prochain <= cumul) prochain += pas
+      depuis = 0
     }
-    cumul += tailles[i]
+    depuis += tailles[i]
   }
   return out
 }
@@ -373,3 +375,12 @@ export function finSeule(o: {
 
 /** La conversation est déjà réduite à sa fin (repère « trim » de la dernière réponse qui en porte un, voir chat.ts). */
 export const dejaCoupee = (msgs: Message[]) => msgs.findLast((m) => m.context)?.context?.mode === 'trim'
+
+/**
+ * Historique qu'enverra la prochaine requête (sans résumé ni carte « Mémoire pleine » : ceux-là changent tout de toute
+ * façon) : celui du préchauffage. Avant, le préchauffage envoyait l'historique entier, jamais allégé : une conversation
+ * passée aux paliers (ou coupée, « continuer ») était relue deux fois à chaque message, pendant la saisie puis à l'envoi.
+ */
+export function historiquePrevu(o: Parameters<typeof historiqueAllege>[0] & { coupee: boolean }): ApiMessage[] {
+  return o.coupee ? finSeule(o) : historiqueAllege(o)
+}

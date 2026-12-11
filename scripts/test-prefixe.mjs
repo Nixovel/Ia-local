@@ -30,8 +30,8 @@
  * dont on lit l'en-tête (par défaut Flash-Next IQ3_XXS de ~/modeles-geants).
  */
 import './ts-ext.mjs'
-import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { existsSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import readline from 'node:readline'
@@ -63,6 +63,25 @@ const st = await lib('strengths.ts')
 const it = await lib('intent.ts')
 const md = await lib('models.ts')
 const { toOpenAI, aNiveauxDeReflexion } = await import(pathToFileURL(path.join(RACINE, 'agent', 'strata.ts')).href)
+
+/**
+ * Lumen d'avant la compaction, pour comparer (séances longues) : src/lib tel qu'au commit LUMEN_AVANT (par défaut
+ * 892ead9, préfixe stable et paliers simplement allégés), extrait par git dans un dossier temporaire. Absent : la
+ * comparaison est sautée.
+ */
+const AVANT = process.env.LUMEN_AVANT || '892ead9'
+let avantLib = null
+const dossierAvant = mkdtempSync(path.join(os.tmpdir(), 'lumen-avant-'))
+try {
+  const archive = execFileSync('git', ['-C', RACINE, 'archive', AVANT, 'src/lib', 'src/store.ts'], { maxBuffer: 64 << 20 })
+  execFileSync('tar', ['-x', '-C', dossierAvant], { input: archive })
+  symlinkSync(path.join(RACINE, 'node_modules'), path.join(dossierAvant, 'node_modules'))
+  const libAvant = (f) => import(pathToFileURL(path.join(dossierAvant, 'src', 'lib', f)).href)
+  avantLib = { rq: await libAvant('requete.ts'), h: await libAvant('historique.ts') }
+} catch (e) {
+  console.log(`(comparaison avec le code d'avant sautée : ${AVANT} illisible, ${e.message.split('\n')[0]})`)
+}
+process.on('exit', () => rmSync(dossierAvant, { recursive: true, force: true }))
 
 // ---------- rendu par le moteur (scripts/rendu-prefixe.py)
 const py = spawn(PY, [path.join(RACINE, 'scripts', 'rendu-prefixe.py'), '--jsonl', '--modele', MODELE, '--memoire', MEMOIRE], {
@@ -127,6 +146,11 @@ class Conversation {
     this.modele = o.modele ?? MODELE_ID
     this.c = { id: uid(), title: nom, model: this.modele, messages: [], createdAt: maintenant(), ...(o.overflow ? { overflow: o.overflow } : {}) }
     this.numCtx = o.numCtx ?? 32768
+    // avant : Lumen d'avant la compaction (son src/lib, voir AVANT : paliers simplement allégés, préchauffage avec tout
+    // l'historique), pour comparer
+    this.avant = !!o.avant
+    this.rq = o.avant ? avantLib.rq : rq
+    this.h = o.avant ? avantLib.h : h
     this.derniere = null // dernière requête de la conversation (réponse ou étape)
     this.historique = null // historique de la dernière requête (tours de correction du code)
     this.figee = null // mémoire figée pour le tour (generate)
@@ -153,7 +177,7 @@ class Conversation {
       voix: lumen.voix,
     }
     const cwd = modes.agent ? this.c.cwd || PONT.home : undefined
-    return rq.preparerPrompt(entrees, { projet: '', cwd })
+    return this.rq.preparerPrompt(entrees, { projet: '', cwd })
   }
   /** Corps reçu par le moteur : requête de Lumen (ollama.chat), traduite par le pont */
   corps(messages, tools, think) {
@@ -195,13 +219,22 @@ class Conversation {
     const web = lumen.modes.web || it.wantsWeb(texte)
     const modes = { agent, web, lab, calc: agent || web || !!this.c.calcul || it.wantsCalc(texte) }
     const { system, tools, context } = this.setup(modes)
-    const messages = [...h.buildMessages(this.msgs, system, true, this.c.summary, 0, context, true), { role: 'user', content: '' }]
+    // Le même historique que la requête (rq.historiquePrevu, comme chat.ts) ; avant : l'historique entier, jamais allégé
+    const budget = this.numCtx * (1 - rq.ANSWER_RESERVE)
+    const base = this.avant
+      ? this.h.buildMessages(this.msgs, system, true, this.c.summary, 0, context, true)
+      : rq.historiquePrevu({
+          messages: this.msgs, system, vision: true, summary: this.c.summary, context, pensees: true, tools, budget,
+          coupee: this.c.overflow === 'trim' && rq.dejaCoupee(this.msgs),
+        })
+    const messages = [...base, { role: 'user', content: '' }]
     const think = rf.thinkPour(niveauEnvoi(texte))
     // Le préchauffage doit lui aussi reprendre la requête d'avant (sinon il relit tout pendant la saisie, et la réponse
     // attend s'il n'a pas fini) ; sauf changement légitime (mode activé par ce message : autres outils)
     const attendu = o.legitime ? undefined : (o.attenduPrechauffage ?? this.derniere?.frontieres.at(-1))
     const p = await this.rendre(`préchauffage « ${texte.slice(0, 24)} »`, this.corps(messages, tools, think), attendu, {
       reference: this.derniere ? this.derniere.id : undefined,
+      sansVerifier: o.sansVerifierPrechauffage,
     })
     this.prechauffage = p
     return p
@@ -240,11 +273,11 @@ class Conversation {
     // fit de chat.ts : allégé s'il le faut ; « continuer » : la fin seule, et elle le reste une fois coupée
     const entrees = { messages: msgs, system, vision: true, summary: this.c.summary, context, pensees: true, tools, budget, relais }
     let historique
-    if (this.c.overflow === 'trim' && rq.dejaCoupee(msgs)) historique = rq.finSeule(entrees)
+    if (this.c.overflow === 'trim' && this.rq.dejaCoupee(msgs)) historique = this.rq.finSeule(entrees)
     else {
-      historique = rq.historiqueAllege(entrees)
-      if (rq.estimateRequest(historique, tools) > budget && this.c.overflow === 'trim') {
-        historique = rq.finSeule(entrees)
+      historique = this.rq.historiqueAllege(entrees)
+      if (this.rq.estimateRequest(historique, tools) > budget && this.c.overflow === 'trim') {
+        historique = this.rq.finSeule(entrees)
         this.coupe = true // repère « trim » posé sur la réponse qui suit
       }
     }
@@ -477,6 +510,144 @@ verifier('G — l’outil Calculer est proposé à la conversation', !!G.c.calcu
 await G.etape([{ name: 'run_python', args: { code: 'print(2340 * 0.15)' }, output: '351.0' }], { pensee: 'Je calcule.' })
 await G.reponse('15 % de 2 340, c’est 351.')
 await G.envoyer('Merci.', { nom: 'message suivant (Calculer gardé)' })
+
+// ======================================================================================================================
+titre('Longues séances en mode Agent : compaction des vieux résultats d’outils, avant / après')
+/**
+ * Un bot Discord à réparer (Flash-Next, 32 K de mémoire, « continuer » quand elle est pleine) : fichiers lus,
+ * dépendances installées, tests qui échouent puis passent, fichiers réécrits, recherches et pages web, linter. Les
+ * vieux résultats d'outils gonflent le contexte. Joué sur un moteur neuf deux fois : comme avant cette version
+ * (paliers simplement allégés, préchauffage avec l'historique entier), puis avec la compaction. Même chose pour les
+ * journaux de la séance C (24 K, petites sorties).
+ */
+const lignes = (n, f) => Array.from({ length: n }, (_, i) => f(i)).join('\n')
+const module = (nom, v, n = 420) =>
+  lignes(n, (i) => (i % 30 === 0 ? `# --- ${nom}, partie ${i / 30} (version ${v}) ---` : `    etat_${i} = traiter(message, ${i} + ${v})`))
+const etapesBot = () => {
+  const e = [
+    { name: 'set_working_dir', args: { path: '~/bot' }, output: 'Dossier de travail : /Users/test/bot', cwd: '/Users/test/bot' },
+    { name: 'list_dir', args: { path: '.' }, output: `/Users/test/bot\n${lignes(40, (i) => `fichier_${i}.py  (${3 + i}.2 Ko)`)}` },
+    { name: 'read_file', args: { path: 'bot.py' }, output: module('bot.py', 1) },
+    { name: 'read_file', args: { path: 'requirements.txt' }, output: 'discord.py>=2.4\naiohttp\npytest' },
+    { name: 'run_command', args: { command: 'pip install -r requirements.txt' }, output: `${lignes(140, (i) => `Collecting paquet-${i}==1.${i % 9}.0 (from -r requirements.txt)`)}\nSuccessfully installed discord.py-2.4.0 aiohttp-3.9.5\n[code de sortie : 0]` },
+  ]
+  for (let k = 0; k < 4; k++) {
+    const m = `commandes_${k}.py`
+    e.push(
+      { name: 'read_file', args: { path: m }, output: module(m, 1, 260) },
+      { name: 'run_command', args: { command: 'python -m pytest -q' }, status: 'error', output: `${lignes(60, (i) => `tests/test_${k}.py:${i}: AssertionError: attendu ${i}, obtenu ${i + 1}`)}\n${2 + k} failed, 40 passed\n[code de sortie : 1]` },
+      { name: 'write_file', args: { path: m, content: module(m, 2, 260) }, output: `Remplacé : /Users/test/bot/${m} (9800 octets)\n\nVérification de Lumen (analyse statique) : aucune erreur trouvée.` },
+      { name: 'web_search', args: { query: `discord.py 2.4 ${['intents', 'slash commands', 'cogs', 'tasks loop'][k]}` }, output: lignes(25, (i) => `${i + 1}. Documentation discord.py — résultat ${i} : https://discordpy.readthedocs.io/fr/latest/page_${k}_${i}.html`) },
+      { name: 'web_fetch', args: { url: `https://discordpy.readthedocs.io/fr/latest/page_${k}_0.html` }, output: lignes(160, (i) => `Paragraphe ${i} de la documentation (${k}) : explication détaillée de l'API et exemples.`) },
+      { name: 'write_file', args: { path: m, content: module(m, 3, 260) }, output: `Remplacé : /Users/test/bot/${m} (9900 octets)\n\nVérification de Lumen (analyse statique) : aucune erreur trouvée.` },
+      { name: 'run_command', args: { command: 'python -m pytest -q' }, output: `${lignes(40, (i) => `tests/test_${i}.py ....`)}\n42 passed in 3.1s\n[code de sortie : 0]` },
+      { name: 'run_command', args: { command: 'ruff check .' }, output: `${lignes(90, (i) => `${m}:${i}:5: E501 Line too long (${100 + i} > 88)`)}\nFound 90 errors.\n[code de sortie : 0]` },
+      { name: 'run_command', args: { command: 'git diff --stat' }, output: `${lignes(30, (i) => ` fichier_${i}.py | ${i + 2} +-`)}\n 30 files changed\n[code de sortie : 0]` },
+    )
+  }
+  // Erreur jamais corrigée
+  e.push({ name: 'run_command', args: { command: 'python bot.py --verifier-jeton' }, status: 'error', output: `${lignes(30, (i) => `  File "bot.py", line ${i + 10}, in verifier`)}\ndiscord.errors.LoginFailure: Improper token has been passed.\n[code de sortie : 1]` })
+  return e
+}
+const PENSEE_ETAPE = (k, nom) =>
+  `Étape ${k} : je regarde le résultat de ${nom}. Je décide de continuer avec l'action suivante, en gardant le plan : installer, tester, corriger, documenter. ` +
+  'Je note ce qui reste à faire et je passe à la suite sans tout relire.'
+
+/** Mesures des étapes d'une séance : celles qui relisent plus que leur nouveauté, jetons lus, taille du contexte. */
+function mesurer(conv) {
+  const etapes = lumen.journal.filter((r) => r.conv === conv && r.attendu !== undefined && r.nom.startsWith('étape'))
+  const rs = etapes
+  return {
+    requetes: rs.length,
+    relues: rs.filter((r) => r.repris < r.attendu).length,
+    lus: rs.reduce((t, r) => t + (r.jetons - r.repris), 0),
+    enTrop: rs.reduce((t, r) => t + Math.max(0, r.attendu - r.repris), 0),
+    fin: etapes.at(-1)?.jetons ?? 0,
+    moyen: Math.round(etapes.reduce((t, r) => t + r.jetons, 0) / Math.max(1, etapes.length)),
+    max: Math.max(...etapes.map((r) => r.jetons)),
+    contextes: etapes.map((r) => r.jetons),
+  }
+}
+
+async function seanceBot(nom, avant) {
+  await moteur({ op: 'reinit' })
+  lumen.modes = { agent: true, web: true, lab: false }
+  const L = new Conversation(nom, { numCtx: 32768, overflow: 'trim', avant })
+  await L.envoyer('Dans ~/bot, répare mon bot Discord : installe les dépendances, lance les tests, corrige ce qui casse, et vérifie la doc de discord.py 2.4.', { prechauffer: false })
+  for (const [k, a] of etapesBot().entries())
+    await L.etape([a], { pensee: PENSEE_ETAPE(k + 1, a.name), nom: `étape ${k + 1} (${a.name})`, sansVerifier: true })
+  await L.reponse("Les tests passent ; il reste le jeton du bot à corriger (LoginFailure) : donne-m'en un valide.")
+  // Nouveau message de l'utilisateur, conversation aux paliers : le préchauffage doit lire le même historique que l'envoi
+  const texte = 'Voici le nouveau jeton, mets-le dans le fichier .env et relance le bot.'
+  const p = await L.prechauffer(texte, { sansVerifierPrechauffage: true })
+  await L.envoyer(texte, { prechauffer: false, attendu: p.frontieres.at(-2), reference: p.id, nom: 'message après la séance (après le préchauffage)', sansVerifier: true })
+  return { L, prechauffage: p, message: L.derniere, ...mesurer(nom) }
+}
+
+async function seanceJournaux(nom, avant) {
+  await moteur({ op: 'reinit' })
+  lumen.modes = { agent: true, web: false, lab: false }
+  const J = new Conversation(nom, { numCtx: 24576, overflow: 'trim', avant })
+  await J.envoyer('Analyse les journaux du serveur un par un et résume les erreurs.', { prechauffer: false })
+  for (let k = 0; k < 40; k++)
+    await J.etape([{ name: 'run_command', args: { command: `cat journal-${k}.log` }, output: SORTIE_LONGUE.slice(0, 2400) }], { pensee: `Je lis le journal ${k}.`, nom: `étape ${k + 1} (journal ${k})`, sansVerifier: true })
+  return mesurer(nom)
+}
+
+if (avantLib) {
+  const botAvant = await seanceBot('Bot-avant', true)
+  const botApres = await seanceBot('Bot-après', false)
+  const jAvant = await seanceJournaux('Journaux-avant', true)
+  const jApres = await seanceJournaux('Journaux-après', false)
+  lumen.modes = { agent: false, web: false, lab: false }
+
+  /**
+   * Temps estimé (Flash-Next) : relecture à 55 jetons/s ; écriture ralentie par le contexte, ≈ 5,5 µs par jeton de contexte
+   * et par jeton écrit (15,6 jetons/s vers 5 000 jetons de contexte, 9 vers 13 500), pour ≈ 300 jetons écrits par étape
+   * (réflexion « rapide » et appel d'outil).
+   */
+  const LECTURE = 55
+  const RALENTI = 5.5e-6
+  const ECRITS = 300
+  const secondes = (m) => m.lus / LECTURE + m.contextes.reduce((t, c) => t + ECRITS * RALENTI * c, 0)
+  const ligneTableau = (nom, a, b) =>
+    console.log(
+      `    ${nom.padEnd(10)} étapes relues ${String(a.relues).padStart(2)} → ${String(b.relues).padStart(2)} sur ${b.requetes} · jetons lus ${String(a.lus).padStart(6)} → ${String(b.lus).padStart(6)}` +
+        ` (au-delà de la nouveauté ${a.enTrop} → ${b.enTrop}) · contexte des étapes : moyen ${a.moyen} → ${b.moyen}, max ${a.max} → ${b.max}, fin ${a.fin} → ${b.fin}` +
+        ` · ≈ ${Math.round(secondes(a) - secondes(b))} s gagnées (dont relecture ${Math.round((a.lus - b.lus) / LECTURE)} s)`,
+    )
+  console.log('  Avant → après la compaction (étapes de l’agent) :')
+  ligneTableau('bot (32 K)', botAvant, botApres)
+  ligneTableau('journaux', jAvant, jApres)
+  for (const [nom, b] of [['avant', botAvant], ['après', botApres]])
+    console.log(
+      `    bot, message suivant (${nom}) : préchauffage de ${b.prechauffage.jetons} jetons (${b.prechauffage.jetons - b.prechauffage.repris} lus${b.prechauffage.jetons > 32768 ? ', plus que la mémoire de 32 768 : refusé par le moteur' : ''}),` +
+        ` puis envoi de ${b.message.jetons} jetons (${b.message.jetons - b.message.repris} lus)`,
+    )
+  for (const [nom, a, b] of [['bot', botAvant, botApres], ['journaux', jAvant, jApres]]) {
+    verifier(`${nom} — compaction : pas plus d'étapes relues qu'avant`, b.relues <= a.relues, `${a.relues} → ${b.relues}`)
+    verifier(`${nom} — compaction : moins de jetons lus au total`, b.lus < a.lus, `${a.lus} → ${b.lus}`)
+    verifier(`${nom} — compaction : contexte plus court en moyenne`, b.moyen < a.moyen, `moyen ${a.moyen} → ${b.moyen}`)
+  }
+  verifier(
+    'bot — conversation aux paliers : le préchauffage lit le même historique que l’envoi (rien n’est relu deux fois)',
+    botApres.prechauffage.repris >= botApres.prechauffage.attendu,
+    `${botApres.prechauffage.repris} repris sur ${botApres.prechauffage.attendu}`,
+  )
+  {
+    // Dernière requête de la séance compactée
+    const hist = botApres.L.historique
+    const outils = hist.filter((m) => m.role === 'tool').map((m) => m.content)
+    verifier('bot — compaction : les messages de l’utilisateur partent entiers', hist.some((m) => m.role === 'user' && m.content.includes('répare mon bot Discord : installe les dépendances')))
+    verifier('bot — compaction : un vieux fichier lu devient une ligne', outils.includes('[fichier lu : bot.py, 420 lignes ; relis-le si besoin]'))
+    verifier(
+      'bot — compaction : une vieille sortie de commande devient une ligne, avec son bilan',
+      outils.some((c) => /^\[sortie de `pip install -r requirements\.txt` : réussi, 142 lignes omises ; fin : « Successfully installed discord\.py-2\.4\.0 aiohttp-3\.9\.5 »\]$/.test(c)),
+    )
+    verifier('bot — compaction : une erreur corrigée plus loin devient une ligne', outils.some((c) => c.startsWith('[sortie de `python -m pytest -q` : échec (code 1), corrigé plus loin')))
+    verifier('bot — compaction : une écriture refaite plus loin n’est plus renvoyée', hist.flatMap((m) => m.tool_calls ?? []).some((a) => String(a.function.arguments.content).startsWith('[ancienne version de commandes_0.py')))
+  }
+}
 
 // ======================================================================================================================
 titre('Réflexion : le choix du moteur pour `think` ne change pas le début du prompt')

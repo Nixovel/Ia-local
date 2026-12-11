@@ -12,6 +12,7 @@ import { noteDuNiveau, type NiveauReflexion, type Pas } from './reflexion'
 import { etapeEchouee } from './brouillon'
 import { detectTask } from './strengths'
 import { prettyName } from './models'
+import { analyser, argsRemplaces, sortieCompactee } from './compaction'
 
 /** Raccourcit un long texte en gardant le début et la fin. */
 export function clip(text: string, max: number): string {
@@ -100,6 +101,9 @@ export type OptionsHistorique = {
  * `compact` allège l'historique quand la mémoire du modèle déborde :
  * 1 = longues sorties d'outils des étapes passées raccourcies ; 2 = en plus, contenus déjà écrits par les outils réduits
  * à leur début ; 3 = en dernier recours, la dernière étape aussi (sortie gardée plus longue : le modèle en a besoin).
+ * Par paliers (`o.limite`) : avant le palier, une longue sortie n'est plus raccourcie mais remplacée par une ligne
+ * (lib/compaction.ts) ; fichiers écrits et erreurs non résolues restent entiers (au niveau 1), une version de fichier
+ * réécrite plus loin n'est plus renvoyée.
  * `context` (date, dossier de travail : voir turnContext) donne les repères de chaque message de l'utilisateur, d'après
  * son heure d'envoi et le dossier de travail d'alors (Message.dossier) : un message garde les mêmes repères d'un tour à
  * l'autre, l'historique se réécrit à l'identique (avant, le dossier actuel était remis dans TOUS les messages : un
@@ -131,9 +135,14 @@ export function buildMessages(msgs: Message[], system: string, vision: boolean, 
     if (ask) kept = [ask, ...kept]
   }
   const lastAssistant = kept.findLastIndex((m) => m.role === 'assistant')
+  // Paliers (o.limite, historiqueAllege) : les vieux résultats d'outils d'avant le palier sont compactés (lib/compaction.ts),
+  // d'après ces seuls messages (la partie compactée ne change qu'avec le palier)
+  const garde = compact > 0 && o.limite !== undefined ? analyser(msgs.slice(0, o.limite)) : null
   for (const [i, m] of kept.entries()) {
     const latest = o.limite !== undefined ? (indice.get(m.id) ?? i) >= o.limite : i >= lastAssistant
     const old = compact > 0 && (!latest || compact >= 3)
+    // Message d'un palier ancien : compacté (sinon null)
+    const compacte = garde && !latest ? garde : null
     const maxOut = latest ? 6000 : compact >= 2 ? 600 : 1500
     if (m.role === 'user' && m.relance) {
       // Relance cachée de Lumen (annonce sans action) : sa note seule, sans repères
@@ -179,11 +188,21 @@ export function buildMessages(msgs: Message[], system: string, vision: boolean, 
         content,
         ...(notes ? { thinking: notes } : {}),
         ...(calls.length
-          ? { tool_calls: calls.map((t) => ({ id: t.id, function: { name: t.name, arguments: old && compact >= 2 ? lightArgs(t.args) : t.args } })) }
+          ? {
+              tool_calls: calls.map((t) => ({
+                id: t.id,
+                function: {
+                  name: t.name,
+                  // Écriture refaite plus loin (compaction) : seul le contenu final compte
+                  arguments: compacte?.remplacees.has(t.id) ? argsRemplaces(t) : old && compact >= 2 ? lightArgs(t.args) : t.args,
+                },
+              })),
+            }
           : {}),
       })
       // Résultat de chaque outil (et la capture d'écran ou de page web pour les modèles « Vision »). Mémoire allégée
-      // (compact) : les captures des étapes passées ne sont plus jointes, leur texte reste
+      // (compact) : les captures des étapes passées ne sont plus jointes, leur texte reste ; dans les paliers anciens, une
+      // longue sortie devient une ligne (lib/compaction.ts)
       for (const t of calls) {
         const image = vision && t.image && !old ? [t.image.split(',')[1]] : undefined
         const output = t.output ?? (t.status === 'denied' ? "Refusé par l'utilisateur." : '')
@@ -191,7 +210,7 @@ export function buildMessages(msgs: Message[], system: string, vision: boolean, 
           role: 'tool',
           tool_name: t.name,
           tool_call_id: t.id,
-          content: old ? clip(output, maxOut) : output,
+          content: compacte ? sortieCompactee(t, output, compact, compacte, clip) : old ? clip(output, maxOut) : output,
           ...(image ? { images: image } : {}),
         })
       }
