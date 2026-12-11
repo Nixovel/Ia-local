@@ -1,10 +1,12 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
-// Mode mémoire du moteur de Lumen dans l'interface : badge « Rapide » / « Économe » et bascule (src/lib/moteurMemoire.ts).
-import { Leaf, LoaderCircle, Zap, type LucideIcon } from 'lucide-react'
+// Mode mémoire du moteur de Lumen dans l'interface : badge « Auto » / « Rapide » / « Économe » et bascule à trois choix
+// (src/lib/moteurMemoire.ts).
+import { Gauge, Leaf, LoaderCircle, Zap, type LucideIcon } from 'lucide-react'
 import { changerModeMemoire, MODES_MEMOIRE, ORDRE_MODES, useMemoireMoteur, type ModeMemoire } from '../lib/moteurMemoire'
 import { Tag } from './ui'
 
-const ICONE: Record<ModeMemoire, LucideIcon> = { rapide: Zap, econome: Leaf }
+/** Auto : une jauge (la mémoire du cache suit celle qui est libre) ; rapide : un éclair ; économe : une feuille. */
+const ICONE: Record<ModeMemoire, LucideIcon> = { auto: Gauge, rapide: Zap, econome: Leaf }
 
 /**
  * Petit badge discret des modèles géants (isGiantModel) : le mode mémoire du moteur (le même pour tous ces modèles).
@@ -28,7 +30,7 @@ export function MemoireBadge({ compact }: { compact?: boolean }) {
   )
 }
 
-/** Bascule Rapide / Économe, avec la mémoire indicative de chaque mode ; désactivée pendant un changement. */
+/** Bascule Auto / Rapide / Économe, avec la mémoire indicative de chaque mode ; désactivée pendant un changement. */
 export function MemoireBascule() {
   const { mode, etat, cible } = useMemoireMoteur()
   return (

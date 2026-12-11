@@ -322,8 +322,10 @@ export const GiB = (bytes: number) => bytes / 2 ** 30
  * Les modèles géants (architecture qwen4exp, Qwen3.8-Flash-Next et ses dérivés) ne gardent en mémoire que la partie
  * dense et les experts les plus utilisés, et lisent le reste sur le SSD : pour eux, ce n'est pas la taille du fichier
  * (63 Go pour Flash-Next) qui compte, mais ce socle. Moteur de Lumen : partie dense ≈ 5 Go + cache d'experts de 12 Go,
- * soit ≈ 17 Go en mode « rapide » ; ≈ 13 Go en mode « econome » (le mode vient de /lumen/api/tags). Strata : 11 à 14 Go
- * mesurés sur un Mac M5 de 32 Go, le 2026-11-26. Tous les autres modèles : la taille de leur fichier.
+ * soit ≈ 17 Go en mode « rapide » ; ≈ 13 Go en mode « econome » et en mode « auto » (le mode vient de /lumen/api/tags ;
+ * auto ne grandit vers le mode rapide que dans de la mémoire libre, et la rend dès qu'elle manque : ses 13 Go sont tout ce
+ * qu'il garde, la plus petite empreinte garantie). Strata : 11 à 14 Go mesurés sur un Mac M5 de 32 Go, le 2026-11-26.
+ * Tous les autres modèles : la taille de leur fichier.
  */
 export const STRATA_MEMORY_GB = 12
 export const LUMEN_ENGINE_MEMORY_GB = 17
@@ -332,7 +334,7 @@ export const memoryGB = (m: Pick<ModelInfo, 'name' | 'size' | 'memoire' | 'detai
   isStrataModel(m.name)
     ? STRATA_MEMORY_GB
     : m.details?.family === 'qwen4exp'
-      ? m.memoire === 'econome'
+      ? m.memoire === 'econome' || m.memoire === 'auto'
         ? LUMEN_ENGINE_ECO_MEMORY_GB
         : LUMEN_ENGINE_MEMORY_GB
       : GiB(m.size)

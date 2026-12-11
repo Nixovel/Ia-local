@@ -52,20 +52,25 @@
  * La génération est demandée au processus du modèle SANS délai (posterAuMoteur) : fetch abandonnait une réponse restée
  * muette 300 s, le temps d'une longue lecture de prompt.
  *
- * En plus de l'API d'Ollama, pour notre moteur seulement, son réglage de mémoire (« rapide » ou « econome ») :
- *   GET  /lumen/api/reglages                       → 200 {"memoire": "rapide"|"econome"}
+ * En plus de l'API d'Ollama, pour notre moteur seulement, son réglage de mémoire (« rapide », « econome » ou « auto » :
+ * econome au départ, il grandit jusqu'au mode rapide dans la mémoire vraiment libre du Mac et la rend sous la pression ;
+ * par défaut « auto » sous macOS, « rapide » ailleurs, voir agent/moteurs.ts) :
+ *   GET  /lumen/api/reglages                       → 200 {"memoire": "rapide"|"econome"|"auto"}
  *   POST /lumen/api/reglages {"memoire": "econome"} → enregistré dans ~/.lumen/moteurs.json, puis :
  *     moteur arrêté                                 → 200 {"memoire", "redemarrage": false}
  *     moteur qui tourne (lancé par Lumen ou non)    → changé À CHAUD (POST /lumen/memoire du moteur, après la réponse
  *                                                     en cours) : 200 {"memoire", "redemarrage": false, "applique": true,
- *                                                     "duree_s"} ; sinon (moteur sans cette route), en secours :
+ *                                                     "duree_s"} (« auto » refusé par un moteur trop ancien : passé en
+ *                                                     « econome », avec une "note") ; sinon (moteur sans cette route),
+ *                                                     en secours :
  *     lancé par Lumen, même mode                    → 200 {"memoire", "redemarrage": false}
  *     lancé par Lumen, autre mode                   → redémarré avec le même modèle ; la réponse attend qu'il soit
  *                                                     prêt (180 s au plus) : 200 {"memoire", "redemarrage": true}, ou
  *                                                     502/503/504 {"error", "memoire", "redemarrage": false} (réglage gardé)
  *     lancé hors de Lumen                           → pas touché : 200 {"memoire", "redemarrage": false, "note"}
  *     mode inconnu ou JSON illisible                → 400 {"error"} (rien d'enregistré)
- * Ses modèles dans /api/tags portent aussi « memoire » : l'interface en déduit la mémoire qu'ils occuperont. /api/tags ne
+ * Ses modèles dans /api/tags portent aussi « memoire » (le réglage) : l'interface en déduit la mémoire qu'ils occuperont
+ * (src/lib/hardware.ts, memoryGB : « auto » y compte comme « econome », la plus petite empreinte garantie). /api/tags ne
  * liste que les modèles que le moteur sait lire ; les autres (d'une architecture pas encore écrite) sont dans le champ
  * « bientot » : jamais proposés à la discussion, ils ne plantent pas au chargement.
  *
@@ -762,7 +767,7 @@ async function handler(m: Moteur, req: Connect.IncomingMessage, res: ServerRespo
           modified_at: x.modified,
           details: details(m, x),
           capabilities: capabilities(x),
-          // Notre moteur : son réglage de mémoire (src/lib/hardware.ts en déduit ce qu'il occupera)
+          // Notre moteur : son réglage de mémoire (src/lib/hardware.ts en déduit ce qu'il occupera ; « auto » : comme econome)
           ...(mode ? { memoire: mode } : {}),
           // Nom d'origine, réglages et consigne de la fiche, modèle doublé par un alias (voir l'en-tête)
           ...(x.identifiant ? { identifiant: x.identifiant } : {}),
@@ -805,7 +810,7 @@ async function handler(m: Moteur, req: Connect.IncomingMessage, res: ServerRespo
       const mode = (corps as { memoire?: unknown } | null)?.memoire
       if (!estModeMemoire(mode)) {
         const lu = mode === undefined ? '' : ` : « ${String(typeof mode === 'string' ? mode : JSON.stringify(mode)).slice(0, 40)} »`
-        return send(res, 400, { error: `Mode de mémoire inconnu${lu}. Choisissez « rapide » ou « econome ».` })
+        return send(res, 400, { error: `Mode de mémoire inconnu${lu}. Choisissez « auto », « rapide » ou « econome ».` })
       }
       try {
         return send(res, 200, await changerMemoire(m, mode))

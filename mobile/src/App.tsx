@@ -25,7 +25,7 @@ import {
   type Rappel,
 } from './outils'
 import { Superviseur, besoinDeReperes, faitsUtiles } from './superviseur'
-import { Connexion, ErreurRevoque, jumeler, lireLien, NOMS_VOIES, oublierPc, pcEnregistre, type EtatPc, type Fin, type Joint, type Modele, type ModeleACopier, type Pc, type Telechargement } from './pc'
+import { Connexion, ErreurRevoque, jumeler, lireLien, NOMS_VOIES, oublierPc, pcEnregistre, type EtatPc, type Fin, type Joint, type ModeMemoire, type Modele, type ModeleACopier, type Pc, type Telechargement } from './pc'
 import {
   chercher,
   enregistrer,
@@ -73,6 +73,25 @@ const PHOTOS_GARDEES = 2
 const OUTILS_GARDES = 2
 /** Tours d'outils au plus pour une réponse (le dernier tour part sans outils : le modèle doit conclure). */
 const MAX_TOURS = 8
+/** Modes mémoire du moteur de l'ordinateur (mêmes textes que src/lib/moteurMemoire.ts de Lumen). */
+const MODES_MEMOIRE_PC: Record<ModeMemoire, { nom: string; memoire: string; detail: string }> = {
+  auto: {
+    nom: 'Auto',
+    memoire: '≈ 12 à 20 Go',
+    detail:
+      'Économe tant que le Mac manque de mémoire ; grandit jusqu’au mode rapide quand elle est vraiment libre, et la rend dès que d’autres applications en ont besoin, sans jamais faire échanger le Mac sur le disque. Sur PC (Windows, Linux), il reste économe.',
+  },
+  rapide: {
+    nom: 'Rapide',
+    memoire: '≈ 20 Go',
+    detail: 'Garde beaucoup d’experts en mémoire : le plus rapide pour les modèles géants. À choisir quand rien d’autre de lourd ne tourne.',
+  },
+  econome: {
+    nom: 'Économe',
+    memoire: '≈ 12 à 14 Go',
+    detail: 'Garde moins d’experts en mémoire et en relit davantage sur le SSD : un peu plus lent, de la place pour les autres applications.',
+  },
+}
 
 /** Pour démarrer une discussion d'un toucher : question complète envoyée tout de suite, ou début à compléter. */
 type Suggestion = { titre: string; texte: string; envoyer?: boolean }
@@ -525,7 +544,7 @@ export function App() {
   const [images, setImages] = useState<string[]>([])
   const [documents, setDocuments] = useState<Document[]>([])
   const [avis, setAvis] = useState<string | null>(null)
-  const [memoire, setMemoire] = useState<'rapide' | 'econome' | null>(null)
+  const [memoire, setMemoire] = useState<ModeMemoire | null>(null)
   const [telechargements, setTelechargements] = useState<Telechargement[]>([])
   const [confirmer, setConfirmer] = useState<string | null>(null)
   const [lecture, setLecture] = useState<string | null>(null)
@@ -1170,14 +1189,14 @@ export function App() {
     setVue(null)
   }
 
-  const changerMemoire = async (m: 'rapide' | 'econome') => {
+  const changerMemoire = async (m: ModeMemoire) => {
     const c = connexion.current
     if (!c || m === memoire) return
     const avant = memoire
     setMemoire(m)
     try {
       const r = await c.changerMemoire(m)
-      prevenir(r.applique ? `Mode ${m === 'rapide' ? 'rapide' : 'économe'} appliqué` : r.redemarrage ? 'Le moteur redémarre avec ce réglage' : r.note ?? 'Mode enregistré')
+      prevenir(r.applique ? (r.note ?? `Mode ${MODES_MEMOIRE_PC[m].nom.toLowerCase()} appliqué`) : r.redemarrage ? 'Le moteur redémarre avec ce réglage' : r.note ?? 'Mode enregistré')
     } catch (e) {
       setMemoire(avant)
       if (e instanceof ErreurRevoque) return void revoque()
@@ -1839,18 +1858,15 @@ export function App() {
           <section className="groupe">
             <h3>Mémoire du moteur de Lumen</h3>
             <div className="segments" role="radiogroup" aria-label="Mode mémoire">
-              {(['rapide', 'econome'] as const).map((m) => (
+              {(['auto', 'rapide', 'econome'] as const).map((m) => (
                 <button key={m} type="button" role="radio" aria-checked={memoire === m} className={memoire === m ? 'actif' : ''} onClick={() => void changerMemoire(m)} disabled={!etatPc}>
-                  {m === 'rapide' ? 'Rapide' : 'Économe'}
-                  <span>{m === 'rapide' ? '≈ 20 Go' : '≈ 12 à 14 Go'}</span>
+                  {MODES_MEMOIRE_PC[m].nom}
+                  <span>{MODES_MEMOIRE_PC[m].memoire}</span>
                 </button>
               ))}
             </div>
-            <p className="muet petit">
-              {memoire === 'econome'
-                ? 'Garde moins d’experts en mémoire et en relit davantage sur le SSD : un peu plus lent, de la place pour les autres applications.'
-                : 'Garde beaucoup d’experts en mémoire : le plus rapide pour les modèles géants. À choisir quand rien d’autre de lourd ne tourne.'}
-            </p>
+            {/* Mode inconnu (Lumen d'une autre version) : le texte du mode rapide, comme avant « auto » */}
+            <p className="muet petit">{(MODES_MEMOIRE_PC[memoire ?? 'rapide'] ?? MODES_MEMOIRE_PC.rapide).detail}</p>
           </section>
 
           <section className="groupe">

@@ -40,7 +40,7 @@ Réglages lus par Lumen pour démarrer le moteur (détails en tête de `agent/mo
 |---|---|---|
 | `LUMEN_MODELES_DIRS` | `~/modeles-geants:~/modeles-ia` | dossiers des modèles (« : » entre deux, « ; » sous Windows) |
 | `LUMEN_MOTEUR_URL` | `http://127.0.0.1:8081` | adresse du moteur |
-| `LUMEN_MEMOIRE` | `rapide` | mode de mémoire du moteur lancé à la main (`rapide` ou `econome`) ; dans Lumen : Réglages |
+| `LUMEN_MEMOIRE` | `rapide` | mode de mémoire du moteur lancé à la main (`rapide`, `econome` ou `auto`) ; dans Lumen : Réglages (`auto` par défaut sous macOS, `rapide` ailleurs) |
 | `LUMEN_ETAT_DIR` | `~/.lumen` | réglages gardés (`moteurs.json`) et journaux du moteur (`moteur/lumen.log`) |
 | `LUMEN_DEMARRAGE_S` | `180` | attente maximale du démarrage du moteur, en secondes |
 

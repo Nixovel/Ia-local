@@ -603,11 +603,12 @@ svg.lucide-loader-circle { animation: spin 0.9s linear infinite; }
 }
 .machine-icon { width: 34px; height: 34px; display: grid; place-items: center; flex-shrink: 0; border-radius: 9px; background: var(--accent-soft); color: var(--accent); }
 
-/* Mode mémoire du moteur de Lumen : badge « Rapide » / « Économe » et bascule (components/MemoireMoteur.tsx) */
+/* Mode mémoire du moteur de Lumen : badge « Auto » / « Rapide » / « Économe » et bascule (components/MemoireMoteur.tsx) */
 .tag.tag-sm { height: 18px; padding: 0 6px; gap: 4px; font-size: 11px; }
 .mem-tag svg { flex-shrink: 0; }
 .mem-tag.mem-rapide svg { color: var(--accent); }
 .mem-tag.mem-econome svg { color: var(--success); }
+.mem-tag.mem-auto svg { color: var(--info); }
 .engine-mem {
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 14px; border-radius: 14px;
   background: var(--bg-surface); box-shadow: inset 0 0 0 1px var(--border-subtle);
@@ -627,6 +628,7 @@ svg.lucide-loader-circle { animation: spin 0.9s linear infinite; }
 .mem-opt.is-on { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-border); color: var(--text-primary); }
 .mem-opt.is-on small, .mem-opt.is-on.mem-rapide svg { color: var(--accent); }
 .mem-opt.is-on.mem-econome svg { color: var(--success); }
+.mem-opt.is-on.mem-auto svg { color: var(--info); }
 .mem-opt.is-pending { box-shadow: inset 0 0 0 1px var(--accent-border); color: var(--text-primary); }
 .mem-opt.is-pending svg { color: var(--accent); }
 .mem-opt:disabled { cursor: default; }

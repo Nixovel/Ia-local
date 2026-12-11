@@ -135,7 +135,7 @@ export const supportsTools = (m: ModelInfo | undefined) => !m?.capabilities || m
 
 /**
  * Modèle géant (architecture qwen4exp, Qwen3.8-Flash-Next et ses dérivés : experts lus sur le SSD). Le réglage de mémoire
- * du moteur (« rapide » ou « econome ») ne vaut que pour eux.
+ * du moteur (« auto », « rapide » ou « econome ») ne vaut que pour eux.
  */
 export const isGiantModel = (m: ModelInfo | undefined) => m?.details?.family === 'qwen4exp'
 

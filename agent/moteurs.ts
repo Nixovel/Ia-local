@@ -12,8 +12,8 @@
  *    qu'il ne sait pas encore lire sont gardés à part (« bientôt avec ton moteur ») : jamais proposés à la discussion ;
  *  - démarrer le processus du modèle qu'une discussion ou un chargement vise, attendre qu'il réponde (3 min au plus) et
  *    donner son adresse à la requête ; avec « --contexte auto » (LUMEN_CONTEXTE) : le moteur choisit le contexte que
- *    permet la mémoire (Flash-Next sur un Mac de 32 Go : 49 152 jetons en econome, 114 688 en rapide, moins si la
- *    mémoire libre au démarrage est faible ; 32 768 au moins), et l'annonce (/v1/models) ; Lumen le reprend dans
+ *    permet la mémoire (Flash-Next sur un Mac de 32 Go : 49 152 jetons en econome et en auto, 114 688 en rapide, moins
+ *    si la mémoire libre au démarrage est faible ; 32 768 au moins), et l'annonce (/v1/models) ; Lumen le reprend dans
  *    /api/show, /api/tags et /api/ps (ctx, jamais le contexte d'entraînement du listeur, gardé à part dans
  *    model_info) ;
  *  - tenir la mémoire :
@@ -43,13 +43,17 @@
  *    contexte, port, requêtes en attente, et le plan de placement si le moteur le donne (/props, « lumen_plan ») ;
  *  - garder dans ~/.lumen/moteurs.json les capacités et le gabarit de chaque modèle, lus quand il tourne, et la dernière
  *    liste de nos modèles (reprise si le listeur échoue) ;
- *  - régler la mémoire de notre moteur : « rapide » (par défaut, ≈ 17 Go pour Flash-Next) ou « econome » (cache
- *    d'experts réduit, ≈ 11 à 14 Go). Réglage gardé dans moteurs.json (clé « memoire »), donné à chaque processus à son
- *    démarrage (--memoire, et LUMEN_MEMOIRE dans son environnement). GET /lumen/api/reglages le lit, POST l'enregistre
- *    (agent/strata.ts) ; chaque processus qui tourne change À CHAUD (POST /lumen/memoire du moteur : le cache d'experts
- *    change de taille en 1 à 2 s, sans recharger le modèle ni relire les conversations ; une réponse en cours finit
- *    d'abord). En secours seulement (vieux moteur sans cette route, ou échec) : redémarré avec le même modèle s'il a été
- *    lancé par Lumen ;
+ *  - régler la mémoire de notre moteur : « rapide » (≈ 17 Go pour Flash-Next), « econome » (cache d'experts réduit,
+ *    ≈ 11 à 14 Go) ou « auto » (econome au départ ; l'arène des experts grandit jusqu'à la taille du mode rapide quand
+ *    la mémoire du Mac est vraiment libre, et la rend dès que la pression monte, voir lumen_moteur/pression.py ; sur PC,
+ *    sans relevé de la mémoire, il vaut econome). Par défaut : « auto » sous macOS, « rapide » ailleurs (lireMemoire).
+ *    Pour budgéter et planifier, « auto » compte comme « econome » (modeGaranti). Réglage gardé dans moteurs.json (clé
+ *    « memoire »), donné à chaque processus à son démarrage (--memoire, et LUMEN_MEMOIRE dans son environnement ;
+ *    « econome » à la place d'« auto » pour un moteur qui ne le connaît pas, modeLance). GET /lumen/api/reglages le lit,
+ *    POST l'enregistre (agent/strata.ts) ; chaque processus qui tourne change À CHAUD (POST /lumen/memoire du moteur :
+ *    le cache d'experts change de taille en 1 à 2 s, sans recharger le modèle ni relire les conversations ; une réponse
+ *    en cours finit d'abord). En secours seulement (vieux moteur sans cette route, ou échec) : redémarré avec le même
+ *    modèle s'il a été lancé par Lumen ;
  *  - calibrer le profil d'experts d'un nouveau modèle quand la puce graphique est libre : aucun moteur (ni Strata, ni
  *    l'un des nôtres) depuis 2 minutes et un modèle dont la fiche dit « calibration planifiée » → « python -m lumen_moteur.preparation --tout … --calibrer-maintenant » (elle tourne à part, sous le
  *    verrou ~/.lumen/moteur/calibration.verrou). Jamais de démarrage de moteur tant que ce verrou est tenu : un message
@@ -67,7 +71,8 @@
  *                        lancé hors de Lumen (repris tel quel, jamais arrêté pour inactivité)
  *   LUMEN_MOTEUR_CMD, LUMEN_MOTEUR_STOP_CMD   commandes de démarrage et d'arrêt (shell) de notre moteur. Dans
  *                        LUMEN_MOTEUR_CMD, {modele}, {nom}, {memoire} et {port} deviennent le fichier et le nom du modèle
- *                        choisi, le mode de mémoire (déjà entre guillemets) et le port, aussi donnés au processus dans
+ *                        choisi, le mode de mémoire (déjà entre guillemets ; « econome » au lieu d'« auto » si
+ *                        moteur/lumen_moteur ne connaît pas « auto ») et le port, aussi donnés au processus dans
  *                        LUMEN_MODELE_CHOISI, LUMEN_NOM_CHOISI, LUMEN_MEMOIRE et LUMEN_PORT_CHOISI (avec {modele}, un
  *                        fichier disparu n'est pas démarré, comme sans cette commande). Sans {port}, la
  *                        commande fixe elle-même son port : un seul processus à la fois, sur LUMEN_MOTEUR_URL (comme avant
@@ -179,9 +184,19 @@ export type Connu = {
   alias?: string
 }
 
-/** Réglage de mémoire de notre moteur : « rapide » (cache d'experts complet) ou « econome » (cache réduit). */
-export type ModeMemoire = 'rapide' | 'econome'
-export const estModeMemoire = (v: unknown): v is ModeMemoire => v === 'rapide' || v === 'econome'
+/**
+ * Réglage de mémoire de notre moteur : « rapide » (cache d'experts complet), « econome » (cache réduit) ou « auto »
+ * (econome au départ, l'arène des experts grandit jusqu'à la taille du mode rapide dans la mémoire vraiment libre du Mac
+ * et la rend dès que d'autres applications en ont besoin : lumen_moteur/pression.py ; sur PC, il vaut econome).
+ */
+export type ModeMemoire = 'rapide' | 'econome' | 'auto'
+export const estModeMemoire = (v: unknown): v is ModeMemoire => v === 'rapide' || v === 'econome' || v === 'auto'
+/**
+ * Mode qui sert à budgéter et à planifier (budgetMemoire, plan de placement) : « auto » ne grandit que dans de la mémoire
+ * libre et la rend sous la pression, il ne garantit donc que l'empreinte d'« econome » (et lumen_moteur.placement ne
+ * connaît pas « auto »).
+ */
+export const modeGaranti = (mode: ModeMemoire): 'rapide' | 'econome' => (mode === 'rapide' ? 'rapide' : 'econome')
 
 /** Ce que la commande d'arrêt d'un moteur sait du processus visé. */
 type Cible = { preset?: string; port: number; principal: boolean }
@@ -261,11 +276,14 @@ const PLAGE = (() => {
   return debut <= fin ? ([debut, fin] as const) : null
 })()
 
-/** Mémoire que peuvent occuper ensemble les processus de notre moteur (comme budget_ram de lumen_moteur/placement.py). */
+/**
+ * Mémoire que peuvent occuper ensemble les processus de notre moteur (comme budget_ram de lumen_moteur/placement.py) ;
+ * « auto » : celle d'« econome » (modeGaranti).
+ */
 function budgetMemoire(mode: ModeMemoire): number {
   if (BUDGET > 0) return BUDGET
   const ram = os.totalmem()
-  return mode === 'econome' ? Math.min(12 * GIO, ram / 2) : ram * (process.platform === 'darwin' ? 0.65 : 0.85)
+  return modeGaranti(mode) === 'econome' ? Math.min(12 * GIO, ram / 2) : ram * (process.platform === 'darwin' ? 0.65 : 0.85)
 }
 
 /** Mémoire supposée d'un modèle sans plan de placement : ses poids, 10 % (cache KV, tampons ; 256 Mio au moins) et 512 Mio (Python). */
@@ -356,6 +374,25 @@ const moteurConnaitMemoire = () => {
   }
 }
 /**
+ * Le moteur connaît le réglage « auto » : « auto » dans les choix de --memoire de lumen_moteur/__main__.py
+ * (choices=("rapide", "econome", "auto")). Un moteur d'avant décembre 2026 refuserait de démarrer (argparse, ou
+ * LUMEN_MEMOIRE invalide) et répondrait 400 à POST /lumen/memoire {"memoire": "auto"}.
+ */
+const moteurConnaitAuto = () => {
+  try {
+    const choix = /["']--memoire["'][^)]*?choices\s*=\s*[([]([^)\]]*)[)\]]/.exec(readFileSync(path.join(MOTEUR_DIR, 'lumen_moteur', '__main__.py'), 'utf8'))?.[1]
+    return !!choix && /["']auto["']/.test(choix)
+  } catch {
+    return false
+  }
+}
+/**
+ * Mode donné à un processus qu'on démarre (--memoire, LUMEN_MEMOIRE, {memoire} de LUMEN_MOTEUR_CMD) : le réglage, sauf
+ * « auto » pour un moteur qui ne le connaît pas, qui reçoit « econome » (ce que vaut « auto » au départ). Une commande
+ * personnalisée peut lancer un autre moteur : on ne lui donne « auto » que si celui de Lumen le connaît.
+ */
+const modeLance = (mode: ModeMemoire): ModeMemoire => (mode === 'auto' && !moteurConnaitAuto() ? 'econome' : mode)
+/**
  * Contexte demandé au moteur à son démarrage : « auto » (ce que permet la mémoire, voir moteur/lumen_moteur/contexte.py ;
  * jamais moins de 32 768), ou LUMEN_CONTEXTE (un nombre de jetons, ou « auto »). Un moteur qui ne connaît pas
  * « --contexte auto » (version d'avant décembre 2026) n'en reçoit pas : il garde son défaut (32 768).
@@ -413,7 +450,9 @@ export const MOTEURS: Moteur[] = [
     url: LUMEN_URL,
     famille: 'Lumen',
     geres: `Le moteur de Lumen télécharge ses modèles dans ${enClair(BIBLIOTHEQUE)} (page Modèles, « Ton moteur ») et y reprend ceux d'Ollama ; il lit aussi les fichiers GGUF de ${MODELES_DIRS.map(enClair).join(' et ')} (réglage LUMEN_MODELES_DIRS), qui se rangent à la main. Copier ou créer un modèle ne se fait pas depuis Lumen.`,
-    demarrage: (k, memoire, port) => {
+    demarrage: (k, reglage, port) => {
+      // « auto » seulement si notre moteur le connaît, sinon « econome » (modeLance)
+      const memoire = modeLance(reglage)
       const choisi = { LUMEN_MODELE_CHOISI: k.fichier ?? '', LUMEN_NOM_CHOISI: k.id, LUMEN_MEMOIRE: memoire, LUMEN_PORT_CHOISI: String(port) }
       const cmd = process.env.LUMEN_MOTEUR_CMD
       // Fonctions de remplacement : un « $ » dans le chemin ne doit rien déclencher
@@ -843,8 +882,11 @@ const PLACEMENT_MS = 30_000
 const PLAN_GARDE_MS = 10 * 60_000
 const plans = new Map<string, { at: number; plan: Promise<Obj | null> }>()
 
-/** « python -m lumen_moteur.placement FICHIER --memoire MODE --json » (sous macOS sans ggml : MLX y calcule, et la puce graphique reste à l'écart). */
-function commandePlacement(fichier: string, mode: ModeMemoire): Commande | null {
+/**
+ * « python -m lumen_moteur.placement FICHIER --memoire MODE --json » (sous macOS sans ggml : MLX y calcule, et la puce
+ * graphique reste à l'écart). Le planificateur ne connaît que « rapide » et « econome » (modeGaranti).
+ */
+function commandePlacement(fichier: string, mode: 'rapide' | 'econome'): Commande | null {
   const args = [fichier, '--memoire', mode, '--json', ...(process.platform === 'darwin' ? ['--sans-ggml'] : [])]
   const remplacement = process.env.LUMEN_PLACEMENT_CMD
   if (remplacement !== undefined) return remplacement.trim() ? shell([remplacement, ...args.map(citer)].join(' ')) : null
@@ -852,9 +894,13 @@ function commandePlacement(fichier: string, mode: ModeMemoire): Commande | null 
   return { cmd: MOTEUR_PY, args: ['-m', 'lumen_moteur.placement', ...args], cwd: MOTEUR_DIR }
 }
 
-/** Plan de placement de ce modèle dans ce mode (Plan.vers_dict de lumen_moteur/placement.py), gardé 10 min ; null s'il n'y en a pas. */
-function planDe(k: Connu, mode: ModeMemoire): Promise<Obj | null> {
+/**
+ * Plan de placement de ce modèle dans ce mode (Plan.vers_dict de lumen_moteur/placement.py), gardé 10 min ; null s'il
+ * n'y en a pas. « auto » : celui d'« econome », la plus petite empreinte garantie (modeGaranti).
+ */
+function planDe(k: Connu, reglage: ModeMemoire): Promise<Obj | null> {
   if (!k.fichier) return Promise.resolve(null)
+  const mode = modeGaranti(reglage)
   const cle = `${k.fichier}|${mode}`
   const deja = plans.get(cle)
   if (deja && Date.now() - deja.at < PLAN_GARDE_MS) return deja.plan
@@ -1139,11 +1185,19 @@ async function entreesSurDisque(): Promise<Entree[] | undefined> {
   return Array.isArray(l) ? (l as Entree[]).filter((e) => typeof e?.nom === 'string' && typeof e?.chemin === 'string') : undefined
 }
 
-/** Réglage de mémoire de notre moteur : « rapide » s'il est absent ou invalide. */
+/**
+ * Mode par défaut, quand aucun réglage n'est enregistré : « auto » sous macOS (econome tant que le Mac manque de
+ * mémoire, aussi rapide que « rapide » quand elle est libre, jamais d'échange sur le disque provoqué par Lumen) ;
+ * « rapide » ailleurs : sur PC (Windows, Linux : ggml), le moteur ne relève pas la mémoire et « auto » y vaudrait
+ * « econome », un recul par rapport au défaut d'avant.
+ */
+const MEMOIRE_PAR_DEFAUT = (): ModeMemoire => (process.platform === 'darwin' ? 'auto' : 'rapide')
+
+/** Réglage de mémoire de notre moteur : celui enregistré (gardé tel quel), sinon le défaut du système (MEMOIRE_PAR_DEFAUT). */
 async function lireMemoire(): Promise<ModeMemoire> {
   if (!G.memoire) {
     const v = (await lireFichier()).memoire
-    G.memoire ??= estModeMemoire(v) ? v : 'rapide'
+    G.memoire ??= estModeMemoire(v) ? v : MEMOIRE_PAR_DEFAUT()
   }
   return G.memoire
 }
@@ -1660,7 +1714,7 @@ export function tour(m: Moteur, id: string, signal?: AbortSignal): Promise<() =>
 
 // ---------- réglage de mémoire de notre moteur
 
-/** Le réglage enregistré (« rapide » par défaut). */
+/** Le réglage enregistré (par défaut « auto » sous macOS, « rapide » ailleurs : MEMOIRE_PAR_DEFAUT). */
 export const reglageMemoire = () => lireMemoire()
 
 /** Mode annoncé par ce processus (/props, « lumen_memoire »), s'il le dit. */
@@ -1676,23 +1730,29 @@ const A_CHAUD_MS = 10 * 60_000
 
 /**
  * Réglage de mémoire à chaud (notre moteur seulement : POST /lumen/memoire) : le corps de sa réponse si le processus
- * l'a appliqué ({"applique": true, "duree_s", …}), sinon null (route absente, échec, délai dépassé).
+ * l'a appliqué ({"memoire", "applique": true, "duree_s", …}), sinon null (route absente, échec, délai dépassé).
+ * « auto » à un moteur qui ne le connaît pas (400 : le nôtre d'avant décembre 2026, ou un moteur lancé hors de Lumen
+ * depuis une autre copie) : « econome » à la place, ce que vaut « auto » au départ (corps.memoire le dit).
  */
 async function memoireAChaud(m: Moteur, i: Instance, mode: ModeMemoire): Promise<Obj | null> {
   if (m.cle !== 'lumen') return null
-  try {
-    const r = await fetch(`${i.url}/lumen/memoire`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ memoire: mode }),
-      signal: AbortSignal.timeout(A_CHAUD_MS),
-    })
-    if (!r.ok) return null
-    const corps = (await r.json()) as Obj
-    return corps.applique === true && corps.memoire === mode ? corps : null
-  } catch {
-    return null
+  for (const essai of mode === 'auto' ? (['auto', 'econome'] as const) : [mode]) {
+    try {
+      const r = await fetch(`${i.url}/lumen/memoire`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ memoire: essai }),
+        signal: AbortSignal.timeout(A_CHAUD_MS),
+      })
+      if (r.status === 400 && essai === 'auto') continue // mode inconnu de ce moteur
+      if (!r.ok) return null
+      const corps = (await r.json()) as Obj
+      return corps.applique === true && corps.memoire === essai ? corps : null
+    } catch {
+      return null
+    }
   }
+  return null
 }
 
 /** Le réglage pour un processus : à chaud ; en secours, redémarré avec le même modèle s'il a été lancé par Lumen. */
@@ -1702,7 +1762,9 @@ async function changerMemoireDe(m: Moteur, { i, s }: Vue, mode: ModeMemoire): Pr
   if (chaud) {
     if (i.lance) i.memoire = mode
     const duree = typeof chaud.duree_s === 'number' ? chaud.duree_s : undefined
-    return { memoire: mode, redemarrage: false, applique: true, ...(duree === undefined ? {} : { duree_s: duree }) }
+    // « auto » refusé par ce moteur (trop ancien) : il tourne en « econome », on le dit
+    const note = chaud.memoire === mode ? undefined : `${m.nom} ne connaît pas encore le mode « ${mode} » : il passe en « ${String(chaud.memoire)} » (mettez le moteur à jour pour en profiter).`
+    return { memoire: mode, redemarrage: false, applique: true, ...(duree === undefined ? {} : { duree_s: duree }), ...(note ? { note } : {}) }
   }
   const annonce = await modeAnnonce(i)
   if (!i.lance) {
@@ -1712,8 +1774,10 @@ async function changerMemoireDe(m: Moteur, { i, s }: Vue, mode: ModeMemoire): Pr
         : `${m.nom} tourne, lancé hors de Lumen (mode ${annonce ? `« ${annonce} »` : 'inconnu'}) : Lumen ne l'arrête pas. Le mode « ${mode} » servira quand Lumen le démarrera.`
     return { memoire: mode, redemarrage: false, note }
   }
-  // Démarré avant que Lumen retienne le mode : celui qu'il annonce, sinon celui du moteur par défaut
-  if ((i.memoire ?? annonce ?? 'rapide') === mode) return { memoire: mode, redemarrage: false }
+  // Démarré avant que Lumen retienne le mode : celui qu'il annonce, sinon celui du moteur par défaut. Comparés tels que
+  // le moteur les reçoit (modeLance) : « auto » et « econome », c'est tout un pour un moteur qui ne connaît pas « auto »,
+  // pas de redémarrage pour rien
+  if (modeLance(i.memoire ?? annonce ?? 'rapide') === modeLance(mode)) return { memoire: mode, redemarrage: false }
   const id = i.modele ?? (s.etat === 'pret' ? s.ids[0] : undefined)
   const k = id ? (await m.connus()).find((x) => x.id === id) : undefined
   if (!k) {
@@ -1729,7 +1793,7 @@ async function changerMemoireDe(m: Moteur, { i, s }: Vue, mode: ModeMemoire): Pr
 /**
  * Enregistre le réglage de mémoire. Aucun processus : il servira au prochain démarrage. Chaque processus qui tourne
  * (lancé par Lumen ou non) change à chaud, sans redémarrage (« applique »: true s'ils l'ont tous fait). En secours, si
- * le moteur ne sait pas le faire : lancé par Lumen avec l'autre mode, redémarré avec le même modèle, la promesse se
+ * le moteur ne sait pas le faire : lancé par Lumen avec un autre mode, redémarré avec le même modèle, la promesse se
  * résout une fois prêt (ErreurMoteur si le redémarrage échoue ; le réglage reste enregistré) ; lancé hors de Lumen,
  * laissé tel quel, avec une note.
  */

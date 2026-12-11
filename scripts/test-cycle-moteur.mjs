@@ -221,6 +221,12 @@ try {
     verifier('message suivant : relancé tout seul, réponse', bonjour(r2) && demarrages() === 2, JSON.stringify(r2))
     const e2 = await etatMoteur()
     verifier('relancé : plus en veille', !e2.arrets?.some((a) => a.name === L), JSON.stringify(e2))
+    // Rien d'enregistré : le réglage de mémoire par défaut (« auto » sous macOS, « rapide » ailleurs) suit le processus
+    // relancé (LUMEN_MEMOIRE dans son environnement : la commande n'a pas de {memoire})
+    const defaut = process.platform === 'darwin' ? 'auto' : 'rapide'
+    const reglage = (await getJson(`${base}/lumen/api/reglages`)).body.memoire
+    const annonce = (await getJson(`http://127.0.0.1:${pM}/props`)).body.lumen_memoire
+    verifier(`relancé avec le réglage de mémoire par défaut (${defaut})`, reglage === defaut && annonce === defaut, JSON.stringify({ reglage, annonce }))
   }
 
   console.log('\n2. Mort inattendue : détectée, notée (signal), relancée à la requête suivante')

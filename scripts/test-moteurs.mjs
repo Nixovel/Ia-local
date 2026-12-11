@@ -17,9 +17,12 @@
  *
  * Plusieurs processus de notre moteur (lot B4, section 19) : un faux moteur par modèle, chacun sur le port que Lumen lui
  * donne ({port}), des faux modèles de tailles choisies (listeur), un faux planificateur de placement (LUMEN_PLACEMENT_CMD)
- * et un budget de 10 Go (LUMEN_BUDGET_MEMOIRE). Windows et Linux simulés (section 20) : une copie d'agent/moteurs.ts
- * chargée par Node (types effacés) avec process.platform changé, un faux moteur « installé » (faux python.exe dans
- * moteur/.venv/Scripts, faux python dans .venv/bin) et de faux cmd.exe et taskkill, dans des chemins à espaces.
+ * et un budget de 10 Go (LUMEN_BUDGET_MEMOIRE). Windows, Linux et macOS simulés (section 20) : une copie
+ * d'agent/moteurs.ts chargée par Node (types effacés) avec process.platform changé, un faux moteur « installé » (faux
+ * python.exe dans moteur/.venv/Scripts, faux python dans .venv/bin, un __main__.py qui connaît ou non le réglage
+ * « auto ») et de faux cmd.exe et taskkill, dans des chemins à espaces. Réglage de mémoire (section 15) : « auto » par
+ * défaut sous macOS, « rapide » ailleurs ; changé à chaud, donné au démarrage, et « econome » à sa place pour un moteur
+ * qui ne le connaît pas.
  *
  *   node scripts/test-moteurs.mjs
  *   LUMEN_TEST_PY=…/moteur/.venv/bin/python LUMEN_MODELE=…/un-modele.gguf node scripts/test-moteurs.mjs
@@ -446,9 +449,10 @@ const FAUX_TASKKILL_SH = [
   '',
 ].join('\n')
 /**
- * Essai d'agent/moteurs.ts sous un autre système (SIMULE=win32 ou linux) : process.platform changé avant de charger le
- * module (Node efface lui-même les types), chaque signal envoyé noté ; deux modèles démarrés puis déchargés, le second
- * par une commande de réglage (LUMEN_MOTEUR_CMD). Imprime le résultat en JSON sur sa dernière ligne.
+ * Essai d'agent/moteurs.ts sous un autre système (SIMULE=win32, linux ou darwin) : process.platform changé avant de charger
+ * le module (Node efface lui-même les types), chaque signal envoyé noté ; deux modèles démarrés puis déchargés, le second
+ * par une commande de réglage (LUMEN_MOTEUR_CMD), avec le mode mémoire que chacun annonce (/props) et le réglage par
+ * défaut. Imprime le résultat en JSON sur sa dernière ligne.
  */
 const ESSAI_MJS = [
   "Object.defineProperty(process, 'platform', { value: process.env.SIMULE })",
@@ -463,15 +467,16 @@ const ESSAI_MJS = [
   "const b = await import('./agent/bibliotheque.ts')",
   "const mo = await import('./agent/moteurs.ts')",
   "const lumen = mo.MOTEURS.find((m) => m.cle === 'lumen')",
-  'const sortie = { python: b.MOTEUR_PY, estWin: b.estWin, essais: [] }',
+  'const sortie = { python: b.MOTEUR_PY, estWin: b.estWin, essais: [], reglage: await mo.reglageMemoire() }',
   'sortie.modeles = (await mo.modeles(lumen)).tous.map((x) => x.id).sort()',
   'async function essayer(id) {',
   '  const url = await mo.assurer(lumen, id, { urgent: true })',
   "  const annonce = (await (await fetch(url + '/v1/models')).json()).data.map((x) => x.id).join()",
+  "  const memoire = (await (await fetch(url + '/props')).json()).lumen_memoire ?? null",
   '  const ps = (await mo.charges(lumen)).map((c) => ({ id: c.modele.id, port: c.port }))',
   '  await mo.decharger(lumen, id)',
   "  const apres = await fetch(url + '/v1/models', { signal: AbortSignal.timeout(2000) }).then(() => 'repond', () => 'arrete')",
-  '  sortie.essais.push({ id, url, annonce, ps, apres })',
+  '  sortie.essais.push({ id, url, annonce, memoire, ps, apres })',
   '}',
   "await essayer('lumen-petit-a')",
   `process.env.LUMEN_MOTEUR_CMD = 'echo modele={modele} >> "$FAUX_ECHO"; exec "$REAL_PY" "$FAUX" --port {port} --nom {nom} --memoire {memoire} --delai 0.3'`,
@@ -847,12 +852,13 @@ try {
     await attendre(() => v4.exitCode !== null, 5000)
   }
 
-  console.log('\n15. Réglage de mémoire du moteur de Lumen (rapide / econome)')
+  console.log('\n15. Réglage de mémoire du moteur de Lumen (auto / rapide / econome)')
   {
     const pL3 = await portLibre()
     const etat3 = path.join(tmp, 'etat3')
     const pid3 = path.join(tmp, 'lumen3.pid')
     const echec3 = path.join(tmp, 'memoire-a-chaud-en-panne')     // présent : le faux moteur refuse le réglage à chaud
+    const sansAuto3 = path.join(tmp, 'moteur-sans-auto')          // présent : le faux moteur refuse « auto » (400)
     rmSync(panne, { force: true })
     ecrireListe2([ficheA, ficheB, ficheNon])
     const env3 = {
@@ -860,7 +866,7 @@ try {
       LUMEN_ETAT_DIR: etat3,
       LUMEN_MOTEUR_URL: `http://127.0.0.1:${pL3}`,
       // Le mode : {memoire} dans la commande (annoncé par le faux moteur dans /props) et LUMEN_MEMOIRE dans l'environnement
-      LUMEN_MOTEUR_CMD: `echo "memoire_env=$LUMEN_MEMOIRE"; LUMEN_FAUX_MEMOIRE_ECHEC='${echec3}' exec ${PY} ${FAUX} --port ${pL3} --nom {nom} --memoire {memoire} --delai 1 --fichier-pid '${pid3}'`,
+      LUMEN_MOTEUR_CMD: `echo "memoire_env=$LUMEN_MEMOIRE"; LUMEN_FAUX_MEMOIRE_ECHEC='${echec3}' LUMEN_FAUX_SANS_AUTO='${sansAuto3}' exec ${PY} ${FAUX} --port ${pL3} --nom {nom} --memoire {memoire} --delai 1 --fichier-pid '${pid3}'`,
     }
     const cache3 = () => {
       try {
@@ -882,12 +888,14 @@ try {
     let { base: b5, vite: v5 } = await lancerVite(env3)
     const reglages = (corps) => (corps === undefined ? getJson(`${b5}/lumen/api/reglages`) : postJson(`${b5}/lumen/api/reglages`, corps))
     const g = await reglages()
-    verifier('GET par défaut : rapide', g.status === 200 && g.body.memoire === 'rapide', JSON.stringify(g))
+    // Rien d'enregistré : « auto » sous macOS, « rapide » ailleurs (sur PC, « auto » vaudrait econome : un recul)
+    const defaut = process.platform === 'darwin' ? 'auto' : 'rapide'
+    verifier(`GET par défaut : ${defaut} (auto sous macOS, rapide ailleurs)`, g.status === 200 && g.body.memoire === defaut, JSON.stringify(g))
     const inv = await reglages({ memoire: 'turbo' })
     const illisible = await fetch(`${b5}/lumen/api/reglages`, { method: 'POST', body: 'pas du JSON' })
     verifier(
       'POST invalide : 400 avec un message, rien d’enregistré',
-      inv.status === 400 && inv.body.error.includes('turbo') && inv.body.error.includes('econome') && illisible.status === 400 && cache3().memoire === undefined,
+      inv.status === 400 && inv.body.error.includes('turbo') && inv.body.error.includes('econome') && inv.body.error.includes('auto') && illisible.status === 400 && cache3().memoire === undefined,
       JSON.stringify(inv),
     )
     const r1 = await reglages({ memoire: 'econome' })
@@ -942,6 +950,32 @@ try {
     const apres = lirePid()
     const r3 = await reglages({ memoire: 'econome' })
     verifier('même mode : pas de redémarrage', r3.status === 200 && r3.body.redemarrage === false && lirePid() === apres && vivant(apres), JSON.stringify(r3))
+
+    // Réglage « auto » (le moteur de cette copie le connaît : choices de --memoire dans lumen_moteur/__main__.py)
+    const r5 = await reglages({ memoire: 'auto' })
+    verifier(
+      'POST auto pendant qu’il tourne : appliqué à chaud, même processus, enregistré',
+      r5.status === 200 && r5.body.memoire === 'auto' && r5.body.applique === true && r5.body.redemarrage === false && !r5.body.note && (await modeAnnonce()) === 'auto' && lirePid() === apres && cache3().memoire === 'auto',
+      JSON.stringify(r5),
+    )
+    // Moteur d'avant « auto » (le faux répond 400 à « auto ») : passé en econome à chaud, avec une note ; le réglage reste auto
+    await reglages({ memoire: 'rapide' })
+    writeFileSync(sansAuto3, '')
+    const r6 = await reglages({ memoire: 'auto' })
+    rmSync(sansAuto3, { force: true })
+    verifier(
+      'moteur qui ne connaît pas « auto » : econome appliqué à chaud, avec une note, sans redémarrage',
+      r6.status === 200 && r6.body.memoire === 'auto' && r6.body.applique === true && r6.body.redemarrage === false && /econome/.test(r6.body.note ?? '') && (await modeAnnonce()) === 'econome' && lirePid() === apres && (await reglages()).body.memoire === 'auto',
+      JSON.stringify(r6),
+    )
+    // Démarrage avec le réglage « auto » : le moteur le reçoit tel quel ({memoire} et LUMEN_MEMOIRE)
+    await postJson(`${b5}/lumen/api/generate`, { model: A, keep_alive: 0 })
+    const a5 = await discuter(b5, A, { body: { keep_alive: '30m' } })
+    verifier(
+      'démarrage suivant en auto : le moteur reçoit auto ({memoire} et LUMEN_MEMOIRE)',
+      a5.content === 'Bonjour de lumen-faux-a !' && (await modeAnnonce()) === 'auto' && journal3().includes("--memoire 'auto'") && journal3().includes('memoire_env=auto') && lirePid() !== apres,
+      `${JSON.stringify(a5)}\n${journal3().slice(-1500)}`,
+    )
 
     // Lancé hors de Lumen : jamais tué ni redémarré ; le réglage s'applique à chaud
     await postJson(`${b5}/lumen/api/generate`, { model: A, keep_alive: 0 })
@@ -1366,11 +1400,14 @@ try {
       }),
       JSON.stringify(c),
     )
+    // Réglage par défaut : « auto » sous macOS, dont le plan est celui d'« econome » (le planificateur ne connaît pas
+    // « auto », et auto ne garantit que l'empreinte d'econome) ; « rapide » ailleurs
+    const modePlan = process.platform === 'darwin' ? 'econome' : 'rapide'
     verifier(
-      'taille tirée du plan de placement (FICHIER --memoire rapide --json, --sans-ggml sous macOS), chemin à espace intact',
+      `taille tirée du plan de placement (FICHIER --memoire ${modePlan} --json, --sans-ggml sous macOS), chemin à espace intact`,
       appels().length === 2 &&
         appels()[0][0] === f19('lumen-petit-a') &&
-        appels().every((x) => x[1] === '--memoire' && x[2] === 'rapide' && x[3] === '--json' && (process.platform !== 'darwin' || x[4] === '--sans-ggml')),
+        appels().every((x) => x[1] === '--memoire' && x[2] === modePlan && x[3] === '--json' && (process.platform !== 'darwin' || x[4] === '--sans-ggml')),
       JSON.stringify(appels()),
     )
 
@@ -1454,6 +1491,13 @@ try {
     const r = await postJson(`${b19}/lumen/api/reglages`, { memoire: 'econome' })
     const modes = await Promise.all([pa, pb].map(async (p) => (await getJson(`http://127.0.0.1:${p}/props`)).body.lumen_memoire))
     verifier('mode econome appliqué à chaque processus, à chaud', r.status === 200 && r.body.applique === true && r.body.redemarrage === false && modes.join() === 'econome,econome', JSON.stringify({ r: r.body, modes }))
+    const rAuto = await postJson(`${b19}/lumen/api/reglages`, { memoire: 'auto' })
+    const modesAuto = await Promise.all([pa, pb].map(async (p) => (await getJson(`http://127.0.0.1:${p}/props`)).body.lumen_memoire))
+    verifier(
+      'mode auto appliqué à chaque processus, à chaud',
+      rAuto.status === 200 && rAuto.body.memoire === 'auto' && rAuto.body.applique === true && rAuto.body.redemarrage === false && modesAuto.join() === 'auto,auto',
+      JSON.stringify({ r: rAuto.body, modes: modesAuto }),
+    )
     await postJson(`${b19}/lumen/api/reglages`, { memoire: 'rapide' })
 
     const u = await postJson(`${b19}/lumen/api/generate`, { model: L('lumen-petit-a'), keep_alive: 0 })
@@ -1481,7 +1525,7 @@ try {
     occupant.close()
   }
 
-  console.log('\n20. Windows et Linux simulés (process.platform) : Scripts\\python.exe, taskkill /T /F, chemins à espaces')
+  console.log('\n20. Windows, Linux et macOS simulés (process.platform) : Scripts\\python.exe, taskkill /T /F, chemins à espaces, mode mémoire par défaut')
   {
     // Chemin réel (macOS : /private/var/…), comme MOTEUR_DIR, tiré de import.meta.url
     const win = path.join(realpathSync(tmp), 'Lumen simulé')
@@ -1512,6 +1556,8 @@ try {
     const pPrincipal = await portLibre()
     const lancerEssai = async (systeme) => {
       for (const n of ['python', 'taskkill', 'cmd', 'echo']) rmSync(j(n), { force: true })
+      // Rien d'enregistré d'un essai à l'autre (moteurs.json garde le réglage de mémoire : chaque système a son défaut)
+      rmSync(path.join(win, 'état'), { recursive: true, force: true })
       // Sans PYTHONUTF8 ni PYTHONIOENCODING : ceux que voit le faux python viennent de Lumen
       const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(LUMEN_|STRATA_|XDG_|OLLAMA_|PYTHONUTF8$|PYTHONIOENCODING$)/.test(k)))
       Object.assign(env, baseEnv(), {
@@ -1576,6 +1622,34 @@ try {
       JSON.stringify(l),
     )
     verifier('Linux : plan demandé sans --sans-ggml', jPyL.includes(`[-m][lumen_moteur.placement][${fA}][--memoire][rapide][--json]`) && !jPyL.includes('--sans-ggml'), jPyL)
+    verifier(
+      'Windows et Linux : rapide par défaut (« auto » y vaudrait econome), donné au moteur et à la commande de réglage',
+      w.reglage === 'rapide' && l.reglage === 'rapide' && [...(w.essais ?? []), ...(l.essais ?? [])].map((x) => x.memoire).join() === 'rapide,rapide,rapide,rapide' && jPyL.includes('[--memoire][rapide]'),
+      JSON.stringify({ w: w.essais, l: l.essais }),
+    )
+
+    // macOS : « auto » par défaut. Ce faux moteur ne le connaît pas (« # --memoire » seul dans __main__.py) : il reçoit
+    // « econome », lui comme la commande de réglage ({memoire}) ; plan d'econome
+    const m1 = await lancerEssai('darwin')
+    const jPyM1 = lireJ('python')
+    const lancementM1 = jPyM1.split('\n').find((x) => x.includes('[--modele]')) ?? ''
+    verifier(
+      'macOS, moteur qui ne connaît pas « auto » : réglage auto par défaut, econome donné au moteur et à {memoire}',
+      m1.reglage === 'auto' && lancementM1.includes('[--memoire][econome]') && m1.essais?.map((x) => x.memoire).join() === 'econome,econome' && m1.essais.every((x) => x.apres === 'arrete'),
+      `${JSON.stringify(m1)}\n${jPyM1}`,
+    )
+    verifier('macOS : plan d’econome pour « auto », avec --sans-ggml', jPyM1.includes(`[-m][lumen_moteur.placement][${fA}][--memoire][econome][--json][--sans-ggml]`), jPyM1)
+
+    // Le même, une fois le moteur à jour (« auto » dans les choix de --memoire) : auto donné tel quel
+    writeFileSync(path.join(win, 'moteur', 'lumen_moteur', '__main__.py'), '    p.add_argument("--memoire", choices=("rapide", "econome", "auto"), default=None)\n')
+    const m2 = await lancerEssai('darwin')
+    const jPyM2 = lireJ('python')
+    const lancementM2 = jPyM2.split('\n').find((x) => x.includes('[--modele]')) ?? ''
+    verifier(
+      'macOS, moteur qui connaît « auto » : auto donné au moteur et à {memoire}, plan toujours d’econome',
+      m2.reglage === 'auto' && lancementM2.includes('[--memoire][auto]') && m2.essais?.map((x) => x.memoire).join() === 'auto,auto' && jPyM2.includes(`[--memoire][econome][--json][--sans-ggml]`),
+      `${JSON.stringify(m2)}\n${jPyM2}`,
+    )
   }
 } catch (e) {
   echecs.push(String(e))

@@ -57,7 +57,7 @@
  *                                                     premier message
  *   POST /v1/images {"images": [base64]}            → 200 {"refs"} : photos envoyées dès qu'elles sont jointes, pendant
  *                                                     qu'on écrit ; le message ne porte ensuite que « ref:<empreinte> »
- *   GET  /lumen/api/reglages, POST {"memoire"}      → mode mémoire « rapide » ou « econome » (appliqué à chaud)
+ *   GET  /lumen/api/reglages, POST {"memoire"}      → mode mémoire « auto », « rapide » ou « econome » (appliqué à chaud)
  *   GET  /lumen/api/telechargements                 → progression des téléchargements, en lecture seule
  *   POST /v1/web/recherche {"question", "max", "ville", "meteo"} → {"ok", "output", "resultats"} (si permis)
  *   POST /v1/web/page {"url"}                       → {"ok", "url", "titre", "output"} : pages publiques seulement
@@ -1127,7 +1127,7 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
     }
     if (route === '/lumen/api/reglages' && methode === 'POST') {
       const b = await lireCorps(req, 1024)
-      if (b.memoire !== 'rapide' && b.memoire !== 'econome') return envoyer(res, 400, { error: 'Mode de mémoire inconnu : « rapide » ou « econome ».' })
+      if (b.memoire !== 'auto' && b.memoire !== 'rapide' && b.memoire !== 'econome') return envoyer(res, 400, { error: 'Mode de mémoire inconnu : « auto », « rapide » ou « econome ».' })
       const r = await jsonDeLumen(inst, 'POST', '/lumen/api/reglages', { memoire: b.memoire })
       return envoyer(res, r.statut, r.json)
     }

@@ -4,7 +4,7 @@ Faux moteur pour tester Lumen sans modèle réel ni puce graphique : le vrai ser
 avec un générateur qui récite une phrase. Il ne lit que l'en-tête du GGUF (jetons et gabarit), jamais les poids.
 
   .venv/bin/python tests/faux_moteur.py --port 18081 --nom lumen-… [--delai 3] [--pause 0.02] [--detache] [--fichier-pid F]
-                                        [--memoire rapide|econome] [--plan PLAN.json]
+                                        [--memoire rapide|econome|auto] [--plan PLAN.json]
 
   --delai       attente avant d'écouter, comme le chargement du vrai modèle ;
   --pause       attente entre deux jetons (génération lente) ;
@@ -17,6 +17,9 @@ avec un générateur qui récite une phrase. Il ne lit que l'en-tête du GGUF (j
 
 Variable LUMEN_FAUX_PROPS_MUET : tant que le fichier qu'elle nomme existe, /props ne répond pas (connexion fermée sans
 réponse), comme un moteur trop occupé pour répondre.
+
+Variable LUMEN_FAUX_SANS_AUTO : si elle vaut 1, ou nomme un fichier qui existe, POST /lumen/memoire {"memoire": "auto"}
+répond 400, comme un moteur d'avant le réglage « auto » (Lumen doit alors passer en « econome »).
 
 Appels d'outils : « [[outil nom {json}]] » (une ou plusieurs fois) dans le dernier message de l'utilisateur fait écrire
 ces appels, à la suite, au format du modèle (un à un dans le flux, comme le vrai moteur) ; après leurs résultats, la
@@ -59,12 +62,15 @@ class FauxGenerateur:
         self.changements = 0                             # réglages de mémoire appliqués à chaud (POST /lumen/memoire)
 
     def changer_memoire(self, memoire: str) -> dict:
-        """Comme le vrai moteur (POST /lumen/memoire) : réglage changé à chaud, sans redémarrer. La route échoue si
-        la variable LUMEN_FAUX_MEMOIRE_ECHEC vaut 1, ou nomme un fichier qui existe (Lumen doit alors redémarrer le
-        moteur, en secours)."""
+        """Comme le vrai moteur (POST /lumen/memoire) : réglage changé à chaud (« rapide », « econome » ou « auto »),
+        sans redémarrer. La route échoue si la variable LUMEN_FAUX_MEMOIRE_ECHEC vaut 1, ou nomme un fichier qui existe
+        (Lumen doit alors redémarrer le moteur, en secours) ; « auto » seul répond 400 avec LUMEN_FAUX_SANS_AUTO."""
         panne = os.environ.get("LUMEN_FAUX_MEMOIRE_ECHEC", "")
         if panne == "1" or (panne and os.path.exists(panne)):
             raise NotImplementedError("réglage à chaud désactivé (LUMEN_FAUX_MEMOIRE_ECHEC)")
+        sans_auto = os.environ.get("LUMEN_FAUX_SANS_AUTO", "")
+        if memoire == "auto" and (sans_auto == "1" or (sans_auto and os.path.exists(sans_auto))):
+            raise ValueError("réglage de mémoire « auto » inconnu (LUMEN_FAUX_SANS_AUTO : moteur d'avant ce réglage)")
         self.memoire = memoire
         self.changements += 1
         return {"changements": self.changements}
@@ -144,7 +150,7 @@ def main() -> None:
     p.add_argument("--pause", type=float, default=0.0)
     p.add_argument("--detache", action="store_true")
     p.add_argument("--fichier-pid")
-    p.add_argument("--memoire", choices=["rapide", "econome"], default=os.environ.get("LUMEN_MEMOIRE") or None)
+    p.add_argument("--memoire", choices=["rapide", "econome", "auto"], default=os.environ.get("LUMEN_MEMOIRE") or None)
     p.add_argument("--plan", help="plan de placement annoncé dans /props (JSON)")
     a = p.parse_args()
     if a.detache:

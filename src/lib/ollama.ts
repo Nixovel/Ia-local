@@ -23,8 +23,11 @@ export type ModelInfo = {
   modified_at: string
   details: ModelDetails
   capabilities?: string[]
-  /** Modèles du moteur de Lumen : son réglage de mémoire (agent/moteurs.ts), d'où la mémoire qu'ils occuperont. */
-  memoire?: 'rapide' | 'econome'
+  /**
+   * Modèles du moteur de Lumen : son réglage de mémoire (agent/moteurs.ts), d'où la mémoire qu'ils occuperont (memoryGB
+   * de src/lib/hardware.ts : « auto » compte comme « econome »).
+   */
+  memoire?: 'auto' | 'rapide' | 'econome'
   /**
    * Nom d'origine du modèle (fiche lumen.json) : son nom dans Ollama pour un modèle repris, ou la source téléchargée.
    * Une ancienne conversation qui porte ce nom retrouve ainsi son modèle (resolveModel de src/lib/models.ts).

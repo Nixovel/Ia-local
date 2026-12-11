@@ -18,12 +18,17 @@ export type Pc = {
 }
 
 export type Charge = { name: string; size: number; size_vram?: number; expires_at?: string; context_length?: number; attente?: number }
+/**
+ * Mode mémoire du moteur de l'ordinateur (agent/moteurs.ts) : auto (économe, grandit jusqu'au mode rapide dans la
+ * mémoire libre du Mac et la rend sous la pression ; le défaut sous macOS), rapide ou économe.
+ */
+export type ModeMemoire = 'auto' | 'rapide' | 'econome'
 export type EtatPc = {
   pc: string
   appareil: { id: string; nom: string }
   adresses: { ip: string; type: 'reseau' | 'prive' | 'nom' | 'internet' }[]
   port: number
-  memoire: 'rapide' | 'econome' | null
+  memoire: ModeMemoire | null
   charges: Charge[]
   /** Lumen permet la recherche sur Internet pour l'assistant (absent : ancienne version de Lumen, sans recherche). */
   web?: boolean
@@ -297,7 +302,7 @@ export class Connexion {
     return { adresse, voie: voieDe(adresse), etat }
   }
 
-  changerMemoire = (memoire: 'rapide' | 'econome') =>
+  changerMemoire = (memoire: ModeMemoire) =>
     this.json<{ memoire: string; redemarrage?: boolean; applique?: boolean; note?: string; error?: string }>('/lumen/api/reglages', { methode: 'POST', corps: { memoire } })
   telechargements = () => this.json<{ telechargements: Telechargement[] }>('/lumen/api/telechargements').then((x) => x.telechargements)
   oublier = () => this.json<object>('/v1/oublier', { methode: 'POST', corps: {} })

@@ -490,7 +490,8 @@ export function SettingsDialog() {
 }
 
 /**
- * Mémoire du moteur de Lumen (modèles géants : Flash-Next, CYBER-FROST) : rapide (≈ 20 Go) ou économe (12 à 14 Go, comme Strata).
+ * Mémoire du moteur de Lumen (modèles géants : Flash-Next, CYBER-FROST) : auto (économe, grandit jusqu'au mode rapide dans
+ * la mémoire libre du Mac ; le défaut sous macOS), rapide (≈ 20 Go) ou économe (12 à 14 Go, comme Strata).
  * État partagé avec le sélecteur de modèles, la page « Modèles locaux » et la barre latérale (src/lib/moteurMemoire.ts).
  */
 function MemoireMoteurSection() {

@@ -4,10 +4,12 @@
  * modèles, page « Modèles locaux » et carte du runtime de la barre latérale. Changer le mode ici le change partout.
  *
  * API du serveur de Lumen (agent/strata.ts, qui s'appuie sur changerMemoire d'agent/moteurs.ts) :
- *   GET  /lumen/api/reglages                → {"memoire": "rapide"|"econome"}
+ *   GET  /lumen/api/reglages                → {"memoire": "auto"|"rapide"|"econome"} (par défaut « auto » sous macOS,
+ *                                             « rapide » ailleurs : agent/moteurs.ts)
  *   POST /lumen/api/reglages {"memoire": m} → {"memoire", "applique"?: true}  changé à chaud, moteur en marche
  *                                             {"memoire", "redemarrage"?: true} en secours : moteur redémarré
- *                                             {"memoire", "note"?}            moteur arrêté ou lancé hors de Lumen
+ *                                             {"memoire", "note"?}            moteur arrêté ou lancé hors de Lumen,
+ *                                                                             ou trop ancien pour « auto » (en econome)
  *                                             4xx/5xx {"error", "memoire"?}   (5xx : réglage gardé malgré l'échec)
  * Le mode est lu au premier affichage, quand la fenêtre revient au premier plan et pour chaque nouvel abonné si la
  * dernière lecture date ; après un changement, la liste et la mémoire des modèles sont relues (refreshRuntime :
@@ -16,7 +18,11 @@
 import { useSyncExternalStore } from 'react'
 import { toast, useStore } from '../store'
 
-export type ModeMemoire = 'rapide' | 'econome'
+/**
+ * auto : econome tant que le Mac manque de mémoire, grandit jusqu'au mode rapide quand elle est vraiment libre et la rend
+ * dès que d'autres applications en ont besoin (moteur/lumen_moteur/pression.py) ; sur PC, il vaut econome.
+ */
+export type ModeMemoire = 'auto' | 'rapide' | 'econome'
 
 export type EtatMemoire = {
   /** Mode enregistré, null tant qu'il n'est pas connu. */
@@ -26,8 +32,14 @@ export type EtatMemoire = {
   cible?: ModeMemoire
 }
 
-/** Textes des deux modes (mémoire indicative mesurée sur un Mac M5 de 32 Go le 2026-11-26). */
+/** Textes des trois modes (mémoire indicative mesurée sur un Mac M5 de 32 Go le 2026-11-26). */
 export const MODES_MEMOIRE: Record<ModeMemoire, { nom: string; memoire: string; detail: string }> = {
+  auto: {
+    nom: 'Auto',
+    memoire: '≈ 12 à 20 Go',
+    detail:
+      "Économe tant que le Mac manque de mémoire ; grandit jusqu'au mode rapide quand elle est vraiment libre, et la rend dès que d'autres applications en ont besoin, sans jamais faire échanger le Mac sur le disque. Sur PC (Windows, Linux), il reste économe.",
+  },
   rapide: {
     nom: 'Rapide',
     memoire: '≈ 20 Go',
@@ -41,13 +53,13 @@ export const MODES_MEMOIRE: Record<ModeMemoire, { nom: string; memoire: string; 
       "Garde moins d'experts en mémoire et en relit davantage sur le SSD : ≈ 12 mots/s sur Qwen3.8-Flash-Next, ≈ 11 sur CYBER-FROST, et de la place pour les autres applications.",
   },
 }
-export const ORDRE_MODES: readonly ModeMemoire[] = ['rapide', 'econome']
+export const ORDRE_MODES: readonly ModeMemoire[] = ['auto', 'rapide', 'econome']
 
 const URL_REGLAGES = '/lumen/api/reglages'
 /** Au-delà, un nouvel abonné (sélecteur ouvert, page affichée) relit le mode : il a pu changer ailleurs. */
 const LECTURE_PERIMEE_MS = 15_000
 
-const estMode = (v: unknown): v is ModeMemoire => v === 'rapide' || v === 'econome'
+const estMode = (v: unknown): v is ModeMemoire => v === 'auto' || v === 'rapide' || v === 'econome'
 
 let courant: EtatMemoire = { mode: null, etat: 'chargement' }
 const abonnes = new Set<() => void>()
@@ -72,7 +84,8 @@ export function relireModeMemoire(): Promise<void> {
     .then((r) => (r.ok ? (r.json() as Promise<{ memoire?: unknown }>) : Promise.reject(new Error(String(r.status)))))
     .then((d) => {
       if (g !== generation || courant.etat === 'changement') return
-      publier({ mode: d.memoire === 'econome' ? 'econome' : 'rapide', etat: 'pret' })
+      // Mode inconnu (serveur d'une autre version) : « rapide », le défaut d'avant « auto »
+      publier({ mode: estMode(d.memoire) ? d.memoire : 'rapide', etat: 'pret' })
     })
     .catch(() => {
       // Serveur sans /lumen, ou qui redémarre : on garde le dernier mode connu s'il y en a un
@@ -133,7 +146,8 @@ export async function changerModeMemoire(mode: ModeMemoire): Promise<void> {
     }
     enregistre = estMode(d.memoire) ? d.memoire : mode
     const nom = MODES_MEMOIRE[enregistre].nom.toLowerCase()
-    if (d.applique) toast(`Mode ${nom} appliqué`, 'success')
+    // Appliqué avec une note : « auto » demandé à un moteur trop ancien, passé en econome
+    if (d.applique) toast(d.note ?? `Mode ${nom} appliqué`, d.note ? 'neutral' : 'success')
     else if (d.redemarrage) toast(`Mode ${nom} enregistré : le moteur de Lumen redémarre avec ce réglage`, 'success')
     else if (d.note) toast(d.note, 'neutral')
     else toast(`Mode ${nom} enregistré : il servira au prochain démarrage du moteur de Lumen`, 'success')
