@@ -82,9 +82,18 @@ const AVERT = /(?:^|[^\p{L}\p{N}_])(?:warn|warning|warnings|deprecated|deprecati
 // Rien de grave : « 0 errors », « found 0 vulnerabilities », « 0 failed »
 const RIEN = /(?:^|[^\d])0 (?:errors?|failed|failures?|warnings?)\b|\bno errors?\b|\bwithout errors?\b/i
 
+// npm (≥ 10) préfixe TOUTE la sortie d'un script qui échoue par « npm error » (gyp info, lignes de compilation…) :
+// on juge le reste de la ligne. Ses lignes d'en-tête (code, path, command, errno…) restent des erreurs.
+const PREFIXE_NPM = /^npm (?:error|ERR!)\s+/
+const ENTETE_NPM = /^(?:code|errno|syscall|path|command|signal|A complete log)\b/
+
 /** 2 = erreur, 1 = avertissement, 0 = rien de particulier. */
 export function gravite(l: string): 0 | 1 | 2 {
   if (!l.trim() || estProgression(l)) return 0
+  if (PREFIXE_NPM.test(l)) {
+    const reste = l.replace(PREFIXE_NPM, '')
+    return ENTETE_NPM.test(reste) ? 2 : reste.trim() ? gravite(reste) : 0
+  }
   if ((ERREUR_MOT.test(l) || ERREUR_NOM.test(l)) && !RIEN.test(l)) return 2
   if (AVERT.test(l) && !RIEN.test(l)) return 1
   return 0
