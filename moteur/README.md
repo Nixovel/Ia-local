@@ -143,6 +143,36 @@ sans brouillon, experts lus sur le SSD) :
    - **qwen4exp générique** (`docs/mlx-et-ssd.md` § 11) : largeur, couches, experts, têtes et tenseurs fusionnés lus
      dans l'en-tête ; Qwen4-35B-A3B (UD-Q6_K_XL) est accepté et répond (premier essai), Flash-Next garde ses textes.
 
+10. **Petits ajouts au-dessus d'une longue conversation (mode Agent)** — décembre 2026, branche opti-prefill (détails :
+    `docs/mlx-et-ssd.md` § 13 ; outil `outils/mesure_opti.py ajouts` ; tests `tests/test_prefill.py`).
+    - **Experts par tuiles** (`noyaux.moe_tuiles`) : un segment de prompt décode chaque expert une fois pour tous ses
+      jetons (avant : une fois par jeton, ou l'union en float16), matrices 8 × 8 en float32.
+    - **Lecture par l'union** des experts choisis, prédite une couche d'avance et lue en fond (avant : tous les absents
+      de chaque couche au-delà de 256 jetons, ou l'union sans recouvrement en deçà) ; petits segments lus dans le cache
+      lui-même, au bout froid, sans reprendre les zones tampon.
+    - **Un segment d'un trait** (`Modele.avancer_points`) : états gardés aux frontières de message au passage, au lieu
+      d'une passe (et d'une relecture des experts) par message.
+    - Serveur lancé comme Lumen, econome, IQ3_XXS : étapes d'agent de ≈ 100 / 500 / 800 jetons à 5 000-15 000 jetons de
+      contexte **4,8-5,0 → 2,9-3,0 s, 9,8-10,3 → 5,2-6,0 s, 13,1-15,1 → 6,3-7,7 s** ; prompt neuf de 4 361 jetons
+      **35,5 → 23,8-26,1 s** ; écriture inchangée (10 à 11 jetons/s à 11 000-16 000 jetons) ; verifier 95/96.
+
+11. **Ne plus relire pour rien : cache sur le disque, socles prêts au chargement** — décembre 2026, branche opti-cache
+    (détails : `docs/mlx-et-ssd.md` § 14 ; outils `outils/mesure_opti.py cache` et `rejouer` ; tests
+    `tests/test_cache_disque.py`).
+    - **Conversations gardées sur le disque** (`lumen_moteur/cache_disque.py`) : l'état d'où repartira la requête
+      suivante de chaque conversation, et les socles, écrits en fond au calme (fichier temporaire, fsync, renommage ;
+      signature du format, du modèle et des sources qui calculent ; place bornée, LRU) ; à l'arrêt, ce qui attend est
+      écrit (0,1 à 0,3 s). Reprise après un redémarrage, econome, IQ3_XXS : conversation de 5 000 / 10 000 / 15 000
+      jetons **9,6 / 35,9 / 63,1 s → 2,6 s**, même texte qu'une reprise en mémoire.
+    - **Socles préparés au chargement** : les socles périmés (sources modifiées) relus en fond, une vraie requête passe
+      devant ; premier message en mode Agent 60 s après le chargement **19,4 → 2,3 s**.
+    - **Socle intermédiaire** (`lumen_socle`, envoyé par `agent/strata.ts`) : nouvelle conversation après un souvenir
+      retenu **27,6 → 3,2 s** ; **instantané repris gardé** : message qui suit une correction du code en econome
+      **11,1 → 2,1 s** ; **fin de réponse reprise** quand le rendu suivant la redonne jeton pour jeton.
+    - Réglages : `LUMEN_CACHE_CONVERSATIONS` (8), `LUMEN_CACHE_GIO` (8), `LUMEN_CACHE_SOCLES` (8),
+      `LUMEN_CACHE_SOCLES_GIO` (2), `LUMEN_CACHE_JALONS` (2), `LUMEN_CACHE_ESPACEMENT` (2048), `LUMEN_CACHE_PREPARER`
+      (4), `LUMEN_CACHE_DISQUE=0` (rien sur le disque). verifier 95/96.
+
 ## Lancer le moteur
 
 ```bash

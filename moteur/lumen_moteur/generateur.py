@@ -18,14 +18,27 @@ Générateur : relie le modèle au serveur (protocole Generateur de serveur.py).
     requête y ajoute deux instantanés, et en mode econome (2 instantanés) celui des consignes était évincé dès le tour
     suivant ; toute NOUVELLE conversation relisait alors ses ≈ 3 300 jetons de consignes et d'outils (Flash-Next
     IQ3_XXS, econome : premier mot à 21 à 25 s au lieu de 3 à 4).
-    Sur le disque (si le serveur donne un dossier : ~/.lumen/moteur/instantanes ; SOCLES_DISQUE fichiers et
-    SOCLES_DISQUE_OCTETS au plus, 1 Gio : le disque est compté) : un nouveau socle y est écrit après
-    la réponse (fil de fond), si l'architecture sait exporter son état (exporter_etat / importer_etat : qwen4exp) ; au
-    démarrage suivant, une nouvelle conversation dont le début est le même le relit (≈ 0,2 s) au lieu de relire ses
-    consignes. Clé du fichier : FORMAT_SOCLE, le fichier du modèle (taille, date), les sources du moteur (CONTENU de
-    chaque .py : une vraie modification du code les invalide, plus une simple réécriture des fichiers) et les jetons
-    eux-mêmes, revérifiés à la lecture. L'état relu est celui que la lecture aurait calculé, au bit près (mêmes
-    tableaux) : même texte ensuite.
+    Socle intermédiaire (« lumen_socle » de la requête, serveur.py) : la fin de la partie STABLE des consignes (juste
+    avant la mémoire de l'utilisateur) est un socle de plus ; un souvenir retenu ne fait plus relire les consignes et
+    les outils d'une nouvelle conversation (4 749 jetons identiques relus avant).
+  - Cache sur le disque (décembre 2026, branche opti-cache ; cache_disque.py, docs/mlx-et-ssd.md § 14), si le serveur
+    donne un dossier (~/.lumen/moteur/instantanes) et que l'architecture sait exporter son état (exporter_etat /
+    importer_etat : qwen4exp sur MLX ; ailleurs, rien sur le disque) : les socles, et l'état de chaque conversation au
+    début de sa dernière réponse, y sont écrits EN FOND, quand le moteur est au calme (DELAI_ECRITURE sans requête ;
+    une génération qui commence met l'écriture en pause : le SSD sert aux experts), tableau par tableau (la copie
+    d'un tableau se fait sous le verrou du calcul). Au démarrage suivant (inactivité, « Décharger », arrêt de Lumen),
+    une requête dont le début est un état du disque le relit (≈ 0,2 à 1 s) au lieu de tout relire. L'arrêt (fermer)
+    finit les écritures en attente, ARRET_MAX secondes au plus. Place bornée (conversations, octets ; LRU), jalons
+    gardés tous les ESPACEMENT_JALONS jetons d'une conversation (un allègement de Lumen reprend au dernier). Clé :
+    format, modèle (fichiers, signature_etat), sources du moteur qui CALCULENT les états (pas le serveur ni le
+    générateur : _signature_sources), jetons revérifiés à la lecture ; l'état relu est celui de la mémoire, au bit près.
+  - Socles préparés au démarrage (preparer_socles, lancé par __main__ une fois le serveur prêt) : les socles du disque
+    devenus périmés (sources du moteur modifiées) sont relus EN FOND à partir de leurs jetons (gardés dans l'en-tête) ;
+    une vraie requête passe devant (la lecture s'interrompt entre deux couches : Architecture.regler_interruption),
+    sauf si elle commence par le socle en préparation : elle l'attend.
+  - Fin de la réponse (décembre 2026) : l'état à la fin d'une réponse finie normalement est gardé (sans copie) jusqu'à
+    la requête suivante ; si son rendu reprend la réponse jeton pour jeton, elle repart de là (l'agent ne relit pas sa
+    propre réponse) ; sinon il est libéré avant tout calcul.
   - Budget des instantanés en octets (Architecture.octets_instantanes, s'il est donné) : un long document (100 000
     jetons : ≈ 3 Gio de caches d'attention chez Flash-Next) ne doit pas rester en mémoire en quatre exemplaires. Les
     plus anciens partent tant que la somme dépasse le budget (le plus récent reste toujours).
@@ -57,7 +70,6 @@ Générateur : relie le modèle au serveur (protocole Generateur de serveur.py).
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import threading
 import time
@@ -66,7 +78,8 @@ from typing import Iterator
 
 import numpy as np
 
-from .architectures import Architecture, Etat
+from .architectures import Architecture, Etat, LectureInterrompue
+from .cache_disque import Abandon, CacheDisque
 from .contexte import reservation
 from .serveur import Echantillonnage
 from .speculation import Reglage, accepter
@@ -78,12 +91,25 @@ INSTANTANES = 4        # instantanés gardés en mémoire : jusqu'à ~250 Mo cha
                        # (états DeltaNet 112 Mo + caches d'attention), à garder sous contrôle sur un Mac de 32 Go
 SOCLES = 2             # instantanés « socle » gardés À PART (voir l'en-tête : consignes et outils d'une nouvelle
                        # conversation) : deux jeux de consignes (mode Agent, sans outils…) sans s'évincer l'un l'autre
-FORMAT_SOCLE = "socle-1"   # format des socles sur le disque (changer la valeur les invalide tous)
-SOCLES_DISQUE = 4      # fichiers de socles gardés sur le disque, tous modèles confondus (les plus récents)…
-SOCLES_DISQUE_OCTETS = 1 << 30    # … et 1 Gio au plus en tout (un socle de Flash-Next : ≈ 250 Mo pour 3 800 jetons
-                       # de consignes et d'outils, cache de la tête MTP compris) ; un socle plus gros n'est pas écrit.
-                       # Était 512 Mio : deux socles seulement y tenaient, et les jeux de consignes de Lumen (Agent + Web,
-                       # sans outils, projet…) s'évinçaient l'un l'autre du disque
+FORMAT_ETATS = "etats-3"   # format des états sur le disque (changer la valeur les invalide tous) ; « socle-1 » : .npz
+SOCLES_DISQUE = 8      # socles gardés sur le disque, tous modèles confondus (les plus récemment servis)…
+SOCLES_DISQUE_OCTETS = 2 << 30    # … et 2 Gio au plus (un socle de Flash-Next : ≈ 250 Mo pour 3 800 jetons de
+                       # consignes et d'outils, cache de la tête MTP compris ; avec les socles intermédiaires, deux par
+                       # mode). Était 4 fichiers et 1 Gio (512 Mio avant le 08/12/2026)
+CONVERSATIONS_DISQUE = 8          # conversations gardées sur le disque (LUMEN_CACHE_CONVERSATIONS)…
+CONVERSATIONS_DISQUE_OCTETS = 8 << 30   # … et 8 Gio au plus (LUMEN_CACHE_GIO) : ≈ 0,64 Go pour 15 000 jetons
+ESPACEMENT_JALONS = 2048   # une conversation garde sur le disque des jalons espacés d'au moins tant de jetons…
+JALONS = 2                 # … au plus (en plus de son dernier état)
+ECART_DISQUE = 256     # un état de conversation n'est écrit que s'il dépasse son socle d'au moins tant de jetons
+GAIN_DISQUE = 64       # et n'est relu que s'il épargne au moins tant de jetons de plus que la mémoire
+DELAI_ECRITURE = 2.0   # secondes de calme (aucune requête) avant d'écrire sur le disque l'état d'une conversation…
+DELAI_JALON = 0.5      # … ou un socle, ou un état qui ouvre une nouvelle tranche de ESPACEMENT_JALONS jetons (un jalon :
+                       # écrit même entre deux étapes de l'agent, pendant que l'outil tourne)
+ARRET_MAX = 12.0       # secondes au plus pour finir les écritures à l'arrêt (Lumen attend 20 s avant SIGKILL)
+EN_ATTENTE_MAX = 2     # états de conversation en attente d'écriture (une autre conversation chasse la plus ancienne)
+SOCLES_A_PREPARER = 4  # socles périmés relus en fond au démarrage (LUMEN_CACHE_PREPARER ; 0 : aucun)
+DELAI_PREPARATION = 0.5    # secondes de calme avant une lecture de fond
+SOCLE_MIN = 64         # jetons au moins d'un socle intermédiaire (« lumen_socle »)
 SOCLE_MAX = 16384      # jetons au plus d'un socle : au-delà, ce n'est pas un jeu de consignes mais un long premier
                        # message (un document sans message système) : un instantané ordinaire, jamais sur le disque
 MARGE_RESERVE = 8      # jetons : une passe de vérification (1 + brouillon) ne doit pas dépasser la place réservée
@@ -120,24 +146,45 @@ def octets_etat(etat) -> int:
     return total
 
 
-def _signature_sources(racine: Path | None = None) -> str:
-    """Contenu de chaque source du moteur (chemin et octets) : un socle écrit par un autre code n'est jamais relu.
-    Avant le 08/12/2026 : taille et DATE de chaque fichier ; une fusion ou un « git checkout » qui réécrivait les
-    fichiers sans rien y changer invalidait tous les socles (premier message après chaque mise à jour : consignes
-    relues). ≈ 2 Mo lus une fois par démarrage. racine : le dossier lumen_moteur (tests : un autre dossier)."""
+# Modules qui ne calculent pas les états (service, gabarit, jetons, choix des mots, place) : les modifier n'invalide pas
+# les états du disque. Tout le reste (modèle, blocs, noyaux, formats, cache d'experts…) les invalide.
+SOURCES_SANS_CALCUL = ("serveur.py", "generateur.py", "cache_disque.py", "__main__.py", "catalogue.py",
+                       "telechargement.py", "gabarit.py", "tokeniseur.py", "embeddings.py", "contexte.py",
+                       "speculation.py", "placement.py", "tokeniseurs/", "outils_appel/", "vision/")
+
+
+def _signature_sources(racine: Path | None = None, sauf: tuple = SOURCES_SANS_CALCUL) -> str:
+    """Contenu de chaque source du moteur qui calcule les états (chemin et octets) : un état écrit par un autre code
+    n'est jamais relu. Avant le 08/12/2026 : taille et DATE de chaque fichier ; une fusion ou un « git checkout » qui
+    réécrivait les fichiers sans rien y changer invalidait tous les socles. Depuis le 11/12/2026, les modules de
+    service (sauf) ne comptent plus : une modification du serveur ou du générateur ne fait plus tout relire.
+    ≈ 2 Mo lus une fois par démarrage. racine : le dossier lumen_moteur (tests : un autre dossier)."""
     racine = Path(racine) if racine is not None else Path(__file__).resolve().parent
     h = hashlib.sha256()
     for f in sorted(racine.rglob("*.py")):
-        h.update(f"{f.relative_to(racine).as_posix()}:".encode())
+        rel = f.relative_to(racine).as_posix()
+        if any(rel == x or (x.endswith("/") and rel.startswith(x)) for x in sauf):
+            continue
+        h.update(f"{rel}:".encode())
         h.update(hashlib.sha256(f.read_bytes()).digest())
     return h.hexdigest()[:16]
 
 
+class _Tache:
+    """Un état à écrire sur le disque (genre « socle » ou « conversation »), au calme depuis `delai` s au moins."""
+
+    def __init__(self, genre: str, etat, delai: float | None = None):
+        self.genre, self.etat, self.ids = genre, etat, list(etat.ids)
+        self.delai = delai
+
+
 class GenerateurLumen:
     def __init__(self, modele: Architecture, nom: str, contexte: int = 32768, debut_reponse: int | None = None,
-                 journal=print, mtp: str = "auto", dossier_instantanes: str | os.PathLike | None = None):
-        """dossier_instantanes : où garder les socles sur le disque (voir l'en-tête) ; None : en mémoire seulement
-        (tests, outils)."""
+                 journal=print, mtp: str = "auto", dossier_instantanes: str | os.PathLike | None = None,
+                 cache: dict | None = None):
+        """dossier_instantanes : où garder les états sur le disque (voir l'en-tête) ; None : en mémoire seulement
+        (tests, outils). cache : réglages du cache sur le disque (__main__ : variables LUMEN_CACHE_…) : conversations,
+        octets, socles, socles_octets, preparer, jalons, espacement, sel ; absents : les valeurs par défaut."""
         self.modele, self.nom, self.contexte = modele, nom, min(contexte, modele.contexte_max)
         if mtp not in ("auto", "non"):
             raise ValueError(f"mtp = « {mtp} » : auto ou non")
@@ -154,11 +201,25 @@ class GenerateurLumen:
         # Socles (consignes et outils, voir l'en-tête), du plus récent au plus ancien ; toujours sans image
         self._socles: list[Etat] = []
         self.max_socles = SOCLES
-        self._socle_neuf: Etat | None = None            # socle créé par la requête en cours, à écrire sur le disque
+        self._fin: tuple[Etat, tuple] | None = None     # état à la fin de la dernière réponse (voir l'en-tête)
         self.dossier_instantanes = Path(dossier_instantanes).expanduser() if dossier_instantanes else None
-        self._signature: str | None = None              # clé commune des socles de ce modèle (_signature_socles)
-        self._ecriture: threading.Thread | None = None
+        self.reglages_cache = dict(cache or {})
+        self._signature: str | None = None              # clé commune des états de ce modèle (_signature_disque)
+        self._identite: str = ""                        # le modèle seul (fichiers, signature_etat)
+        self._cache_disque: CacheDisque | None = None
         self.contexte_detail: dict | None = None        # contexte automatique : pourquoi cette valeur (/props)
+        # Verrou du calcul : une génération, une lecture de fond (socle préparé) ou la copie d'un tableau à la fois
+        self._calcul = threading.Lock()
+        self._cond = threading.Condition()              # file des écritures, calme du moteur
+        self._attente = 0                               # requêtes en attente qui font céder une lecture de fond
+        self._en_file = 0                               # toutes les requêtes en attente du verrou
+        self._en_generation = False
+        self._fin_generation = time.monotonic()
+        self._preparation: list[int] | None = None      # jetons du socle en préparation (lecture de fond)
+        self._file: list[_Tache] = []                   # états à écrire sur le disque
+        self._ecrivain: threading.Thread | None = None
+        self._arret = False
+        self._limite_arret = float("inf")
 
     # ---------- contexte automatique (contexte.py, --contexte auto de __main__)
 
@@ -184,12 +245,17 @@ class GenerateurLumen:
     def changer_memoire(self, memoire: str) -> dict:
         """Change le réglage de mémoire du modèle sans le recharger ; garde les instantanés les plus récents
         (2 en « econome », 4 en « rapide ») : une conversation en cours reprend sans relire son prompt. À appeler
-        entre deux générations (le serveur tient son verrou)."""
-        sortie = self.modele.changer_memoire(memoire)
-        self._recalculer_contexte(memoire)
-        self.max_instantanes = getattr(self.modele, "instantanes", INSTANTANES)
-        del self._instantanes[self.max_instantanes:]
-        self._borner_octets()
+        entre deux générations (le serveur tient son verrou ; une lecture de fond cède la place)."""
+        self._entrer()
+        try:
+            self._fin = None                             # la fin de la dernière réponse : libérée tout de suite
+            sortie = self.modele.changer_memoire(memoire)
+            self._recalculer_contexte(memoire)
+            self.max_instantanes = getattr(self.modele, "instantanes", INSTANTANES)
+            del self._instantanes[self.max_instantanes:]
+            self._borner_octets()
+        finally:
+            self._sortir(generation=False)
         sortie["instantanes"] = len(self._instantanes)
         sortie["contexte"] = self.contexte
         return sortie
@@ -212,6 +278,41 @@ class GenerateurLumen:
                 "brouillon": f"automatique, {self.reglage.n_min} à {self.reglage.n_max} jetons (0 s'il ne paie pas)",
                 **self.reglage.resume()}
 
+    # ---------- verrou du calcul
+
+    socles_intermediaires = True    # generer(…, socle=k) : serveur.py le passe (« lumen_socle » de la requête)
+
+    def _entrer(self, ids: list[int] | None = None, generation: bool = False) -> None:
+        """Prend le verrou du calcul. Une lecture de fond (socle préparé au démarrage) cède la place, sauf si `ids`
+        commence par le socle qu'elle prépare : la requête l'attend alors (il finit plus vite qu'elle ne le relirait)."""
+        prep = self._preparation
+        profite = prep is not None and ids is not None and len(ids) > len(prep) and ids[: len(prep)] == prep
+        with self._cond:
+            self._en_file += 1
+            self._attente += 0 if profite else 1
+        try:
+            self._calcul.acquire()
+        finally:
+            with self._cond:
+                self._en_file -= 1
+                self._attente -= 0 if profite else 1
+                self._en_generation = self._en_generation or generation
+
+    def _sortir(self, generation: bool = True) -> None:
+        with self._cond:
+            if generation:
+                self._en_generation = False
+                self._fin_generation = time.monotonic()
+            self._calcul.release()
+            self._cond.notify_all()
+
+    def _calme(self, delai: float | None = None) -> bool:
+        """(sous self._cond) Aucune requête en cours ni en attente, aucune lecture de fond, depuis `delai` s
+        (DELAI_ECRITURE par défaut)."""
+        delai = DELAI_ECRITURE if delai is None else delai
+        return (not self._en_generation and self._en_file == 0 and self._preparation is None
+                and time.monotonic() - self._fin_generation >= delai)
+
     # ---------- reprise
 
     def _premiere_frontiere(self, ids: list[int]) -> int | None:
@@ -222,6 +323,7 @@ class GenerateurLumen:
         return next((i for i in range(1, min(len(ids), SOCLE_MAX + 1)) if ids[i] == self.debut_reponse), None)
 
     def _reprendre(self, ids: list[int], images: list) -> Etat:
+        fin, self._fin = self._fin, None                 # gardé jusqu'à cette requête seulement
         meilleur, n_max = None, 0                        # (liste, indice) ; jamais == sur un état : tenseurs
         for k, (e, sig) in enumerate(self._instantanes):
             n = e.longueur
@@ -231,13 +333,29 @@ class GenerateurLumen:
             n = e.longueur
             if n <= len(ids) - 1 and n > n_max and ids[:n] == e.ids and signature_images(images, n) == ():
                 meilleur, n_max = (self._socles, k), n
-        c = self._premiere_frontiere(ids)
-        if c is not None and n_max < c and signature_images(images, c) == ():
-            lu = self._lire_socle(ids[:c])               # sur le disque : écrit lors d'un démarrage précédent
-            if lu is not None:
-                self._socles.insert(0, lu)
-                del self._socles[self.max_socles:]
-                meilleur, n_max = (self._socles, 0), c
+        if fin is not None:
+            # Fin de la réponse précédente : reprise si la requête la redonne jeton pour jeton (sans copie : elle ne
+            # sert qu'une fois) ; sinon libérée ici, avant tout calcul
+            e, sig = fin
+            n = e.longueur
+            if n <= len(ids) - 1 and n > n_max and ids[:n] == e.ids and sig == signature_images(images, n):
+                self.journal(f"reprise à la fin de la réponse précédente : {n} jetons ({n - n_max} de plus que les "
+                             f"instantanés)")
+                return e
+            fin = e = None
+        d = self._disque()
+        if d is not None:
+            e = d.meilleure(ids, self._signature, plus_que=n_max)
+            if e is not None and (e.genre == "socle" or e.longueur - n_max >= GAIN_DISQUE) \
+                    and signature_images(images, e.longueur) == ():
+                lu = self._lire_disque(e, ids)
+                if lu is not None and e.genre == "conversation":
+                    return lu                            # l'état relu sert tel quel (rien à garder en double)
+                if lu is not None:
+                    self._socles = [s for s in self._socles if s.ids != lu.ids]
+                    self._socles.insert(0, lu)
+                    del self._socles[self.max_socles:]
+                    meilleur, n_max = (self._socles, 0), e.longueur
         if meilleur is None:
             return self.modele.etat_neuf()
         liste, k = meilleur
@@ -245,19 +363,22 @@ class GenerateurLumen:
         repris = liste[0]
         return self.modele.copier_etat(repris if liste is self._socles else repris[0])   # l'original reste intact
 
-    def _garder(self, etat: Etat, images: list, copier: bool = True, socle: bool = False) -> None:
+    def _garder(self, etat: Etat, images: list, copier: bool = True, socle: bool = False) -> Etat:
+        """Garde l'état (copié, sauf copier=False) comme instantané, ou comme socle (socle=True, sans image) ; rend
+        l'état gardé."""
         sig = signature_images(images, etat.longueur)
         if socle and sig == ():
             self._socles = [e for e in self._socles if e.ids != etat.ids]
             garde = self.modele.copier_etat(etat) if copier else etat
             self._socles.insert(0, garde)
             del self._socles[self.max_socles:]
-            self._socle_neuf = garde
-            return
+            return garde
         self._instantanes = [(e, s) for e, s in self._instantanes if (e.ids, s) != (etat.ids, sig)]
-        self._instantanes.insert(0, (self.modele.copier_etat(etat) if copier else etat, sig))
+        garde = self.modele.copier_etat(etat) if copier else etat
+        self._instantanes.insert(0, (garde, sig))
         del self._instantanes[self.max_instantanes:]
         self._borner_octets()
+        return garde
 
     def _borner_octets(self) -> None:
         """Budget des instantanés en octets (Architecture.octets_instantanes ; voir l'en-tête) : les plus anciens
@@ -270,11 +391,12 @@ class GenerateurLumen:
             self._instantanes.pop()
             tailles.pop()
 
-    # ---------- socles sur le disque
+    # ---------- états sur le disque (cache_disque.py)
 
-    def _signature_socles(self) -> str | None:
-        """Ce qui doit être pareil pour relire un socle : format, architecture (signature_etat), fichier du modèle
-        (taille et date de chaque morceau), sources du moteur. None : pas de socle sur le disque pour ce modèle."""
+    def _signature_disque(self) -> str | None:
+        """Ce qui doit être pareil pour relire un état : format, modèle (signature_etat, taille et date de chaque
+        morceau du fichier), sources du moteur qui calculent les états, et le « sel » des réglages (mesures). None :
+        rien sur le disque pour ce modèle (pas de dossier, ou l'architecture ne sait pas exporter son état)."""
         if self._signature is None:
             if self.dossier_instantanes is None or not callable(getattr(self.modele, "exporter_etat", None)):
                 self._signature = ""
@@ -284,78 +406,253 @@ class GenerateurLumen:
                     morceaux = sorted(chemin.parent.glob(chemin.name.replace("-00001-of-", "-*-of-"))) or [chemin]
                     fichiers = ";".join(f"{p.name}:{p.stat().st_size}:{p.stat().st_mtime_ns}" for p in morceaux)
                     sig = getattr(self.modele, "signature_etat", lambda: type(self.modele).__name__)()
-                    self._signature = f"{FORMAT_SOCLE}|{sig}|{fichiers}|{_signature_sources()}"
+                    self._identite = f"{sig}|{fichiers}"
+                    sel = str(self.reglages_cache.get("sel") or "")
+                    self._signature = f"{FORMAT_ETATS}|{self._identite}|{_signature_sources()}" + (f"|{sel}" if sel
+                                                                                                    else "")
                 except OSError:
                     self._signature = ""
         return self._signature or None
 
-    def _fichier_socle(self, ids: list[int]) -> Path | None:
-        sig = self._signature_socles()
-        if sig is None:
-            return None
-        h = hashlib.sha256(sig.encode())
-        h.update(np.asarray(ids, dtype=np.int64).tobytes())
-        return self.dossier_instantanes / f"socle-{h.hexdigest()[:32]}.npz"
+    def _disque(self) -> CacheDisque | None:
+        """Le cache sur le disque (créé à la première demande), ou None (voir _signature_disque)."""
+        if self._cache_disque is None and self._signature_disque() is not None:
+            r = self.reglages_cache
+            # Une conversation : son dernier état et ses jalons (JALONS fichiers de plus au plus)
+            fichiers = int(r.get("conversations", CONVERSATIONS_DISQUE)) * (1 + int(r.get("jalons", JALONS)))
+            limites = {"socle": (int(r.get("socles", SOCLES_DISQUE)), int(r.get("socles_octets", SOCLES_DISQUE_OCTETS))),
+                       "conversation": (fichiers, int(r.get("octets", CONVERSATIONS_DISQUE_OCTETS)))}
+            self._cache_disque = CacheDisque(self.dossier_instantanes, limites, journal=self.journal,
+                                             espacement=int(r.get("espacement", ESPACEMENT_JALONS)),
+                                             jalons=int(r.get("jalons", JALONS)))
+            self._cache_disque.charger()
+            # Anciens socles (.npz, format « socle-1 ») : illisibles par ce code, effacés
+            for f in self.dossier_instantanes.glob("socle-*.npz"):
+                f.unlink(missing_ok=True)
+        return self._cache_disque
 
-    def _lire_socle(self, ids: list[int]) -> Etat | None:
-        """Le socle de ces jetons écrit sur le disque, s'il y est, relu (jetons et signature revérifiés) ; sinon None."""
-        f = self._fichier_socle(ids)
-        if f is None or not f.exists():
+    def etat_cache_disque(self) -> dict | None:
+        """Ce que /props annonce du cache sur le disque (lumen_cache_disque), ou None s'il n'y en a pas."""
+        d = self._disque()
+        if d is None:
             return None
+        sortie = d.stats()
+        with self._cond:
+            sortie["en_attente"] = [{"genre": t.genre, "jetons": len(t.ids)} for t in self._file]
+        sortie["valides"] = len(d.entrees(self._signature))
+        return sortie
+
+    def _lire_disque(self, e, ids: list[int]) -> Etat | None:
+        """L'état d'une entrée du disque (jetons revérifiés), ou None (fichier abîmé : effacé)."""
         t0 = time.perf_counter()
         try:
-            with np.load(f, allow_pickle=False) as z:
-                meta = json.loads(bytes(z["__meta__"]).decode())
-                if meta.get("signature") != self._signature_socles() or meta.get("ids") != list(ids):
-                    return None
-                tableaux = {k: z[k] for k in z.files if k != "__meta__"}
-            etat = self.modele.importer_etat(tableaux, meta["etat"])
-            etat.ids = list(ids)
-            if etat.longueur != len(ids):
-                raise ValueError(f"longueur {etat.longueur} pour {len(ids)} jetons")
-        except Exception as e:                           # fichier abîmé ou d'un autre format : relu normalement
-            self.journal(f"socle illisible ({f.name}) : {e}")
+            tableaux, meta = self._cache_disque.lire(e)
+            etat = self.modele.importer_etat(tableaux, meta)
+            etat.ids = list(ids[: e.longueur])
+            if etat.longueur != e.longueur or etat.ids != e.ids.tolist():
+                raise ValueError(f"longueur {etat.longueur} pour {e.longueur} jetons")
+        except Exception as x:                           # fichier abîmé ou d'un autre format : relu normalement
+            self.journal(f"état illisible sur le disque ({e.fichier.name}) : {x}")
+            self._cache_disque.retirer(e)
             return None
-        os.utime(f)                                      # le plus récemment servi reste sur le disque
-        self.journal(f"socle relu sur le disque : {len(ids)} jetons en {time.perf_counter() - t0:.2f} s")
+        dt = time.perf_counter() - t0
+        if e.genre == "socle":
+            self.journal(f"socle relu sur le disque : {e.longueur} jetons en {dt:.2f} s")
+        else:
+            self.journal(f"conversation relue sur le disque : {e.longueur} jetons ({e.octets / 2**30:.2f} Gio) en "
+                         f"{dt:.2f} s")
         return etat
 
-    def _ecrire_socle(self, etat: Etat) -> None:
-        """Écrit le socle sur le disque, en fond (les tableaux sont copiés ici, dans le fil du calcul)."""
-        f = self._fichier_socle(etat.ids)
-        if f is None or f.exists():
+    def _a_ecrire(self, genre: str, etat: Etat) -> None:
+        """Met un état dans la file des écritures (fil « cache-disque », au calme). Un état de conversation remplace
+        ceux de la même conversation encore en attente ; au plus EN_ATTENTE_MAX conversations attendent."""
+        d = self._disque()
+        if d is None:
             return
+        delai = DELAI_JALON
+        if genre == "conversation":
+            esp = int(self.reglages_cache.get("espacement", ESPACEMENT_JALONS))
+            ecrit = d.meilleure(list(etat.ids) + [-1], self._signature, genres=("conversation",))
+            if esp <= 0 or (ecrit is not None and ecrit.longueur // esp >= etat.longueur // esp):
+                delai = None                             # pas un jalon : au calme (DELAI_ECRITURE)
+        t = _Tache(genre, etat, delai)
+        with self._cond:
+            if self._arret:
+                return
+            if genre == "conversation":
+                n = len(t.ids)
+                self._file = [x for x in self._file if not (x.genre == "conversation" and len(x.ids) <= n
+                                                            and t.ids[: len(x.ids)] == x.ids)]
+                conv = [x for x in self._file if x.genre == "conversation"]
+                for x in conv[: max(0, len(conv) - EN_ATTENTE_MAX + 1)]:
+                    self._file.remove(x)
+                    self.journal(f"cache disque : état de {len(x.ids)} jetons abandonné (une autre conversation)")
+            elif any(x.genre == genre and x.ids == t.ids for x in self._file):
+                return
+            self._file.append(t)
+            if self._ecrivain is None or not self._ecrivain.is_alive():
+                self._ecrivain = threading.Thread(target=self._ecrire_en_fond, daemon=True, name="cache-disque")
+                self._ecrivain.start()
+            self._cond.notify_all()
+
+    def _attendre_calme(self, delai: float | None = None) -> None:
+        """Pendant une écriture : pause tant qu'une requête calcule ou attend (le SSD sert aux experts) ; à l'arrêt,
+        aucune pause, mais Abandon passé ARRET_MAX."""
+        with self._cond:
+            while not self._arret and not self._calme(delai):
+                self._cond.wait(0.1)
+        if self._arret and time.monotonic() > self._limite_arret:
+            raise Abandon()
+
+    def _verrou_ou_abandon(self) -> None:
+        """Le verrou du calcul ; à l'arrêt, une seconde au plus (une génération encore en cours n'est pas attendue :
+        l'arrêt ne s'allonge pas), sinon Abandon."""
+        if self._arret:
+            if not self._calcul.acquire(timeout=max(0.0, min(1.0, self._limite_arret - time.monotonic()))):
+                raise Abandon()
+        else:
+            self._calcul.acquire()
+
+    def _materialiser(self, a) -> np.ndarray:
+        """Un tableau (MLX ou NumPy) en NumPy contigu, sous le verrou du calcul (MLX : rien ne calcule en même temps)."""
+        self._verrou_ou_abandon()
         try:
-            tableaux, meta = self.modele.exporter_etat(etat)
-        except Exception as e:
-            self.journal(f"socle non écrit : {e}")
-            return
-        entete = json.dumps({"signature": self._signature_socles(), "ids": list(etat.ids), "etat": meta})
-        taille = sum(int(t.nbytes) for t in tableaux.values())
-        if taille > SOCLES_DISQUE_OCTETS:
-            self.journal(f"socle non écrit : {taille >> 20} Mio, plus que {SOCLES_DISQUE_OCTETS >> 20} Mio")
-            return
+            return np.ascontiguousarray(np.asarray(a))
+        finally:
+            self._calcul.release()
 
-        def ecrire() -> None:
+    def _ecrire_en_fond(self) -> None:
+        """Fil « cache-disque » : écrit les états de la file, au calme (socles d'abord), jusqu'à l'arrêt."""
+        while True:
+            with self._cond:
+                while True:
+                    pretes = [x for x in self._file if self._arret or self._calme(x.delai)]
+                    if pretes or (self._arret and not self._file):
+                        break
+                    self._cond.wait(0.1 if self._file else None)
+                if not self._file:
+                    return
+                t = next((x for x in pretes if x.genre == "socle"), pretes[0])
+                self._file.remove(t)
             try:
-                f.parent.mkdir(parents=True, exist_ok=True)
-                tmp = f.with_suffix(".tmp.npz")
-                np.savez(tmp, __meta__=np.frombuffer(entete.encode(), dtype=np.uint8), **tableaux)
-                os.replace(tmp, f)
-                # Les plus récemment écrits ou relus restent, dans la limite du nombre et des octets
-                anciens = sorted(f.parent.glob("socle-*.npz"), key=lambda p: p.stat().st_mtime, reverse=True)
-                total = 0
-                for i, p in enumerate(anciens):
-                    total += p.stat().st_size
-                    if i >= SOCLES_DISQUE or (total > SOCLES_DISQUE_OCTETS and p != f):
-                        p.unlink(missing_ok=True)
-            except OSError as e:
-                self.journal(f"socle non écrit : {e}")
+                self._ecrire_etat(t)
+            except Abandon:
+                self.journal(f"cache disque : écriture de {len(t.ids)} jetons abandonnée (arrêt)")
+            except Exception as x:                       # le moteur continue sans cet état
+                self.journal(f"cache disque : état de {len(t.ids)} jetons non écrit : {x}")
 
-        if self._ecriture is not None:
-            self._ecriture.join()
-        self._ecriture = threading.Thread(target=ecrire, daemon=True, name="socle-disque")
-        self._ecriture.start()
+    def _ecrire_etat(self, t: _Tache) -> None:
+        d = self._disque()
+        self._verrou_ou_abandon()
+        try:
+            try:
+                tableaux, meta = self.modele.exporter_etat(t.etat, numpy=False)
+            except TypeError:                            # architecture sans l'option : tableaux NumPy d'un coup
+                tableaux, meta = self.modele.exporter_etat(t.etat)
+        finally:
+            self._calcul.release()
+        t0 = time.perf_counter()
+        e = d.ecrire(t.genre, self._signature, self._identite, t.ids, tableaux, meta,
+                     attendre=lambda: self._attendre_calme(t.delai), materialiser=self._materialiser)
+        if e is not None:
+            self.journal(f"cache disque : {t.genre} de {e.longueur} jetons écrit ({e.octets / 2**30:.2f} Gio) en "
+                         f"{time.perf_counter() - t0:.2f} s (disque {e.entete.get('disque_s', 0):.2f} s)")
+
+    def fermer(self, delai: float = ARRET_MAX) -> dict:
+        """Arrêt du moteur : plus de lecture de fond ; les écritures en attente sont finies sans attendre le calme,
+        `delai` secondes au plus (au-delà, abandonnées : rien de faux sur le disque). Rend {ecrits, duree_s}."""
+        t0 = time.monotonic()
+        d = self._cache_disque
+        avant = d.ecrits if d is not None else 0
+        with self._cond:
+            self._arret = True
+            self._limite_arret = t0 + delai
+            attente = len(self._file)
+            self._cond.notify_all()
+        if self._ecrivain is not None:
+            self._ecrivain.join(delai + 1)
+        ecrits = (d.ecrits - avant) if d is not None else 0
+        dt = time.monotonic() - t0
+        if attente or ecrits:
+            self.journal(f"arrêt : {ecrits} état(s) écrit(s) sur le disque en {dt:.1f} s ({attente} en attente)")
+        return {"ecrits": ecrits, "duree_s": round(dt, 2)}
+
+    # ---------- socles préparés au démarrage
+
+    def preparer_socles(self, nombre: int | None = None) -> int:
+        """À lancer dans un fil une fois le serveur prêt : relit EN FOND les socles périmés du disque (même modèle,
+        sources du moteur modifiées), les plus récemment servis d'abord, `nombre` au plus (SOCLES_A_PREPARER) ; les
+        garde en mémoire (SOCLES) et les écrit sur le disque. Une vraie requête passe devant (voir _entrer). Rend le
+        nombre de socles préparés."""
+        nombre = int(self.reglages_cache.get("preparer", SOCLES_A_PREPARER) if nombre is None else nombre)
+        d = self._disque()
+        if d is None or nombre <= 0:
+            return 0
+        valides = {e.ids.tobytes() for e in d.entrees(self._signature, "socle")}
+        perimes = [e for e in d.entrees(genre="socle") if e.modele == self._identite and e.signature != self._signature]
+        for e in [e for e in perimes if e.ids.tobytes() in valides]:
+            d.retirer(e)                                 # déjà refait
+        perimes = [e for e in perimes if e.ids.tobytes() not in valides][:nombre]
+        # Du plus court au plus long : la partie stable des consignes d'un mode (socle intermédiaire) d'abord, puis la
+        # fin de ses consignes repart d'elle (_lire_en_fond reprend le plus long socle déjà prêt qui la commence)
+        perimes.sort(key=lambda e: e.longueur)
+        faits = 0
+        for e in perimes:
+            if self._arret:
+                break
+            ids = e.ids.tolist()
+            if any(s.ids == ids for s in self._socles) or any(np.array_equal(x.ids, e.ids)
+                                                              for x in d.entrees(self._signature, "socle")):
+                d.retirer(e)                             # refait entre-temps par une vraie requête
+                continue
+            etat = self._lire_en_fond(ids)
+            if etat is None:
+                continue
+            d.retirer(e)
+            valides.add(e.ids.tobytes())
+            faits += 1
+            self._a_ecrire("socle", etat)
+        return faits
+
+    def _lire_en_fond(self, ids: list[int], essais: int = 3) -> Etat | None:
+        """Lit `ids` depuis un état neuf, au calme, et garde le résultat comme socle ; None si interrompu `essais` fois
+        (une requête passe devant à chaque fois) ou à l'arrêt."""
+        for _ in range(essais):
+            with self._cond:
+                while not self._arret and not self._calme(DELAI_PREPARATION):
+                    self._cond.wait(0.5)
+                if self._arret:
+                    return None
+                self._preparation = list(ids)
+            self._calcul.acquire()
+            interruptible = self.modele.regler_interruption(lambda: self._attente > 0 or self._arret)
+            t0 = time.perf_counter()
+            try:
+                if self._attente:
+                    continue
+                base = max((s for s in self._socles if s.longueur < len(ids) and ids[: s.longueur] == s.ids),
+                           key=lambda s: s.longueur, default=None)
+                etat = self.modele.etat_neuf() if base is None else self.modele.copier_etat(base)
+                for i in range(etat.longueur, len(ids), MORCEAU):
+                    self.modele.avancer(ids[i : i + MORCEAU], etat)
+                garde = self._garder(etat, [], copier=True, socle=True)     # copie calculée : rien de paresseux
+                self.journal(f"socle préparé en fond : {len(ids)} jetons en {time.perf_counter() - t0:.1f} s"
+                             + (f" (repris de {base.longueur})" if base is not None else "")
+                             + ("" if interruptible else " (sans interruption possible)"))
+                return garde
+            except LectureInterrompue:
+                self.journal(f"socle en préparation ({len(ids)} jetons) : "
+                             + ("arrêt du moteur" if self._arret else "une requête passe devant")
+                             + f" après {time.perf_counter() - t0:.1f} s")
+            finally:
+                self.modele.regler_interruption(None)
+                with self._cond:
+                    self._preparation = None
+                    self._calcul.release()
+                    self._cond.notify_all()
+        return None
+
+    # ---------- arène élastique
 
     def _reserver(self, jetons: int, jetons_prompt: int, a_lire: int, agrandir: bool) -> int | None:
         """Arène élastique (Architecture.preparer_contexte : Flash-Next) : la place de `jetons` jetons de conversation,
@@ -384,9 +681,17 @@ class GenerateurLumen:
     injection = True        # generer accepte des jetons imposés (serveur.py : plafond de réflexion, /lumen/conclure)
 
     def generer(self, ids: list[int], max_jetons: int, ech: Echantillonnage, arret: set[int],
-                images: list | None = None, injection=None) -> Iterator[int]:
+                images: list | None = None, injection=None, socle: int | None = None) -> Iterator[int]:
         """images : les images placées du prompt (vision/, voir l'en-tête), ou None pour du texte. injection : fonction
-        appelée entre deux jetons, qui rend des jetons à imposer (voir l'en-tête), ou None."""
+        appelée entre deux jetons, qui rend des jetons à imposer (voir l'en-tête), ou None. socle : place (en jetons)
+        d'un socle intermédiaire (fin de la partie stable des consignes : « lumen_socle », serveur.py), ou None."""
+        self._entrer(ids, generation=True)
+        try:
+            yield from self._generer(ids, max_jetons, ech, arret, images, injection, socle)
+        finally:
+            self._sortir()
+
+    def _generer(self, ids, max_jetons, ech, arret, images, injection, socle_demande) -> Iterator[int]:
         t0 = time.perf_counter()
         images = list(images or [])
         etat = self._reprendre(ids, images)
@@ -396,29 +701,38 @@ class GenerateurLumen:
         # s'allonge (voir la boucle plus bas), jamais le contexte entier d'avance
         reserve = self._reserver(reservation(len(ids), max_jetons, self.contexte), len(ids),
                                  len(ids) - etat.longueur, agrandir=True)
-        # Points de sauvegarde : juste avant chaque frontière de message (« <|im_start|> » chez Qwen). Le tour suivant
-        # d'une conversation ne réécrit pas toujours les messages à l'identique (Lumen met la date et le dossier au
-        # début du DERNIER message de l'utilisateur seulement) : garder l'état à chaque frontière permet de reprendre
-        # au moins les consignes et la liste des outils, qui ne changent jamais.
-        # Deux points suffisent (l'historique se réécrit à l'identique d'un tour à l'autre) : la fin des consignes (la
-        # première frontière après elles, pour une nouvelle conversation) et le début de la réponse (la dernière).
+        # Points de sauvegarde : juste avant une frontière de message (« <|im_start|> » chez Qwen). La requête suivante
+        # d'une conversation reprend au début de la réponse de celle-ci (la dernière frontière) : l'historique se
+        # réécrit à l'identique d'un tour à l'autre. Plus, pour une nouvelle conversation, la fin des consignes (la
+        # première frontière : un socle) et la fin de leur partie stable (socle intermédiaire, « lumen_socle »).
         # Plus, si le DERNIER message est vide (le préchauffage de Lumen : l'historique puis un message vide de
         # l'utilisateur), la frontière juste avant lui : c'est là que la vraie requête reprendra. Sans elle, un
         # préchauffage qui relisait toute une conversation (son instantané évincé) ne servait à rien : la requête
         # repartait de la fin des consignes (séance rejouée du 08/12/2026, econome : 117 s de préchauffage, puis 235 s
         # de relecture pour la vraie requête). Le dernier message est alors lu seul, « à la demande » (≈ 5 jetons).
-        coupures = []
+        # Jusqu'au 11/12/2026, la première frontière après la reprise était gardée aussi : en econome (2 instantanés),
+        # une requête qui en ajoutait deux évinçait celui qu'elle venait de reprendre (requête de correction du code :
+        # le message suivant relisait 1 875 jetons au lieu de 87, scripts/test-prefixe.mjs).
+        coupures, socles, vide, derniere = [], set(), None, None
         if self.debut_reponse is not None:
             frontieres = [i for i in range(etat.longueur + 1, len(ids)) if ids[i] == self.debut_reponse]
-            coupures = frontieres[:1] + frontieres[-1:]
+            coupures = frontieres[-1:]
+            derniere = frontieres[-1] if frontieres else None
             if len(frontieres) >= 2 and frontieres[-1] - frontieres[-2] <= MESSAGE_VIDE:
-                coupures.append(frontieres[-2])
-            coupures = sorted(set(coupures))
-        # Le point de la fin des consignes devient un socle (gardé à part, et sur le disque) s'il n'a pas été repris
-        socle = self._premiere_frontiere(ids)
-        if socle is None or socle <= etat.longueur:
-            socle = -1
-        self._socle_neuf = None
+                vide = frontieres[-2]
+                coupures.append(vide)
+            premiere = self._premiere_frontiere(ids)
+            if premiere is not None and premiere > etat.longueur:
+                socles.add(premiere)
+        if socle_demande is not None and etat.longueur < int(socle_demande) < len(ids) \
+                and SOCLE_MIN <= int(socle_demande) <= SOCLE_MAX and signature_images(images, int(socle_demande)) == ():
+            socles.add(int(socle_demande))
+        coupures = sorted(set(coupures) | socles)
+        gardes: dict[int, Etat] = {}                     # point → état gardé par cette requête
+
+        def garder(e: Etat, c: int, copier: bool = True) -> None:
+            gardes[c] = self._garder(e, images, copier=copier, socle=c in socles)
+
         # Un point de sauvegarde que l'état final peut donner (Architecture.tronquer : caches KV sans récurrence,
         # llama, gemma4) est pris APRÈS la lecture, sans la couper : chaque coupure ajoutait une passe, qui relit
         # toutes les matrices (créneau puce du 27/11/2026 : lecture vue du serveur 5 à 20 % sous celle d'un appel
@@ -427,6 +741,21 @@ class GenerateurLumen:
         arrets = [c for c in coupures if c not in apres_coup]
         reste = ids[etat.longueur :]
         logits = None
+        # Une architecture qui garde l'état aux points sans couper la lecture (Architecture.points_en_une_passe :
+        # qwen4exp sur MLX, décembre 2026) lit chaque morceau d'un trait : avant, un ajout de l'agent (appel d'outil,
+        # résultat, début de réponse) se lisait en 2 ou 3 passes, chacune relisant ses experts sur le SSD.
+        une_passe = bool(getattr(self.modele, "points_en_une_passe", False)) and not images
+        while reste and une_passe:
+            pas = reste[:MORCEAU]
+            debut = etat.longueur
+            points = [c - debut for c in arrets if debut < c < debut + len(pas)]
+            if points:
+                logits, copies = self.modele.avancer_points(pas, etat, points)
+                for c, copie in zip(points, copies):
+                    garder(copie, debut + c, copier=False)
+            else:
+                logits = self.modele.avancer(pas, etat)
+            reste = reste[len(pas) :]
         while reste:
             pas = reste[:MORCEAU]
             suivante = next((c for c in arrets if etat.longueur < c < etat.longueur + len(pas)), None)
@@ -435,14 +764,25 @@ class GenerateurLumen:
             logits = self.modele.avancer(pas, etat, images) if images else self.modele.avancer(pas, etat)
             reste = reste[len(pas) :]
             if etat.longueur in arrets and reste:
-                self._garder(etat, images, socle=etat.longueur == socle)
+                garder(etat, etat.longueur)
             for c in [c for c in apres_coup if c <= etat.longueur]:
                 apres_coup.remove(c)
                 if c < len(ids) and self._tronquable(etat.longueur, c):
-                    self._garder(self.modele.tronquer(etat, c), images, copier=False, socle=c == socle)
+                    garder(self.modele.tronquer(etat, c), c, copier=False)
         if logits is None:                               # tout le prompt était déjà lu (cas rare) : relire le dernier
             raise ValueError("prompt vide après reprise")
         self.journal(f"prompt : {len(ids)} jetons dont {self.reutilises} repris, lu en {time.perf_counter() - t0:.1f} s")
+        # Sur le disque, au calme : les socles neufs, et l'état d'où repartira la requête suivante de cette
+        # conversation (avant le message vide d'un préchauffage, sinon le début de la réponse)
+        for c in sorted(socles):
+            if c in gardes:
+                self._a_ecrire("socle", gardes[c])
+        utile = gardes.get(vide if vide is not None else derniere)
+        if utile is not None and utile.longueur not in socles and signature_images(images, utile.longueur) == ():
+            base = max((s.longueur for s in self._socles if s.longueur <= utile.longueur
+                        and utile.ids[: s.longueur] == s.ids), default=0)
+            if utile.longueur - base >= ECART_DISQUE:
+                self._a_ecrire("conversation", utile)
 
         rng = np.random.default_rng(ech.graine)
         t1, n = time.perf_counter(), 0
@@ -452,6 +792,7 @@ class GenerateurLumen:
             reg.debut_requete()                           # temps remesurés à chaque requête (speculation.py)
         avant = (reg.proposes, reg.acceptes)
         capacite = min(self.contexte, int(getattr(self.modele, "capacite_max", 0) or self.contexte))
+        fin_naturelle = False
         try:
             z = np.array(logits[-1])
             while n < max_jetons:
@@ -463,6 +804,7 @@ class GenerateurLumen:
                 impose = False
                 while True:                               # suivant : choisi, pas encore lu par etat
                     n += 1
+                    fin_naturelle = suivant in arret      # (le serveur s'arrête au jeton d'arrêt : noté avant)
                     yield suivant
                     if suivant in arret or n >= max_jetons:
                         return
@@ -475,6 +817,7 @@ class GenerateurLumen:
                             reserve = self._reserver(reservation(etat.longueur + len(forces) + 1, max_jetons - n,
                                                                  self.contexte), 0, 0, agrandir=False)
                         z = np.array(self.modele.avancer([suivant] + forces, etat)[-1])
+                        fin_naturelle = False
                         for t in forces:
                             n += 1
                             yield t
@@ -507,6 +850,7 @@ class GenerateurLumen:
                     reg.noter(len(brouillon), len(acceptes), tb - ta, tc - tb, mesure=not chauffe)
                     for t in acceptes:
                         n += 1
+                        fin_naturelle = t in arret
                         yield t
                         if t in arret or n >= max_jetons:
                             return
@@ -518,9 +862,13 @@ class GenerateurLumen:
                     if tete is not None and not getattr(self.modele, "chauffe", False):
                         reg.noter_pas(time.perf_counter() - td)
         finally:
-            if self._socle_neuf is not None:              # après la réponse : le premier mot n'attend pas le disque
-                neuf, self._socle_neuf = self._socle_neuf, None
-                self._ecrire_socle(neuf)
+            if fin_naturelle and n > 1 and etat.longueur > len(ids):
+                # Fin de la réponse (voir l'en-tête) : reprise si la requête suivante la redonne jeton pour jeton.
+                # Calculée tout de suite : la requête suivante est servie par un autre fil
+                tableaux = getattr(etat, "tableaux", None)
+                if callable(tableaux):
+                    attendre_tableaux(tableaux())
+                self._fin = (etat, signature_images(images, etat.longueur))
             dt = time.perf_counter() - t1
             if n > 1 and dt > 0:
                 mtp = ""
@@ -528,3 +876,13 @@ class GenerateurLumen:
                     p, a = reg.proposes - avant[0], reg.acceptes - avant[1]
                     mtp = f" (MTP : {a}/{p} jetons de brouillon acceptés, {100 * a / p:.0f} %)"
                 self.journal(f"réponse : {n} jetons, {(n - 1) / dt:.1f} jetons/s{mtp}")
+
+
+def attendre_tableaux(tableaux: list) -> None:
+    """Calcule tout de suite les tableaux MLX d'un état (rien à faire pour NumPy) : un calcul paresseux reste attaché
+    au flux du fil qui l'a créé, et la requête suivante est servie par un autre fil."""
+    mx = __import__("sys").modules.get("mlx.core")
+    if mx is not None:
+        a = [t for t in tableaux if isinstance(t, mx.array)]
+        if a:
+            mx.eval(a)

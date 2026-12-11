@@ -1266,3 +1266,290 @@ la réflexion (même phénomène qu'entre deux découpages du prompt, § 9.3 ; 2
 - Empreinte maximale pendant la lecture d'un long résultat d'outil : 17 Gio en econome (plafond 15,2), 24,3 à 25 Gio
   en rapide (limite de la puce 24,96), avant comme après ces changements : `LECTURE` n'est réservé qu'au-delà de
   32 768 jetons. À mesurer finement (relevé toutes les 2 s) avant de le réserver plus tôt.
+
+## 13. Décembre 2026 : petits ajouts au-dessus d'une longue conversation (lecture des prompts, branche opti-prefill)
+
+Constat (journal de Lumen du 11/12/2026, Flash-Next IQ3_XXS, econome, tête MTP, mode Agent, conversations de 5 000 à
+17 000 jetons) : chaque étape de l'agent relit quelques dizaines à quelques centaines de jetons (son appel d'outil, le
+résultat, le début de sa réponse) au-dessus d'une conversation reprise, et cela coûtait plus que d'écrire : 101 jetons
+neufs lus en 7,5 s, 822 en 16,6 s, 889 en 21,5 s ; un prompt neuf de 4 410 jetons en 75,7 s.
+
+### 13.1 Causes (mesurées)
+
+Profil dans le processus (`modele.Modele`, econome, tête MTP, cache d'experts remis à son état du démarrage avant chaque
+ajout ; texte : la doc du moteur au-dessus des consignes de Lumen) :
+
+| Ajout | 5 000 | 10 000 | 15 000 | Où part le temps (10 000) |
+|---|---|---|---|---|
+| 5 jetons | 0,43 s | 0,40 s | 0,46 s | 1 045 experts lus (chemin de génération) |
+| 100 jetons | 3,81 s | 3,35 s | 3,48 s | lectures synchrones de l'union 2,1 s (7 843 experts, 13,7 Go), experts par paires 1,2 s |
+| 500 jetons | 7,43 s | 7,68 s | 8,01 s | experts 4,5 s, attention et partie dense 1,7 s ; 23 362 experts lus (TOUS les absents) |
+| 800 jetons | 10,95 s | 10,19 s | 11,22 s | experts 6,9 s (union déquantifiée en float16), attention 2,3 s |
+| 5 000 jetons | — | 30,9 s | 33,5 s | experts 17,7 s, attention et partie dense 11,7 s |
+
+- **Le calcul des experts** dominait, pas le SSD : de 9 à 5 120 paires (jeton, expert), le noyau de génération décode
+  l'expert UNE FOIS PAR JETON qui le choisit (500 jetons : 5 000 décodages par couche pour une union de 300 experts) ;
+  au-delà, l'union était déquantifiée en float16 (≈ 3,9 Go écrits puis relus par couche).
+- **Lectures** : au-delà de 256 jetons, chaque couche lisait TOUS ses experts absents (≈ 470 sur 512 en econome, 40 Go
+  et ≈ 6 s de SSD par passe), quel que soit le nombre de jetons (l'union de 500 jetons : ≈ 300 par couche) ; en deçà,
+  l'union « à la demande », sans recouvrement (100 jetons : 2,1 s d'attente).
+- **Plusieurs passes par ajout** : le générateur coupait la lecture à chaque point de sauvegarde (première frontière
+  après la reprise, début de la réponse, avant un dernier message vide) ; un ajout de l'agent (appel d'outil | résultat |
+  début de réponse) se lisait en 2 ou 3 passes, chacune relisant ses experts sur le SSD (les experts d'une passe,
+  rangés au bout froid du cache, étaient évincés par la suivante).
+- Le « coût fixe » d'un tout petit ajout (≈ 10 jetons : le préchauffage de Lumen) n'est que de 0,4 à 0,5 s dans le
+  serveur rejoué (banc ci-dessous, deux passes de 5 jetons par le chemin de génération) ; les 1,4 à 2,5 s du journal
+  n'ont pas été reproduits (état du cache d'experts après une longue réponse, redimensionnement de l'arène ?).
+
+### 13.2 Ce qui a changé
+
+- **Experts d'un segment calculés par tuiles** (`noyaux.moe_tuiles`). Les paires (jeton, expert) sont triées par
+  expert ; une tuile = un expert et jusqu'à BN de ses jetons. Un groupe de 128 fils calcule BM = 512 / BN lignes de la
+  tuile : à chaque pas de BK = 2 048 / BM colonnes, chaque fil décode UN morceau de 16 poids avec le chargeur du format
+  (le même que les GEMV et le noyau de génération) dans la mémoire du groupe, rangé colonne par colonne (rangés ligne
+  par ligne, 16 fils voisins écrivaient dans le même banc), les jetons de la tuile y sont copiés, puis les 4 groupes
+  SIMD multiplient par matrices 8 × 8 en float32 (`simdgroup_float8x8`), avec deux accumulateurs NOMMÉS chacun (des
+  tableaux de matrices finissaient en mémoire privée : 5 à 7 fois plus lent). gate, up et SwiGLU dans un noyau, down
+  pondéré dans un autre, puis la somme des k sorties de chaque jeton par un petit noyau (sans recopier les paires dans
+  l'ordre des jetons : 420 Mo pour 4 096 jetons). Écart avec le noyau par paires : 1e-6 (sommes dans un autre ordre).
+  Mesure sur une vraie couche (IQ2_XS / IQ4_NL, 512 experts) : 500 jetons 92,7 → 36,7 ms, 800 jetons 153,6 → 53,3 ms,
+  2 000 jetons 104,7 ms. BN = 8 jusqu'à 32 jetons par expert en moyenne, 16 au-delà ; 32 n'est jamais plus rapide (32 Kio
+  de mémoire par groupe), et des tuiles en float16 non plus (4 096 jetons : 222 ms contre 202 ; paramètre `demi`, coupé).
+- **Lecture par l'union des experts choisis, prédite une couche d'avance** (`Modele._couches_generiques`). Pour les
+  experts autres que Q2_0 (IQ3_XXS…), tout segment de plus de PETIT = 16 jetons est lu couche par couche : l'attention
+  de la couche l pour tous ses jetons, le routeur sur tous à la fois (l'union de la couche), et le routeur de la couche
+  l + 1 appliqué à la même entrée, dont les PREDITS = 10 premiers choix par jeton prédisent l'union suivante, lancée EN
+  FOND (les experts choisis par le plus de jetons d'abord) pendant le calcul des experts de l et l'attention de l + 1 ;
+  les experts qu'elle a manqués sont lus en urgence, les prédits inutiles annulés s'ils ne sont pas commencés. Prédiction
+  mesurée (10 000 jetons de contexte) : 100 jetons → 6 238 utiles, 1 895 manqués, 1 789 inutiles ; 800 jetons → 13 538,
+  1 740, 2 065. Au-delà de SEUIL_TOUT = 2 048 jetons l'union approche 512 : tous les absents de l + 1, dès le début de la
+  couche l, comme avant.
+  - Jusqu'à SEUIL_ZONES = 512 jetons, l'union est lue DANS le cache (`ExpertsEnCache.lancer_cache`, `places_cache`) :
+    protégée le temps de sa couche (au bout chaud, puis au bout froid une fois la couche calculée : rangés tout de suite
+    au bout froid, chaque recherche de place les sautait tous, 1 à 2 s de Python pour 500 jetons) ; les zones tampon
+    restent prêtées au cache (les reprendre oubliait ≈ 1 200 experts, un tiers du cache d'econome, à chaque étape de
+    l'agent). Au-delà, dans les zones tampon (`lancer_experts`, `places_experts`), comme les longs prompts d'avant.
+- **Un segment lu d'un trait, états gardés aux frontières** (`Modele.avancer_points`,
+  `Architecture.points_en_une_passe`, `generateur.generer`) : une seule passe ; au passage de chaque point (fin d'un
+  morceau), l'état de la couche (GDN, cache QSA, PLE) est copié (sans recopie : les tableaux de MLX sont des valeurs),
+  puis la tête MTP reçoit les c premiers jetons. Les autres architectures, et le chemin PC (qwen4exp_f), gardent la
+  lecture coupée (`Architecture.avancer_points` par défaut).
+- **Mémoire retenue par des vues** : `em.h = R[T − 1 : T]` (tête MTP, après un long prompt) et `etat.hist = H[T:]`
+  (PLE) étaient des vues qui gardaient tout R (T × 40 Kio : 671 Mio pour un morceau de 16 384 jetons ; 320 Mio mesurés
+  pour 8 192) dans l'état et dans chaque instantané qui le partage ; ce sont désormais des copies (× 1 : mêmes bits).
+  L'appelant de la lecture couche par couche ne garde plus non plus l'entrée de la couche 0 pendant toute la passe.
+
+### 13.3 Mesures : le serveur lancé comme Lumen (`outils/mesure_opti.py ajouts`, 11/12/2026, sur secteur)
+
+Serveur du code d'origine (`git archive` de ba32d2c) puis du nouveau, chacun lancé comme Lumen le lance (`--memoire
+econome`, `--contexte auto`, tête MTP, vision), aucun autre modèle chargé, mode déterministe, réflexion « medium » ; la
+vraie requête Agent + Web de Lumen (3 269 jetons de consignes et d'outils), puis une conversation d'agent qui grandit :
+appels `web_fetch` et leurs résultats (la doc du moteur, jamais deux fois le même texte), le préchauffage de Lumen
+(historique + message vide, `max_tokens` 1), des étapes d'agent à ≈ 100, 500 et 800 jetons neufs, des écritures de
+≈ 210 jetons. Le Mac échangeait déjà 11 à 14 Go sur le disque (autres applications). Lecture du prompt (« lu en »,
+journal du moteur), avant → après :
+
+| Jetons neufs | à ≈ 5 000 | à ≈ 10 000 | à ≈ 15 000 |
+|---|---|---|---|
+| 10 (préchauffage) | 0,4 → 0,5 s | 0,5 → 0,5 s | 0,5 → 0,5 s |
+| ≈ 105 | 5,0 → **3,0 s** | 4,9 → **2,9-3,0 s** | 4,8 → **2,9 s** |
+| ≈ 506 | 10,3 → **5,2-5,3 s** | 9,9 → **5,3-5,6 s** | 9,8 → **5,5-6,0 s** |
+| ≈ 806 | 14,6 → **6,3-6,5 s** | 15,1 → **6,3-6,9 s** | 13,1 → **6,5-7,7 s** |
+| 598 / 3 602 (gros résultat d'outil) | 12,7 → 5,2-5,5 s | 26,9 → 21,3-23,5 s | 26,2 → 21,6-22,3 s |
+
+(Deux séries après : `mesures/ajouts-flashnext-apres-econome-20261211.json` et `…-apres2-…` ; avant :
+`mesures/ajouts-flashnext-avant-econome-20261211.json`.)
+
+| | avant | après |
+|---|---|---|
+| Prompt neuf de 4 361 jetons (aucun socle) | 35,5 s (39,2 au premier essai) | **23,8-26,1 s** |
+| Écriture à 2 000 / 11 400 / 16 400 jetons (jetons/s, MTP) | 11,4 / 10,6 / 10,5 | 11,3-11,5 / 10,7-11,2 / 9,7-11,0 |
+| Empreinte maximale relevée (toutes les 2 s) / depuis le lancement | 16,3 / 17,4 Gio | 17,1-18,0 / 18,7-19,0 Gio |
+
+Pic de mémoire de MLX dans le processus (prompt neuf de 4 400 jetons, puis 800, puis 100) : 12,37 / 12,19 / 11,47 Gio
+avant, 12,38 / 11,89 / 11,45 après ; l'écart de l'empreinte maximale du serveur ne vient donc pas de la lecture des
+prompts : à comprendre (§ 13.4). Textes : `outils/verifier.py` contre Strata (IQ3_XXS) **95/96**, comme avant (la même
+quasi-égalité « brû » / « aspir ») ; les écritures du banc suivent celles de l'ancien code sur 439, 103 et 90 caractères
+(réflexion comprise) puis s'en écartent à une quasi-égalité, comme entre deux découpages du prompt (§ 9.3, § 12.3) :
+experts en float32 par tuiles (avant : float16 au-delà de 5 120 paires), segments lus d'un trait.
+
+### 13.4 Ce qui reste
+
+- **Le SSD borne les petits ajouts** : 100 jetons neufs lisent l'union de leurs experts, ≈ 180 par couche, presque
+  tous absents (le cache d'econome n'en a que 6 % : il garde les experts de la génération, pas ceux d'un texte d'outil
+  nouveau) : ≈ 8 000 experts, 14 Go, 2,1 s à 6,7 Go/s. 3 fois plus vite demanderait un cache bien plus grand (mode
+  rapide) ou un autre format d'experts sur le disque.
+- **Prédiction de l'union** : 20 % des lectures d'un petit ajout sont manquées (lues en urgence) et autant inutiles ;
+  un routeur de la couche l + 2, ou un seuil de probabilité, pourrait faire mieux (à mesurer).
+- **Gros prompts** : les experts par tuiles restent le premier poste (5 000 jetons : 12,6 s), limités ni par les
+  multiplications (float16 pas plus rapide) ni par le SSD ; à creuser (occupation de la puce, copie des jetons dans la
+  tuile). Puis l'attention masquée au-delà de 2 051 jetons (pas de noyau fusionné pour des têtes de 256).
+- **Écriture en contexte long** : ≈ 11 jetons/s en econome à 11 000-16 000 jetons, pas 12 ; l'arène rétrécit à 5 Gio
+  au-delà de ≈ 16 000 jetons (instantanés et socles en mémoire), et l'acceptation du MTP baisse (57 à 65 % contre 80 %).
+- Les noyaux par tuiles se compilent à leur premier usage (≈ 1 s au premier petit ajout d'une session).
+- **Empreinte du serveur** : le maximum relevé pendant le banc monte de 16,3 à 17,1-18,0 Gio (le Mac échangeait 11 à
+  14 Go, autres applications), alors que le pic de MLX pendant la lecture des prompts est le même ou plus bas : relever
+  l'empreinte au fil de la séance (instantanés, réserve de tampons de MLX, écritures) pour trouver ce qui la fait monter.
+
+## 14. Décembre 2026 : ne plus relire pour rien (cache sur le disque, socles prêts au chargement ; branche opti-cache)
+
+Constat (journal de Lumen, `~/.lumen/moteur/lumen.log`) : 234 relectures depuis zéro sur 1 240 prompts et 66
+démarrages du moteur ; un seul socle relu sur le disque en tout. Une relecture coûte ≈ 55 jetons/s pour un prompt neuf
+(§ 13) : une conversation de 15 000 jetons reprise après une pause (le moteur s'arrête après 30 min d'inactivité)
+était relue en 3 à 4 minutes, et le premier message en mode Agent après le chargement relisait ses ≈ 4 400 jetons.
+
+### 14.1 Causes
+
+- **Rien d'une conversation ne survivait à un arrêt** (inactivité, « Décharger », arrêt de Lumen) : seuls les socles
+  (fin des consignes) étaient écrits sur le disque ; tout l'historique était relu au premier message.
+- **Les socles du disque servaient rarement** : leur clé contenait le CONTENU de toutes les sources du moteur (une
+  modification du serveur ou du générateur les invalidait tous) ; ils comprenaient la mémoire de l'utilisateur (un
+  souvenir retenu les invalidait aussi) ; 4 fichiers seulement pour plusieurs modes ; et une fois périmés, rien ne
+  les refaisait avant qu'un premier message en ait besoin.
+- **Correction du code en econome** : chaque requête gardait deux instantanés (la première frontière après la reprise
+  et la dernière) ; la requête de correction évinçait donc celui qu'elle venait de reprendre (2 en econome), et le
+  message suivant relisait 1 875 jetons au lieu de 87 (`scripts/test-prefixe.mjs`).
+- **Souvenir retenu** : le socle s'arrêtait à la fin du message système, mémoire comprise ; une nouvelle conversation
+  relisait 4 749 jetons identiques (outils, consignes, consigne de la mémoire).
+- **Sauts d'allègement** (`src/lib/historique.ts`, paliers) : l'historique réécrit au milieu, la conversation repartait
+  des consignes (aucun état entre la fin des consignes et le début de la dernière réponse).
+- **L'agent relisait sa propre réponse** : l'état à la fin d'une réponse était jeté.
+
+### 14.2 Ce qui a changé
+
+- **Cache sur le disque** (`lumen_moteur/cache_disque.py`, `generateur.py`) : un fichier par état (`socle-….etat`,
+  `conversation-….etat` dans `~/.lumen/moteur/instantanes`) : en-tête JSON (format, genre, signature, longueur,
+  description de l'état, place de chaque tableau), puis les jetons et les tableaux tels quels, chacun aligné sur 16 Kio,
+  puis une marque de fin. Écrit dans un fichier caché « .….tmp », synchronisé (fsync), renommé ; un fichier tronqué
+  (taille, marque de fin) ou d'une autre signature n'est jamais relu (les tronqués et les « .tmp » sont effacés au
+  démarrage). Les anciens socles (`socle-*.npz`, format « socle-1 ») sont effacés.
+  - **Quoi** : les socles, et l'état de chaque conversation d'où repartira sa requête suivante (le début de sa
+    dernière réponse ; avant le message vide d'un préchauffage) s'il dépasse son socle de 256 jetons au moins.
+  - **Quand** : en fond (fil « cache-disque »), quand le moteur est au calme : 2 s sans requête pour l'état d'une
+    conversation (une boucle d'agent n'écrit donc que son dernier état), 0,5 s pour un socle ou un jalon. La copie
+    d'un tableau MLX vers NumPy se fait sous le verrou du calcul (un tableau à la fois : pas de copie de tout l'état
+    en mémoire), l'écriture hors de lui, par morceaux de 32 Mio ; une requête qui arrive met l'écriture en pause
+    (le SSD sert aux experts). À l'arrêt (`GenerateurLumen.fermer`, appelé par `__main__` après SIGTERM), les états
+    en attente sont écrits sans attendre le calme, 12 s au plus, une génération encore en cours n'est pas attendue
+    plus d'une seconde (Lumen envoie SIGKILL au bout de 20 s).
+  - **Relecture** : au début d'une requête, le plus long état du disque dont les jetons commencent le prompt, s'il
+    épargne au moins 64 jetons de plus que la mémoire ; un état de conversation relu sert tel quel (pas de copie), un
+    socle rejoint les socles en mémoire. Les tableaux relus sont ceux de la mémoire, au bit près : même texte ensuite
+    (vérifié sur le vrai modèle, § 14.3).
+  - **Place** : par genre, nombre de fichiers et octets, les moins récemment servis partent d'abord (date du fichier,
+    remise à l'heure à chaque relecture). Conversations : `LUMEN_CACHE_CONVERSATIONS` (8 ; chacune a jusqu'à
+    `LUMEN_CACHE_JALONS` = 2 fichiers de plus) et `LUMEN_CACHE_GIO` (8 Gio) ; socles : `LUMEN_CACHE_SOCLES` (8) et
+    `LUMEN_CACHE_SOCLES_GIO` (2 Gio). `LUMEN_CACHE_DISQUE=0` (ou l'ancien `LUMEN_SOCLES_DISQUE=0`) : rien sur le disque.
+    `/props` → `lumen_cache_disque` (fichiers, octets, lectures, écritures, états en attente).
+  - **Signature** : format (`etats-3`), modèle (`signature_etat`, taille et date de chaque morceau du GGUF), sources du
+    moteur qui CALCULENT les états : les modules de service (`serveur.py`, `generateur.py`, `cache_disque.py`,
+    `__main__.py`, `catalogue.py`, `gabarit.py`, `tokeniseur*`, `outils_appel/`, `vision/`, `contexte.py`,
+    `speculation.py`, `placement.py`, `embeddings.py`, `telechargement.py`) ne comptent plus.
+  - **Chemin PC (ggml/CUDA) et autres architectures** : seul qwen4exp sur MLX exporte son état
+    (`exporter_etat` / `importer_etat`) ; ailleurs, le générateur ne crée ni dossier ni fil : comme avant.
+- **Jalons** (`CacheDisque._remplacer`) : le nouvel état d'une conversation remplace les anciens, sauf, par tranche de
+  2 048 jetons (`LUMEN_CACHE_ESPACEMENT`), le plus long de chaque tranche d'avant la sienne (les 2 plus proches) ; un
+  état qui ouvre une nouvelle tranche est écrit après 0,5 s de calme, donc aussi entre deux étapes de l'agent (pendant
+  que l'outil tourne). Un saut d'allègement reprend au dernier jalon avant ce qui a changé.
+- **Socles préparés au chargement** (`GenerateurLumen.preparer_socles`, lancé par `__main__` dès que le serveur est
+  prêt) : les socles périmés du disque (même modèle, sources modifiées) sont relus EN FOND à partir de leurs jetons
+  (gardés dans l'en-tête), les 4 plus récemment servis (`LUMEN_CACHE_PREPARER`, 0 : aucun), du plus court au plus
+  long (la partie stable des consignes d'un mode d'abord ; la fin des consignes repart d'elle). Une vraie requête passe
+  devant : la lecture de fond s'interrompt entre deux couches (`Architecture.regler_interruption`,
+  `Modele._peut_continuer` : `LectureInterrompue`, l'état à moitié lu est jeté, le cache d'experts remis en ordre par
+  le `finally` de la lecture couche par couche), puis reprend au calme (0,5 s). Une requête qui COMMENCE par le socle
+  en préparation l'attend (il finit plus vite qu'elle ne le relirait).
+- **Instantané repris gardé (3a)** : une requête ne garde plus que la dernière frontière (plus le socle, et la
+  frontière d'avant un message vide) : la requête de correction du code n'évince plus l'instantané qu'elle a repris.
+  En econome, `scripts/test-prefixe.mjs` lit désormais autant qu'en rapide.
+- **Socle intermédiaire (3b)** : Lumen envoie `lumen_socle` (`agent/strata.ts`, `debutStable` : points de code du
+  message système avant « \nCe que tu sais de l'utilisateur ») ; le serveur (`Serveur.place_socle`) trouve ce début
+  dans le prompt rendu, en tire la place en jetons (le plus long début commun entre ses jetons et ceux du prompt), et
+  le générateur y garde un socle de plus (mémoire et disque).
+- **Fin de réponse (3d)** : l'état à la fin d'une réponse finie normalement est gardé (sans copie) jusqu'à la requête
+  suivante ; si celle-ci redonne la réponse jeton pour jeton, elle repart de là ; sinon il est libéré avant tout calcul
+  (aucun effet sur le pic de mémoire de la lecture). Lumen remplace la réflexion par ses notes (`lib/brouillon.ts`) :
+  cela ne sert que pour les réponses sans réflexion, ou dont la réflexion est rendue telle quelle.
+
+### 14.3 Mesures (Flash-Next IQ3_XXS, econome, tête MTP, vision ; 11/12/2026, sur secteur)
+
+Serveur lancé comme Lumen le lance (`--memoire econome`, `--contexte auto`), aucun autre modèle chargé, mode
+déterministe ; code d'origine (`git archive` de 2385957) puis nouveau code. Le Mac échangeait déjà 11 à 14 Go sur le
+disque (autres applications). Fichiers : `mesures/cache-flashnext-{avant,apres}-econome-20261211.json` et
+`mesures/rejouer-flashnext-{avant,apres}-econome-20261211.json`.
+
+**Reprise après un redémarrage** (`outils/mesure_opti.py cache`) : la vraie requête Agent + Web de Lumen, mémoire de
+l'utilisateur au bout des consignes (`lumen_socle`), une conversation d'agent qui grandit par résultats d'outils ; à
+chaque palier, au calme, un message (74 jetons neufs) est envoyé au moteur qui tourne (reprise en mémoire), puis le
+moteur est arrêté (SIGTERM, comme Lumen), le cache du disque remis tel qu'il était avant ce message, le moteur relancé
+et le MÊME message renvoyé. Lecture du prompt (journal du moteur) :
+
+| Conversation | Avant | Après | Sans aucun cache sur le disque |
+|---|---|---|---|
+| 5 000 jetons | 9,6 s (3 412 repris : le socle) | **2,6 s** (4 928 repris, relus en 0,12 s) | 25,6 s |
+| 10 000 jetons | 35,9 s | **2,6 s** (9 928 repris, 0,16 s) | 51,0 s |
+| 15 000 jetons | 63,1 s | **2,6 s** (14 928 repris, 0,19 s) | 78,0 s |
+| (même message, moteur qui tourne) | 2,5 / 2,4 / 2,5 s | 2,5 / 2,3 / 2,3 s | 2,5 / 2,4 / 2,3 s |
+
+(Dernière colonne : nouveau code, `LUMEN_CACHE_DISQUE=0` ; ce que coûtait une conversation après un redémarrage quand
+le socle lui-même manquait.)
+
+Textes : la réponse après redémarrage est **identique** à celle du moteur qui tournait, aux trois paliers (24 morceaux,
+mode déterministe) ; avant, elle différait (le prompt relu depuis le socle, découpé autrement).
+
+| Cache sur le disque | Valeur |
+|---|---|
+| Taille d'un état | socle (3 347 à 3 412 jetons) 0,22 Gio ; conversation 0,27 / 0,43 / 0,59 Gio à 5 000 / 10 000 / 15 000 jetons (≈ 36 Kio par jeton + 0,1 Gio d'états GDN) |
+| Écriture (en fond, au calme) | 0,04 à 0,13 s (0,6 Gio) |
+| Lecture | 0,10 à 0,19 s |
+| Arrêt (SIGTERM → fin du processus) | 0,3 à 0,7 s, dont 0,1 à 0,3 s d'écriture des états en attente (avant : 0,2 à 0,7 s) |
+| Dossier à la fin de la mesure | 2,4 Gio (2 socles, 4 états de conversation dont 2 jalons) |
+| Empreinte maximale relevée (toutes les 2 s) | 16,1 Gio (avant 16,4) ; depuis le lancement 14,0 Gio (avant 14,4) |
+
+Un piège de mesure : la première série « après » donnait 3,1 à 3,8 s pour le message au moteur qui tourne. Ce n'était
+pas le moteur : l'outil copiait juste avant tout le dossier du cache (1 à 2 Gio, pour le remettre après le
+redémarrage) ; une copie par clones APFS (`cp -c`) ne coûte rien. Une écriture d'état, elle, ne ralentit pas la requête
+suivante (essai dans le processus, 10 000 jetons : 1,0 à 1,2 s avant comme après une écriture de 0,6 Gio, F_NOCACHE ou
+non). Le même essai a trouvé un vrai défaut, corrigé : l'enveloppe `Qwen4Exp.exporter_etat` ne passait pas l'option
+`numpy=False`, et l'écrivain retombait sur une copie NumPy de tout l'état d'un coup.
+
+**Premier message d'une nouvelle conversation en mode Agent juste après le chargement**, socles du disque périmés
+(sources « modifiées » : `LUMEN_CACHE_SEL` ; ancien code : socles effacés) :
+
+| Envoyé | Avant | Après |
+|---|---|---|
+| tout de suite (« Prêt ») | 20,3 s | 20,0 s (il attend le socle en préparation : 17,1 s, puis 139 jetons) |
+| 60 s après le chargement | 19,4 s | **2,3 s** (socles préparés en fond : 3 347 jetons en 16,5 s, puis 3 412 repris du premier en 2,1 s) |
+
+**Requêtes de Lumen rejouées** (`scripts/test-prefixe.mjs` → `LUMEN_PREFIXE_CORPS`, puis `mesure_opti.py rejouer` :
+conversations A, B, E et C du test, dans l'ordre, `max_tokens` 1, 1 s entre deux requêtes) :
+
+| Requête | Avant | Après |
+|---|---|---|
+| Message qui suit une correction du code (préchauffage, puis message) | 11,1 s (4 255 repris) + 2,2 s | **2,1 s** (6 041 repris) + 2,2 s |
+| Nouvelle conversation après un souvenir retenu | 27,6 s (0 repris sur 5 202) | **3,2 s** (5 057 repris) |
+| Mémoire pleine, « continuer » : la coupe avance (étape 33 de C) | 49,1 s (0 repris) | **23,9 s** (5 057 repris) |
+| Sauts d'allègement (étapes 14, 18, 23, 29 de C) | 24,9 / 24,7 / 30,2 / 37,5 s | 24,1 / 25,4 / 30,4 / 36,7 s |
+| Lecture en tout : A (23 requêtes) / E / C (41 requêtes) | 123,1 / 27,6 / 390,8 s | 113,3 / 3,2 / 359,4 s |
+
+**Fin de réponse reprise** (étapes « libres » de `mesure_opti.py cache` : le modèle écrit son appel d'outil, renvoyé
+avec sa réflexion telle quelle, comme Lumen pour une réflexion courte) : 2 étapes sur 2 reprises à la fin de la
+réponse, 132 et 150 jetons de réponse non relus.
+
+`scripts/test-prefixe.mjs` (simulation du vrai générateur, econome) : 63 661 → 56 818 jetons lus pour ses 76 requêtes ;
+plus de différence entre econome et rapide.
+
+### 14.4 Ce qui reste
+
+- **Sauts d'allègement** : inchangés. Le point où l'historique change (l'ancien palier) tombe au milieu de la longue
+  lecture qui a suivi le saut précédent (de la fin des consignes jusqu'au bout), où aucun état n'est gardé ; les jalons
+  du disque n'existent qu'aux débuts de réponse. Il faudrait garder, pendant une longue lecture, les états récurrents
+  (GDN, PLE, tête MTP : ≈ 0,1 Gio) à quelques frontières, et les compléter par les caches d'attention de l'état final
+  (mêmes lignes) ; ou que Lumen envoie la place de ses paliers.
+- **Activer la Recherche Internet** change la liste des outils, écrite en tête du prompt : tout est relu (34,8 s dans le
+  rejeu). C'est le gabarit et l'ordre des outils (`src/lib/requete.ts`), pas le moteur.
+- **Premier message envoyé dès le chargement** : la préparation en fond n'aide pas (il l'attend) ; elle sert au message
+  suivant ou à un autre mode.
+- **Fin de réponse** : utile seulement si Lumen renvoie la réflexion telle quelle (notes de moins de 400 jetons pour une
+  étape, 1 500 pour une réponse : `lib/brouillon.ts`) ; une réflexion condensée change le rendu dès « <think> ».
+- Le chemin PC (ggml) n'exporte pas ses états : pas de cache sur le disque (désactivé proprement, comme avant).

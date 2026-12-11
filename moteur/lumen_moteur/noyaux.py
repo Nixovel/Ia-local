@@ -1060,3 +1060,255 @@ def experts_dequantifies(arene: mx.array, places: mx.array, disp: Disposition, d
             grid=(morceaux, lignes, n), threadgroup=(min(32, morceaux), 8, 1),
             output_shapes=[(n, lignes, colonnes)], output_dtypes=[dtype])[0]
     return sortie
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Lecture du prompt : experts calculés PAR TUILES (décembre 2026, branche opti-prefill ; docs/mlx-et-ssd.md § 13).
+#
+# Avant : moe_experts (un groupe SIMD par ligne et par PAIRE (jeton, expert)) décodait chaque expert une fois par jeton
+# qui le choisit : 500 jetons = 5 000 décodages d'experts par couche (4,5 s sur 48 couches pour Flash-Next IQ3_XXS),
+# et au-delà de 5 120 paires, la déquantification de l'union en float16 (3,9 Go écrits puis relus par couche).
+# Ici les paires sont triées par expert ; une « tuile » = un expert et jusqu'à BN de ses jetons. Un groupe de 128 fils
+# calcule BM lignes de la tuile : à chaque pas de BK colonnes, chaque fil décode UN morceau de 16 poids (le chargeur du
+# format, comme partout ailleurs) dans la mémoire du groupe, les jetons de la tuile y sont copiés, puis les 4 groupes
+# SIMD multiplient par matrices 8 × 8 (simdgroup_float8x8, float32 de bout en bout). Un expert est donc décodé une fois
+# par tuile au lieu d'une fois par jeton. Sommes dans un autre ordre que moe_experts : écarts de l'ordre de 1e-7.
+
+TUILE_SORTIES = 512                      # BM × BN : 8 blocs 8 × 8 de sortie, deux par groupe SIMD (4 groupes)
+TUILE_POIDS = 2048                       # BM × BK : un morceau de 16 poids par fil (128 fils) à chaque pas
+TUILE_BN = (8, 16, 32)                   # jetons par tuile possibles (largeur_tuile : 8 ou 16) ; BM = 512 / BN lignes,
+                                         # BK = 2048 / BM colonnes
+
+
+
+
+def forme_tuile(bn: int) -> tuple[int, int]:
+    """(BM, BK) pour BN jetons par tuile : BM·BN = TUILE_SORTIES, BM·BK = TUILE_POIDS."""
+    bm = TUILE_SORTIES // bn
+    return bm, TUILE_POIDS // bm
+
+
+# Disposition commune : 8 blocs de sortie (ib, jb), ib < BM/8 lignes, jb < BN/8 jetons ; le groupe SIMD sg en a deux,
+# rangés dans DEUX accumulateurs nommés (des tableaux de simdgroup_float8x8 finissaient en mémoire privée : 5 à 7 fois
+# plus lent). BN = 8 : blocs (2sg, 0) et (2sg + 1, 0) ; sinon (ib, jb0) et (ib, jb0 + 1), ib = sg / (BN/16).
+_TUILE_COMMUN = """
+    const uint tid = thread_index_in_threadgroup;
+    const uint sg = simdgroup_index_in_threadgroup;
+    const uint r0 = threadgroup_position_in_grid.y * BM;
+    const uint tuile = threadgroup_position_in_grid.z;
+    const uint place = uint(tuiles[3 * tuile]);
+    const uint p0 = uint(tuiles[3 * tuile + 1]);                  // première paire (triée) de la tuile
+    const uint np = uint(tuiles[3 * tuile + 2]);                  // paires de la tuile (≤ BN)
+    const uint ia = (BN == 8) ? 2 * sg : sg / (BN / 16);           // bloc de lignes du premier accumulateur
+    const uint ib = (BN == 8) ? 2 * sg + 1 : ia;                   // … du second
+    const uint ja = (BN == 8) ? 0 : 2 * (sg % (BN / 16));          // bloc de jetons du premier
+    const uint jb = (BN == 8) ? 0 : ja + 1;                        // … du second
+    const uint ligne = tid / (BK / 16), morceau = tid % (BK / 16);
+"""
+
+_SOURCE_TUILE_GU = _TUILE_COMMUN + """
+    threadgroup TT sa_g[BM * BK];
+    threadgroup TT sa_u[BM * BK];
+    threadgroup TT sb[BN * BK];
+    simdgroup_float8x8 g0 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f), g1 = g0, u0 = g0, u1 = g0;
+    const bool ligne_ok = r0 + ligne < F;
+    device const uchar* Wg = arene + size_t(place) * PLACE + DEBUT_G + size_t(r0 + ligne) * (D / POIDS_G * OCTETS_G);
+    device const uchar* Wu = arene + size_t(place) * PLACE + DEBUT_U + size_t(r0 + ligne) * (D / POIDS_U * OCTETS_U);
+    threadgroup TT* dg = sa_g + 16 * morceau * BM + ligne;      // tuile rangée colonne par colonne (k, puis
+    threadgroup TT* du = sa_u + 16 * morceau * BM + ligne;      // ligne) : fils voisins, bancs voisins
+    for (uint k0 = 0; k0 < D; k0 += BK) {
+        const uint c = k0 / 16 + morceau;
+        float q[16], a, b;
+        if (ligne_ok && 16 * c < D) {
+            charge_G(Wg, c, q, a, b);
+            for (int i = 0; i < 16; i++) dg[i * BM] = TT(a * q[i] + b);
+            charge_U(Wu, c, q, a, b);
+            for (int i = 0; i < 16; i++) du[i * BM] = TT(a * q[i] + b);
+        } else {
+            for (int i = 0; i < 16; i++) { dg[i * BM] = TT(0); du[i * BM] = TT(0); }
+        }
+        for (uint e = tid; e < BN * BK / 4; e += 128) {
+            const uint j = e / (BK / 4), m = e % (BK / 4);
+            float4 v = float4(0.0f);
+            if (j < np && k0 + 4 * m < D) v = ((device const float4*)(x + size_t(jetons[p0 + j]) * D + k0))[m];
+            ((threadgroup vec<TT, 4>*)sb)[e] = vec<TT, 4>(v);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint kk = 0; kk < BK; kk += 8) {
+            simdgroup_matrix<TT, 8, 8> ga, ua, xa, gb, ub, xb;
+            simdgroup_load(ga, sa_g + kk * BM + 8 * ia, BM, ulong2(0, 0), true);
+            simdgroup_load(ua, sa_u + kk * BM + 8 * ia, BM, ulong2(0, 0), true);
+            simdgroup_load(xa, sb + 8 * ja * BK + kk, BK, ulong2(0, 0), true);
+            if (BN == 8) {
+                simdgroup_load(gb, sa_g + kk * BM + 8 * ib, BM, ulong2(0, 0), true);
+                simdgroup_load(ub, sa_u + kk * BM + 8 * ib, BM, ulong2(0, 0), true);
+                simdgroup_multiply_accumulate(g0, ga, xa, g0);
+                simdgroup_multiply_accumulate(u0, ua, xa, u0);
+                simdgroup_multiply_accumulate(g1, gb, xa, g1);
+                simdgroup_multiply_accumulate(u1, ub, xa, u1);
+            } else {
+                simdgroup_load(xb, sb + 8 * jb * BK + kk, BK, ulong2(0, 0), true);
+                simdgroup_multiply_accumulate(g0, ga, xa, g0);
+                simdgroup_multiply_accumulate(u0, ua, xa, u0);
+                simdgroup_multiply_accumulate(g1, ga, xb, g1);
+                simdgroup_multiply_accumulate(u1, ua, xb, u1);
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    threadgroup float* sg_ = (threadgroup float*)sa_g;              // BM·BN floats tiennent dans BM·BK TT
+    threadgroup float* su_ = (threadgroup float*)sa_u;
+    simdgroup_store(g0, sg_ + 8 * ia * BN + 8 * ja, BN);
+    simdgroup_store(g1, sg_ + 8 * ib * BN + 8 * jb, BN);
+    simdgroup_store(u0, su_ + 8 * ia * BN + 8 * ja, BN);
+    simdgroup_store(u1, su_ + 8 * ib * BN + 8 * jb, BN);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint e = tid; e < BM * BN; e += 128) {
+        const uint j = e / BM, r = e % BM;
+        if (j < np && r0 + r < F) {
+            const float g = sg_[r * BN + j], u = su_[r * BN + j];
+            h[size_t(p0 + j) * F + r0 + r] = (g / (1.0f + metal::exp(-g))) * u;
+        }
+    }
+"""
+
+_SOURCE_TUILE_DOWN = _TUILE_COMMUN + """
+    threadgroup TT sa[BM * BK];
+    threadgroup TT sb[BN * BK];
+    simdgroup_float8x8 c0 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f), c1 = c0;
+    const bool ligne_ok = r0 + ligne < D;
+    device const uchar* W = arene + size_t(place) * PLACE + DEBUT_D + size_t(r0 + ligne) * (F / POIDS_D * OCTETS_D);
+    threadgroup TT* dw = sa + 16 * morceau * BM + ligne;        // colonne par colonne (voir gate + up)
+    for (uint k0 = 0; k0 < F; k0 += BK) {
+        float q[16], a, b;
+        if (ligne_ok && k0 + 16 * morceau < F) {
+            charge_D(W, k0 / 16 + morceau, q, a, b);
+            for (int i = 0; i < 16; i++) dw[i * BM] = TT(a * q[i] + b);
+        } else {
+            for (int i = 0; i < 16; i++) dw[i * BM] = TT(0);
+        }
+        for (uint e = tid; e < BN * BK / 4; e += 128) {
+            const uint j = e / (BK / 4), m = e % (BK / 4);
+            float4 v = float4(0.0f);
+            if (j < np && k0 + 4 * m < F) v = ((device const float4*)(h + size_t(p0 + j) * F + k0))[m];
+            ((threadgroup vec<TT, 4>*)sb)[e] = vec<TT, 4>(v);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint kk = 0; kk < BK; kk += 8) {
+            simdgroup_matrix<TT, 8, 8> wa, ha, wb, hb;
+            simdgroup_load(wa, sa + kk * BM + 8 * ia, BM, ulong2(0, 0), true);
+            simdgroup_load(ha, sb + 8 * ja * BK + kk, BK, ulong2(0, 0), true);
+            if (BN == 8) {
+                simdgroup_load(wb, sa + kk * BM + 8 * ib, BM, ulong2(0, 0), true);
+                simdgroup_multiply_accumulate(c0, wa, ha, c0);
+                simdgroup_multiply_accumulate(c1, wb, ha, c1);
+            } else {
+                simdgroup_load(hb, sb + 8 * jb * BK + kk, BK, ulong2(0, 0), true);
+                simdgroup_multiply_accumulate(c0, wa, ha, c0);
+                simdgroup_multiply_accumulate(c1, wa, hb, c1);
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    threadgroup float* sc_ = (threadgroup float*)sa;                 // BM·BN floats tiennent dans BM·BK TT
+    simdgroup_store(c0, sc_ + 8 * ia * BN + 8 * ja, BN);
+    simdgroup_store(c1, sc_ + 8 * ib * BN + 8 * jb, BN);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint e = tid; e < BM * BN; e += 128) {
+        const uint j = e / BM, r = e % BM;
+        if (j < np && r0 + r < D) yd[size_t(p0 + j) * D + r0 + r] = poids[p0 + j] * sc_[r * BN + j];
+    }
+"""
+
+# Somme des k sorties (déjà pondérées) de chaque jeton, lues à leur rang dans l'ordre trié des paires : y[t] = Σ_r
+# yd[inverse[t·k + r]] (sans recopier yd dans l'ordre des jetons : 420 Mo pour 4 096 jetons).
+_SOMME_PAIRES = mx.fast.metal_kernel(name="lumen_somme_paires", input_names=["yd", "inverse"], output_names=["y"],
+                                     source="""
+    const uint d = thread_position_in_grid.x;
+    const uint t = thread_position_in_grid.y;
+    if (d >= D) return;
+    float s = 0.0f;
+    for (uint r = 0; r < NK; r++) s += yd[size_t(inverse[t * NK + r]) * D + d];
+    y[size_t(t) * D + d] = s;
+""")
+
+_NOYAUX_TUILES: dict = {}
+
+
+def _noyaux_tuiles(formats: tuple[str, str, str]):
+    """Les deux noyaux par tuiles (gate + up + SwiGLU, puis down pondéré) pour ce trio de formats, compilés une fois."""
+    if formats not in _NOYAUX_TUILES:
+        g, u, d = formats
+        entete = _entete((g, "_G"), (u, "_U"), (d, "_D"))
+        nom = "_".join(f.lower() for f in formats)
+        gu = mx.fast.metal_kernel(name=f"lumen_tuiles_gu_{nom}", input_names=["x", "arene", "tuiles", "jetons"],
+                                  output_names=["h"], header=entete, source=_SOURCE_TUILE_GU)
+        down = mx.fast.metal_kernel(name=f"lumen_tuiles_down_{nom}", input_names=["h", "arene", "tuiles", "poids"],
+                                    output_names=["yd"], header=entete, source=_SOURCE_TUILE_DOWN)
+        _NOYAUX_TUILES[formats] = (gu, down)
+    return _NOYAUX_TUILES[formats]
+
+
+def tuiles_possibles(disp: Disposition) -> bool:
+    """Le noyau par tuiles sait-il calculer ces experts ? (chargeurs Metal des trois formats, lignes par pas de 16 poids,
+    largeurs multiples de 16)."""
+    return disp.sur_puce and disp.D % 16 == 0 and disp.F % 16 == 0
+
+
+def largeur_tuile(paires: int, experts: int) -> int:
+    """Jetons par tuile (BN) selon le nombre moyen de jetons par expert : peu de jetons par expert (petit segment de
+    prompt), des tuiles étroites (moins de calcul perdu sur des colonnes vides) ; beaucoup, des tuiles larges (chaque
+    expert décodé moins de fois)."""
+    moyenne = paires / max(1, experts)
+    # Mesuré (M5, vraie couche de Flash-Next IQ3_XXS, 512 experts) : BN = 8 le plus rapide jusqu'à ≈ 16 jetons par
+    # expert (500 jetons : 36,7 ms contre 44,9 en 16 et 88,8 en 32 ; 800 : 53,3 / 59,1 / 109), 16 au-delà (2 000 jetons,
+    # 39 par expert : 104,7 contre 116,4 en 8) ; 32 jamais (moins de groupes de fils en vol : 32 Kio de mémoire chacun)
+    return 8 if moyenne <= 32 else 16
+
+
+def preparer_tuiles(places: "np.ndarray", poids: "np.ndarray", bn: int | None = None) -> dict:
+    """Paires (jeton, expert) triées par place (stable : à place égale, ordre des jetons) et découpées en tuiles d'au plus
+    BN paires d'un même expert. places, poids : (T, k). Rend les tableaux NumPy pour moe_tuiles."""
+    import numpy as np
+
+    T, k = places.shape
+    plat = np.asarray(places, dtype=np.int64).reshape(-1)
+    ordre = np.argsort(plat, kind="stable")
+    tries = plat[ordre]
+    uniques, debuts, comptes = np.unique(tries, return_index=True, return_counts=True)
+    if bn is None:
+        bn = largeur_tuile(plat.size, uniques.size)
+    n_t = -(-comptes // bn)
+    rang = np.repeat(np.arange(uniques.size), n_t)
+    dans = np.arange(int(n_t.sum())) - np.repeat(np.cumsum(n_t) - n_t, n_t)            # tuile de l'expert : 0, 1…
+    tuiles = np.stack([uniques[rang], debuts[rang] + dans * bn, np.minimum(bn, comptes[rang] - dans * bn)], axis=1)
+    return {"bn": bn, "ordre": ordre, "tuiles": tuiles.astype(np.int32).reshape(-1), "n_tuiles": int(n_t.sum()),
+            "jetons": (ordre // k).astype(np.int32), "poids": np.asarray(poids, np.float32).reshape(-1)[ordre],
+            "inverse": np.argsort(ordre).astype(np.uint32), "T": T, "k": k}
+
+
+def moe_tuiles(x: mx.array, arene: mx.array, places, poids, disp: Disposition, bn: int | None = None,
+               demi: bool = False) -> mx.array:
+    """Experts routés de T jetons (lecture du prompt), par tuiles : x (T, D) float32 ; places, poids : (T, k) NumPy (place
+    de chaque expert choisi dans l'arène, poids du routeur) → (T, D) float32 = Σ_k poids·D_e(silu(G_e·x) ⊙ U_e·x),
+    comme moe_experts (sommes dans un autre ordre)."""
+    t = preparer_tuiles(places, poids, bn)
+    T, k, bn = t["T"], t["k"], t["bn"]
+    D, F = disp.D, disp.F
+    gu, down = _noyaux_tuiles(disp.formats)
+    bm, bk = forme_tuile(bn)
+    # demi : poids et jetons des tuiles en float16 (sommes en float32). Mesuré sur une vraie couche (M5) : pas plus
+    # rapide (4 096 jetons : 222 ms contre 202 en float32 ; 800 : 52 contre 52) et 4e-4 d'écart : float32 par défaut.
+    gabarit = [("D", D), ("F", F), ("PLACE", disp.place), ("DEBUT_G", disp.debuts[0]), ("DEBUT_U", disp.debuts[1]),
+               ("DEBUT_D", disp.debuts[2]), ("BM", bm), ("BK", bk), ("BN", bn),
+               ("TT", mx.float16 if demi else mx.float32)]
+    tuiles = mx.array(t["tuiles"])
+    P = T * k
+    h = gu(inputs=[x.astype(mx.float32), arene, tuiles, mx.array(t["jetons"])], template=gabarit,
+           grid=(128, -(-F // bm) * 1, t["n_tuiles"]), threadgroup=(128, 1, 1), output_shapes=[(P, F)],
+           output_dtypes=[mx.float32])[0]
+    yd = down(inputs=[h, arene, tuiles, mx.array(t["poids"])], template=gabarit,
+              grid=(128, -(-D // bm) * 1, t["n_tuiles"]), threadgroup=(128, 1, 1), output_shapes=[(P, D)],
+              output_dtypes=[mx.float32])[0]
+    return _SOMME_PAIRES(inputs=[yd, mx.array(t["inverse"])], template=[("D", D), ("NK", k)], grid=(D, T, 1),
+                         threadgroup=(256, 1, 1), output_shapes=[(T, D)], output_dtypes=[mx.float32])[0]

@@ -165,7 +165,11 @@ def moe(x: mx.array, p: dict, experts, l: int, anticipation=None, suivante: dict
         places = np.asarray(experts.places_de(l, union.tolist(), **froid), dtype=np.int32)[place]
         if predits:
             anticipation.lancer(l + 1, np.array(predits[0]))
-        y = _routes(x, experts, mx.array(places), mx.array(w), disp)
+        if not generation and disp is not None and noyaux.tuiles_possibles(disp):
+            # Segment de prompt : par tuiles (chaque expert décodé une fois pour ses jetons, noyaux.moe_tuiles)
+            y = noyaux.moe_tuiles(x, experts.arene, places, w, disp)
+        else:
+            y = _routes(x, experts, mx.array(places), mx.array(w), disp)
     else:
         poids = experts.charger(l, union.tolist(), **froid)
         y = _experts(x, poids, place, w)
@@ -255,6 +259,11 @@ def moe_couche_generique(x: mx.array, p: dict, experts, places: np.ndarray, disp
     if disp is not None and not disp.sur_puce:            # format sans chargeur Metal : repli NumPy (lent)
         pl = places[idx].astype(np.int32)
         return _routes_numpy(x, experts, pl, w, disp) + _partage(x, p), idx
+    if disp is not None and noyaux.tuiles_possibles(disp):
+        # Par tuiles (décembre 2026, noyaux.moe_tuiles) : chaque expert décodé une fois pour tous ses jetons, en float32
+        # (avant : une fois par jeton jusqu'à PAIRES_MAX paires, puis l'union déquantifiée en float16 : 3,9 Go écrits
+        # et relus par couche ; 4,5 à 8,8 s sur 48 couches pour 500 à 1 731 jetons de Flash-Next IQ3_XXS)
+        return noyaux.moe_tuiles(x, experts.arene, places[idx].astype(np.int32), w, disp) + _partage(x, p), idx
     if idx.size <= PAIRES_MAX:
         # Peu de jetons (≤ 512) : chaque paire lit son expert dans l'arène (≈ T × 20 Mo lus) ; moins cher que
         # déquantifier toute l'union (≈ 20 Mo écrits puis relus par expert), et calculé en float32.

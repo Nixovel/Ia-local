@@ -1,0 +1,702 @@
+{
+ "test": "cache",
+ "heure": "2026-12-11T22:23:21",
+ "memoire": "econome",
+ "moteur": "/Users/arthur/Documents/projet/Ia-local-cache/moteur",
+ "requetes": [
+  {
+   "genre": "neuf",
+   "palier": 0,
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 3853,
+   "repris": 0,
+   "lecture_s": 20.3,
+   "reponse": 3,
+   "jetons_s": 7.2,
+   "premier_mot_s": 20.31,
+   "total_s": 20.31,
+   "texte": "",
+   "reflexion": "The",
+   "appels": [],
+   "coupee": true,
+   "jetons_prompt": null,
+   "jetons_repris": null,
+   "jetons_sortie": null,
+   "neufs": 3853
+  },
+  {
+   "genre": "croissance",
+   "palier": 5000,
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 4933,
+   "repris": 3848,
+   "lecture_s": 6.8,
+   "reponse": 3,
+   "jetons_s": 7.1,
+   "mtp": [
+    1,
+    1
+   ],
+   "premier_mot_s": 6.83,
+   "total_s": 6.83,
+   "texte": "",
+   "reflexion": "I",
+   "appels": [],
+   "coupee": true,
+   "jetons_prompt": null,
+   "jetons_repris": null,
+   "jetons_sortie": null,
+   "neufs": 1085
+  },
+  {
+   "genre": "sonde en memoire",
+   "palier": 5000,
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 5002,
+   "repris": 4928,
+   "lecture_s": 2.5,
+   "reponse": 26,
+   "jetons_s": 9.3,
+   "mtp": [
+    13,
+    24
+   ],
+   "premier_mot_s": 2.48,
+   "total_s": 4.92,
+   "texte": "Ces pages sont une spécification technique (destinée à un moteur MLX) du fonctionnement interne du modèle Qwen",
+   "reflexion": "",
+   "appels": [],
+   "coupee": true,
+   "jetons_prompt": null,
+   "jetons_repris": null,
+   "jetons_sortie": null,
+   "neufs": 74
+  },
+  {
+   "genre": "sonde apres redemarrage",
+   "palier": 5000,
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 5002,
+   "repris": 4928,
+   "lecture_s": 2.6,
+   "premier_mot_s": 2.67,
+   "total_s": 5.31,
+   "texte": "Ces pages sont une spécification technique (destinée à un moteur MLX) du fonctionnement interne du modèle Qwen",
+   "reflexion": "",
+   "appels": [],
+   "coupee": true,
+   "jetons_prompt": null,
+   "jetons_repris": null,
+   "jetons_sortie": null,
+   "conversation_disque": {
+    "jetons": 4928,
+    "gio": 0.27,
+    "s": 0.12
+   },
+   "neufs": 74
+  },
+  {
+   "genre": "croissance",
+   "palier": 10000,
+   "arene": [],
+   "socle_disque": null,
+   "reponse": 28,
+   "jetons_s": 8.6,
+   "mtp": [
+    15,
+    28
+   ],
+   "prompt": 7640,
+   "repris": 4995,
+   "lecture_s": 14.5,
+   "premier_mot_s": 14.72,
+   "total_s": 14.72,
+   "texte": "",
+   "reflexion": "I",
+   "appels": [],
+   "coupee": true,
+   "jetons_prompt": null,
+   "jetons_repris": null,
+   "jetons_sortie": null,
+   "neufs": 2645
+  },
+  {
+   "genre": "croissance",
+   "palier": 10000,
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 9933,
+   "repris": 7635,
+   "lecture_s": 13.1,
+   "premier_mot_s": 13.13,
+   "total_s": 13.13,
+   "texte": "",
+   "reflexion": "The",
+   "appels": [],
+   "coupee": true,
+   "jetons_prompt": null,
+   "jetons_repris": null,
+   "jetons_sortie": null,
+   "neufs": 2298
+  },
+  {
+   "genre": "sonde en memoire",
+   "palier": 10000,
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 10002,
+   "repris": 9928,
+   "lecture_s": 2.3,
+   "premier_mot_s": 2.34,
+   "total_s": 4.53,
+   "texte": "Ces pages constituent une spécification technique détaillée (pour un moteur MLX) du fonctionnement interne du modèle Qwen",
+   "reflexion": "",
+   "appels": [],
+   "coupee": true,
+   "jetons_prompt": null,
+   "jetons_repris": null,
+   "jetons_sortie": null,
+   "neufs": 74
+  },
+  {
+   "genre": "sonde apres redemarrage",
+   "palier": 10000,
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 10002,
+   "repris": 9928,
+   "lecture_s": 2.6,
+   "premier_mot_s": 2.66,
+   "total_s": 4.97,
+   "texte": "Ces pages constituent une spécification technique détaillée (pour un moteur MLX) du fonctionnement interne du modèle Qwen",
+   "reflexion": "",
+   "appels": [],
+   "coupee": true,
+   "jetons_prompt": null,
+   "jetons_repris": null,
+   "jetons_sortie": null,
+   "conversation_disque": {
+    "jetons": 9928,
+    "gio": 0.43,
+    "s": 0.16
+   },
+   "neufs": 74
+  },
+  {
+   "genre": "croissance",
+   "palier": 15000,
+   "arene": [],
+   "socle_disque": null,
+   "reponse": 27,
+   "jetons_s": 9.8,
+   "mtp": [
+    18,
+    26
+   ],
+   "prompt": 12640,
+   "repris": 9995,
+   "lecture_s": 15.4,
+   "premier_mot_s": 15.46,
+   "total_s": 15.46,
+   "texte": "",
+   "reflexion": "The",
+   "appels": [],
+   "coupee": true,
+   "jetons_prompt": null,
+   "jetons_repris": null,
+   "jetons_sortie": null,
+   "neufs": 2645
+  },
+  {
+   "genre": "croissance",
+   "palier": 15000,
+   "arene": [],
+   "socle_disque": null,
+   "reponse": 3,
+   "jetons_s": 6.5,
+   "mtp": [
+    0,
+    1
+   ],
+   "prompt": 14933,
+   "repris": 12635,
+   "lecture_s": 13.9,
+   "premier_mot_s": 13.94,
+   "total_s": 13.94,
+   "texte": "",
+   "reflexion": "I",
+   "appels": [],
+   "coupee": true,
+   "jetons_prompt": null,
+   "jetons_repris": null,
+   "jetons_sortie": null,
+   "neufs": 2298
+  },
+  {
+   "genre": "sonde en memoire",
+   "palier": 15000,
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 15002,
+   "repris": 14928,
+   "lecture_s": 2.3,
+   "reponse": 24,
+   "jetons_s": 11.6,
+   "mtp": [
+    14,
+    18
+   ],
+   "premier_mot_s": 2.34,
+   "total_s": 4.33,
+   "texte": "Il s'agit d'une spécification technique interne (destinée à un moteur MLX) du modèle Qwen",
+   "reflexion": "",
+   "appels": [],
+   "coupee": false,
+   "jetons_prompt": 15002,
+   "jetons_repris": 14928,
+   "jetons_sortie": 24,
+   "neufs": 74
+  },
+  {
+   "genre": "sonde apres redemarrage",
+   "palier": 15000,
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 15002,
+   "repris": 14928,
+   "lecture_s": 2.6,
+   "reponse": 24,
+   "jetons_s": 11.9,
+   "mtp": [
+    14,
+    16
+   ],
+   "premier_mot_s": 2.66,
+   "total_s": 4.6,
+   "texte": "Il s'agit d'une spécification technique interne (destinée à un moteur MLX) du modèle Qwen",
+   "reflexion": "",
+   "appels": [],
+   "coupee": false,
+   "jetons_prompt": 15002,
+   "jetons_repris": 14928,
+   "jetons_sortie": 24,
+   "conversation_disque": {
+    "jetons": 14928,
+    "gio": 0.59,
+    "s": 0.19
+   },
+   "neufs": 74
+  },
+  {
+   "genre": "etape libre",
+   "palier": "-",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 15162,
+   "repris": 15025,
+   "lecture_s": 3.1,
+   "reponse": 125,
+   "jetons_s": 11.5,
+   "mtp": [
+    75,
+    86
+   ],
+   "premier_mot_s": 3.16,
+   "total_s": 13.9,
+   "texte": "",
+   "reflexion": "I need to fetch both doc-7 and doc-90 since the user asked for both in sequence — doc-7 from the earlier message and doc-90 from the latest one. Since these are independent fetches, I can run them in parallel.",
+   "appels": [
+    {
+     "index": 0,
+     "id": "c97139b59",
+     "type": "function",
+     "function": {
+      "name": "web_fetch",
+      "arguments": "{\"url\": \"https://exemple.org/lumen/doc-7\"}"
+     }
+    },
+    {
+     "index": 1,
+     "id": "eb8d0756d",
+     "type": "function",
+     "function": {
+      "name": "web_fetch",
+      "arguments": "{\"url\": \"https://exemple.org/lumen/doc-90\"}"
+     }
+    }
+   ],
+   "coupee": false,
+   "jetons_prompt": 15162,
+   "jetons_repris": 15025,
+   "jetons_sortie": 125,
+   "neufs": 137
+  },
+  {
+   "genre": "apres etape libre",
+   "palier": "-",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 15608,
+   "repris": 15287,
+   "lecture_s": 4.5,
+   "premier_mot_s": 4.49,
+   "total_s": 4.49,
+   "texte": "",
+   "reflexion": "I",
+   "appels": [],
+   "coupee": true,
+   "jetons_prompt": null,
+   "jetons_repris": null,
+   "jetons_sortie": null,
+   "neufs": 321
+  },
+  {
+   "genre": "etape libre",
+   "palier": "-",
+   "arene": [],
+   "socle_disque": null,
+   "reponse": 146,
+   "jetons_s": 10.5,
+   "mtp": [
+    77,
+    133
+   ],
+   "prompt": 15162,
+   "repris": 14928,
+   "lecture_s": 4.0,
+   "premier_mot_s": 3.97,
+   "total_s": 17.72,
+   "texte": "",
+   "reflexion": "The user previously said \"read the following pages too,\" but this time they're saying to read doc-91 without saying anything first. The previous message \"read the following pages too\" — I responded with only a one-sentence summary, but I didn't actually read the next page. Hmm, actually, in the previous turn the user said \"Lis aussi les pages suivantes.\" and then immediately followed with a one-sentence question. Now they're asking to read doc-91. Let's fetch doc-91.",
+   "appels": [
+    {
+     "index": 0,
+     "id": "c0a47e92a",
+     "type": "function",
+     "function": {
+      "name": "web_fetch",
+      "arguments": "{\"url\": \"https://exemple.org/lumen/doc-91\"}"
+     }
+    }
+   ],
+   "coupee": false,
+   "jetons_prompt": 15162,
+   "jetons_repris": 14928,
+   "jetons_sortie": 146,
+   "conversation_disque": {
+    "jetons": 14928,
+    "gio": 0.59,
+    "s": 0.14
+   },
+   "neufs": 234
+  },
+  {
+   "genre": "apres etape libre",
+   "palier": "-",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 15473,
+   "repris": 15308,
+   "lecture_s": 3.4,
+   "premier_mot_s": 3.4,
+   "total_s": 3.4,
+   "texte": "",
+   "reflexion": "The",
+   "appels": [],
+   "coupee": true,
+   "jetons_prompt": null,
+   "jetons_repris": null,
+   "jetons_sortie": null,
+   "neufs": 165
+  },
+  {
+   "genre": "premier message +0 s",
+   "palier": "-",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 3486,
+   "repris": 3347,
+   "lecture_s": 3.0,
+   "reponse": 53,
+   "jetons_s": 11.2,
+   "mtp": [
+    36,
+    47
+   ],
+   "premier_mot_s": 19.98,
+   "total_s": 24.35,
+   "texte": "",
+   "reflexion": "The user wants to list the files in their home folder and find the largest file. Let's list the directory.",
+   "appels": [
+    {
+     "index": 0,
+     "id": "05da0f827",
+     "type": "function",
+     "function": {
+      "name": "list_dir",
+      "arguments": "{\"path\": \"/Users/arthur\"}"
+     }
+    }
+   ],
+   "coupee": true,
+   "jetons_prompt": null,
+   "jetons_repris": null,
+   "jetons_sortie": null,
+   "neufs": 139
+  },
+  {
+   "genre": "premier message +60 s",
+   "palier": "-",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 3486,
+   "repris": 3412,
+   "lecture_s": 2.2,
+   "reponse": 53,
+   "jetons_s": 11.2,
+   "mtp": [
+    36,
+    47
+   ],
+   "premier_mot_s": 2.29,
+   "total_s": 6.65,
+   "texte": "",
+   "reflexion": "The user wants to list the files in their home folder and find the largest file. Let's list the directory.",
+   "appels": [
+    {
+     "index": 0,
+     "id": "21978c0f6",
+     "type": "function",
+     "function": {
+      "name": "list_dir",
+      "arguments": "{\"path\": \"/Users/arthur\"}"
+     }
+    }
+   ],
+   "coupee": true,
+   "jetons_prompt": null,
+   "jetons_repris": null,
+   "jetons_sortie": null,
+   "neufs": 74
+  }
+ ],
+ "resume": {
+  "interrompue": "",
+  "etapes_libres": [
+   {
+    "prompt": 15608,
+    "repris": 15287,
+    "neufs": 321,
+    "lecture_s": 4.5,
+    "reponse": 125,
+    "coupee": false,
+    "fin_reprise": true
+   },
+   {
+    "prompt": 15473,
+    "repris": 15308,
+    "neufs": 165,
+    "lecture_s": 3.4,
+    "reponse": 146,
+    "coupee": false,
+    "fin_reprise": true
+   }
+  ],
+  "paliers": [
+   {
+    "palier": 5000,
+    "prompt": 5002,
+    "memoire_lecture_s": 2.5,
+    "memoire_premier_mot_s": 2.48,
+    "redemarrage_lecture_s": 2.6,
+    "redemarrage_repris": 4928,
+    "redemarrage_premier_mot_s": 2.67,
+    "disque": {
+     "jetons": 4928,
+     "gio": 0.27,
+     "s": 0.12
+    },
+    "textes_identiques": true,
+    "texte_memoire": "Ces pages sont une spécification technique (destinée à un moteur MLX) du fonctionnement interne du modèle Qwen",
+    "texte_redemarrage": "Ces pages sont une spécification technique (destinée à un moteur MLX) du fonctionnement interne du modèle Qwen",
+    "ecritures": [
+     {
+      "genre": "socle",
+      "jetons": 3347,
+      "gio": 0.22,
+      "s": 0.07,
+      "disque_s": 0.06
+     },
+     {
+      "genre": "socle",
+      "jetons": 3412,
+      "gio": 0.22,
+      "s": 0.06,
+      "disque_s": 0.04
+     },
+     {
+      "genre": "conversation",
+      "jetons": 4928,
+      "gio": 0.27,
+      "s": 0.07,
+      "disque_s": 0.05
+     }
+    ],
+    "cache_octets": 763396120,
+    "chargement_s": 6.1,
+    "arret_s": 0.55,
+    "ecrits_a_l_arret": 1,
+    "ecriture_a_l_arret_s": 0.1,
+    "ligne": "arrêt : 1 état(s) écrit(s) sur le disque en 0.1 s (1 en attente)"
+   },
+   {
+    "palier": 10000,
+    "prompt": 10002,
+    "memoire_lecture_s": 2.3,
+    "memoire_premier_mot_s": 2.34,
+    "redemarrage_lecture_s": 2.6,
+    "redemarrage_repris": 9928,
+    "redemarrage_premier_mot_s": 2.66,
+    "disque": {
+     "jetons": 9928,
+     "gio": 0.43,
+     "s": 0.16
+    },
+    "textes_identiques": true,
+    "texte_memoire": "Ces pages constituent une spécification technique détaillée (pour un moteur MLX) du fonctionnement interne du modèle Qwen",
+    "texte_redemarrage": "Ces pages constituent une spécification technique détaillée (pour un moteur MLX) du fonctionnement interne du modèle Qwen",
+    "ecritures": [
+     {
+      "genre": "conversation",
+      "jetons": 9928,
+      "gio": 0.43,
+      "s": 0.1,
+      "disque_s": 0.06
+     }
+    ],
+    "cache_octets": 1227980832,
+    "chargement_s": 6.0,
+    "arret_s": 0.43,
+    "ecrits_a_l_arret": 1,
+    "ecriture_a_l_arret_s": 0.1,
+    "ligne": "arrêt : 1 état(s) écrit(s) sur le disque en 0.1 s (1 en attente)"
+   },
+   {
+    "palier": 15000,
+    "prompt": 15002,
+    "memoire_lecture_s": 2.3,
+    "memoire_premier_mot_s": 2.34,
+    "redemarrage_lecture_s": 2.6,
+    "redemarrage_repris": 14928,
+    "redemarrage_premier_mot_s": 2.66,
+    "disque": {
+     "jetons": 14928,
+     "gio": 0.59,
+     "s": 0.19
+    },
+    "textes_identiques": true,
+    "texte_memoire": "Il s'agit d'une spécification technique interne (destinée à un moteur MLX) du modèle Qwen",
+    "texte_redemarrage": "Il s'agit d'une spécification technique interne (destinée à un moteur MLX) du modèle Qwen",
+    "ecritures": [
+     {
+      "genre": "conversation",
+      "jetons": 14928,
+      "gio": 0.59,
+      "s": 0.13,
+      "disque_s": 0.08
+     }
+    ],
+    "cache_octets": 1866383400,
+    "chargement_s": 6.0,
+    "arret_s": 0.67,
+    "ecrits_a_l_arret": 1,
+    "ecriture_a_l_arret_s": 0.1,
+    "ligne": "arrêt : 1 état(s) écrit(s) sur le disque en 0.1 s (1 en attente)"
+   }
+  ],
+  "premier_message": [
+   {
+    "delai_s": 0,
+    "prompt": 3486,
+    "repris": 3347,
+    "lecture_s": 3.0,
+    "premier_mot_s": 19.98,
+    "chargement_s": 6.1,
+    "preparation": [
+     "socle préparé en fond : 3347 jetons en 17.1 s"
+    ]
+   },
+   {
+    "delai_s": 60,
+    "prompt": 3486,
+    "repris": 3412,
+    "lecture_s": 2.2,
+    "premier_mot_s": 2.29,
+    "chargement_s": 5.0,
+    "preparation": [
+     "socle préparé en fond : 3347 jetons en 17.1 s",
+     "socle préparé en fond : 3347 jetons en 16.5 s",
+     "socle préparé en fond : 3412 jetons en 2.1 s (repris de 3347)"
+    ]
+   }
+  ],
+  "props": {
+   "lumen_contexte": {
+    "contexte": 49152,
+    "plafond": 16275046336,
+    "place": 5570561572,
+    "par_jeton": 34944,
+    "raison": "plafond econome 15.2 Gio (ce que prenait déjà l'ancien moteur à 32768 jetons)",
+    "empreinte_depart_gio": 12.31
+   },
+   "lumen_memoire": "econome",
+   "lumen_cache_disque": {
+    "dossier": "/private/tmp/claude-501/s/624218606483/scratchpad/etat-apres3/moteur/instantanes",
+    "fichiers": 6,
+    "octets": 2551382064,
+    "par_genre": {
+     "socle": {
+      "fichiers": 2,
+      "octets": 473268240,
+      "limite": [
+       8,
+       2147483648
+      ]
+     },
+     "conversation": {
+      "fichiers": 4,
+      "octets": 2078113824,
+      "limite": [
+       24,
+       8589934592
+      ]
+     }
+    },
+    "lus": 0,
+    "octets_lus": 0,
+    "temps_lecture_s": 0.0,
+    "ecrits": 2,
+    "octets_ecrits": 473268240,
+    "temps_ecriture_s": 0.06,
+    "en_attente": [],
+    "valides": 2
+   }
+  },
+  "dernier_arret": {
+   "arret_s": 0.69,
+   "ecrits_a_l_arret": 0,
+   "ecriture_a_l_arret_s": 0.0,
+   "ligne": ""
+  },
+  "cache_octets_fin": 2551382064,
+  "empreinte_fin_gio": 13.59,
+  "empreinte_max_relevee_gio": 16.14,
+  "empreinte_max_depuis_lancement_gio": 13.95,
+  "echange_debut_mio": 12323,
+  "echange_max_mio": 12323
+ }
+}

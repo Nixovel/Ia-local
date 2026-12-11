@@ -313,6 +313,19 @@ function contenuAvecImages(msg: MessageApi): string | Obj[] {
  * Requête de l'interface → requête OpenAI pour le processus qui sert `id` (le modèle lui-même, ou celui qu'un alias double) ;
  * `connu` : ce qu'on sait du modèle demandé (ses réglages par défaut et sa consigne, voir l'en-tête).
  */
+/**
+ * Socle intermédiaire (moteur de Lumen, « lumen_socle » de moteur/lumen_moteur/serveur.py) : le début STABLE des
+ * consignes, jusqu'à la liste des souvenirs de l'utilisateur (src/lib/memoire.ts, rendre : « Ce que tu sais de
+ * l'utilisateur » en début de ligne), en points de code. Le moteur y garde un état, en mémoire et sur le disque : un
+ * souvenir retenu ne fait plus relire les consignes et les outils d'une nouvelle conversation (4 749 jetons).
+ */
+export const TETE_SOUVENIRS = "\nCe que tu sais de l'utilisateur"
+export function debutStable(system: unknown): number | undefined {
+  if (typeof system !== 'string') return undefined
+  const i = system.indexOf(TETE_SOUVENIRS)
+  return i > 0 ? Array.from(system.slice(0, i)).length : undefined
+}
+
 /** Plafond de réflexion demandé, nettoyé : 64 à 65 536 jetons, phrase de fin de 400 caractères au plus. */
 function plafondReflexion(v: RequeteApi['lumen_reflexion']): Obj {
   const max = Number(v?.max)
@@ -439,6 +452,7 @@ export function toOpenAI(id: string, body: RequeteApi, connu: Connu | null = nul
     else if (lumen && niveaux) kwargs.reasoning_effort = 'medium'
   }
   const streaming = body.stream !== false
+  const socle = lumen && messages[0]?.role === 'system' ? debutStable(messages[0].content) : undefined
   return {
     model: id,
     messages,
@@ -454,6 +468,8 @@ export function toOpenAI(id: string, body: RequeteApi, connu: Connu | null = nul
     ...(body.tools?.length ? { tools: body.tools } : {}),
     // Plafond de réflexion : moteur de Lumen seulement (un autre serveur pourrait refuser ces champs)
     ...(lumen && body.think !== false ? plafondReflexion(body.lumen_reflexion) : {}),
+    // Moteur de Lumen seulement : place du socle intermédiaire (voir debutStable)
+    ...(socle ? { lumen_socle: socle } : {}),
     chat_template_kwargs: kwargs,
   }
 }

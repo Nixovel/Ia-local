@@ -190,12 +190,11 @@ class TestSocles(unittest.TestCase):
     def test_socle_sur_le_disque(self):
         with tempfile.TemporaryDirectory() as d:
             g = GenerateurLumen(self.m, "faux", debut_reponse=DEBUT, journal=lambda *a: None, dossier_instantanes=d)
-            g._signature = None
             with tempfile.NamedTemporaryFile(suffix=".gguf") as f:
                 self.m.chemin = g.chemin_modele = f.name
                 tout(g, conversation(10))
-                g._ecriture.join()
-                fichiers = list(Path(d).glob("socle-*.npz"))
+                g.fermer()                               # l'écriture (au calme, en fond) finie à l'arrêt
+                fichiers = list(Path(d).glob("socle-*.etat"))
                 self.assertEqual(len(fichiers), 1)
                 # un autre démarrage : nouveau générateur, rien en mémoire, le socle relu sur le disque
                 neuf = GenerateurLumen(self.m, "faux", debut_reponse=DEBUT, journal=lambda *a: None,
@@ -214,13 +213,16 @@ class TestSocles(unittest.TestCase):
                 # fichier d'un autre modèle (signature différente) : ignoré
                 self.m.signature_etat = lambda: "faux-2"
                 encore = GenerateurLumen(self.m, "faux", debut_reponse=DEBUT, journal=lambda *a: None,
-                                         dossier_instantanes=d)
+                                         dossier_instantanes=d, cache={"preparer": 0})
                 tout(encore, conversation(30))
                 self.assertEqual(encore.reutilises, 0)
+                for x in (g, neuf, autre, encore):
+                    x.fermer()
 
     def test_sans_dossier_rien_sur_le_disque(self):
         tout(self.g, conversation(10))
-        self.assertIsNone(self.g._ecriture)
+        self.assertIsNone(self.g._ecrivain)
+        self.assertIsNone(self.g.etat_cache_disque())
 
 
 AVEC_MLX = importlib.util.find_spec("mlx") is not None
@@ -256,6 +258,19 @@ class TestEtatQwen4ExpSurDisque(unittest.TestCase):
             np.testing.assert_array_equal(a, b)
             for t in (5, 6, 7):
                 np.testing.assert_array_equal(np.array(m.avancer([t], e)), np.array(m.avancer([t], relu)))
+            # Par le fichier du cache sur le disque (cache_disque.py) : tableaux MLX convertis un par un, comme le
+            # fil d'écriture du générateur, relus, importés : mêmes logits que l'état d'origine
+            from lumen_moteur.cache_disque import CacheDisque
+            c = CacheDisque(Path(d.name) / "etats", journal=lambda *x: None)
+            t, meta = m.exporter_etat(e, numpy=False)
+            self.assertTrue(all(isinstance(v, mx.array) for v in t.values()))
+            entree = c.ecrire("conversation", "s", "m", e.ids, t, meta, materialiser=lambda v: np.array(v))
+            lus, meta2 = c.lire(CacheDisque(Path(d.name) / "etats").entrees()[0])
+            disque = m.importer_etat(lus, meta2)
+            disque.ids = list(e.ids)
+            self.assertEqual(entree.longueur, len(e.ids))
+            for t2 in (8, 9):
+                np.testing.assert_array_equal(np.array(m.avancer([t2], e)), np.array(m.avancer([t2], disque)))
         finally:
             qsa.BLOCS_MAX = ancien
             m.experts.fermer()

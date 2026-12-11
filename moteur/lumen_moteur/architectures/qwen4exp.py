@@ -211,6 +211,21 @@ class Qwen4Exp(Architecture):
             return self.modele.avancer(ids, etat, tous_les_logits, images=self._verifier_images(images))
         return self.modele.avancer(ids, etat, tous_les_logits)
 
+    def regler_interruption(self, interrompre) -> bool:
+        """Lecture de fond interrompue entre deux couches (generateur.py : socles préparés au démarrage)."""
+        if not hasattr(self.modele, "interrompre"):                    # un Modele enveloppé par les tests
+            return False
+        self.modele.interrompre = interrompre
+        return True
+
+    points_en_une_passe = True                   # avancer_points : un segment lu d'un trait (modele.Modele.avancer_points)
+
+    def avancer_points(self, ids: Sequence[int], etat: Etat, points: Sequence[int]):
+        lire = getattr(self.modele, "avancer_points", None)                # un Modele enveloppé par les tests : coupée
+        if not callable(lire):
+            return super().avancer_points(ids, etat, points)
+        return lire([int(i) for i in ids], etat, [int(c) for c in points])
+
     def _verifier_images(self, images) -> list[tuple]:
         """Les ImageEncodee du prompt, vérifiées (qwen35.verifier_images) ; refus clair sans projecteur branché, ou si
         la M-RoPE de l'en-tête n'est pas celle que blocs/qsa.py calcule ([11, 11, 10, 0], 64 dimensions)."""
@@ -288,8 +303,8 @@ class Qwen4Exp(Architecture):
     def signature_etat(self) -> str:
         return self.modele.signature_etat()
 
-    def exporter_etat(self, etat: Etat) -> tuple[dict, dict]:
-        return self.modele.exporter_etat(etat)
+    def exporter_etat(self, etat: Etat, numpy: bool = True) -> tuple[dict, dict]:
+        return self.modele.exporter_etat(etat, numpy=numpy)
 
     def importer_etat(self, tableaux: dict, meta: dict) -> Etat:
         return self.modele.importer_etat(tableaux, meta)

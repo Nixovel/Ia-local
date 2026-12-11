@@ -1,0 +1,702 @@
+{
+ "test": "rejouer",
+ "heure": "2026-12-11T22:04:56",
+ "memoire": "econome",
+ "moteur": "/Users/arthur/Documents/projet/Ia-local-cache/moteur",
+ "requetes": [
+  {
+   "id": "A/préchauffage « Travaille dans ~/projet  »",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 4265,
+   "repris": 0,
+   "lecture_s": 21.0,
+   "total_s": 21.04,
+   "neufs": 4265
+  },
+  {
+   "id": "A/message « Travaille dans ~/projet  »",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 4331,
+   "repris": 4255,
+   "lecture_s": 2.2,
+   "total_s": 2.23,
+   "neufs": 76
+  },
+  {
+   "id": "A/étape set_working_dir (dossier changé)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 5448,
+   "repris": 4326,
+   "lecture_s": 7.1,
+   "total_s": 7.1,
+   "neufs": 1122
+  },
+  {
+   "id": "A/étape write_file",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 5566,
+   "repris": 5443,
+   "lecture_s": 2.9,
+   "total_s": 2.91,
+   "neufs": 123
+  },
+  {
+   "id": "A/relance cachée (annonce sans action)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 5690,
+   "repris": 5561,
+   "lecture_s": 2.6,
+   "total_s": 2.57,
+   "neufs": 129
+  },
+  {
+   "id": "A/étape run_command + message écrit pendant le travail",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 5944,
+   "repris": 5685,
+   "lecture_s": 4.1,
+   "total_s": 4.1,
+   "neufs": 259
+  },
+  {
+   "id": "B/premier message (sans préchauffage)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 4321,
+   "repris": 4255,
+   "lecture_s": 2.1,
+   "total_s": 2.15,
+   "neufs": 66
+  },
+  {
+   "id": "A/préchauffage « Ajoute une fonction salu »",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 5980,
+   "repris": 5939,
+   "lecture_s": 1.5,
+   "total_s": 1.51,
+   "neufs": 41
+  },
+  {
+   "id": "A/message « Ajoute une fonction salu »",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 6046,
+   "repris": 5970,
+   "lecture_s": 2.7,
+   "total_s": 2.71,
+   "neufs": 76
+  },
+  {
+   "id": "A/correction du code",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 6255,
+   "repris": 6041,
+   "lecture_s": 3.6,
+   "total_s": 3.64,
+   "neufs": 214
+  },
+  {
+   "id": "A/préchauffage « Merci, parfait. »",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 6128,
+   "repris": 6041,
+   "lecture_s": 2.1,
+   "total_s": 2.16,
+   "neufs": 87
+  },
+  {
+   "id": "A/message après la correction",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 6180,
+   "repris": 6116,
+   "lecture_s": 2.2,
+   "total_s": 2.2,
+   "neufs": 64
+  },
+  {
+   "id": "A/préchauffage « Cherche sur internet la  »",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 7050,
+   "repris": 0,
+   "lecture_s": 34.8,
+   "total_s": 34.86,
+   "neufs": 7050
+  },
+  {
+   "id": "A/message Web (après le préchauffage)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 7107,
+   "repris": 7040,
+   "lecture_s": 2.3,
+   "total_s": 2.28,
+   "neufs": 67
+  },
+  {
+   "id": "A/étape web_search",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 7619,
+   "repris": 7102,
+   "lecture_s": 4.5,
+   "total_s": 4.48,
+   "neufs": 517
+  },
+  {
+   "id": "A/préchauffage « Retiens que je préfère l »",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 7654,
+   "repris": 7614,
+   "lecture_s": 1.5,
+   "total_s": 1.49,
+   "neufs": 40
+  },
+  {
+   "id": "A/message « Retiens que je préfère l »",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 7712,
+   "repris": 7642,
+   "lecture_s": 2.5,
+   "total_s": 2.46,
+   "neufs": 70
+  },
+  {
+   "id": "A/étape remember",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 7773,
+   "repris": 7705,
+   "lecture_s": 1.9,
+   "total_s": 1.93,
+   "neufs": 68
+  },
+  {
+   "id": "A/préchauffage « Bien. Et quelle heure es »",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 7792,
+   "repris": 7766,
+   "lecture_s": 1.1,
+   "total_s": 1.07,
+   "neufs": 26
+  },
+  {
+   "id": "A/message après un souvenir retenu",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 7849,
+   "repris": 7780,
+   "lecture_s": 2.4,
+   "total_s": 2.38,
+   "neufs": 69
+  },
+  {
+   "id": "A/préchauffage « Dessine-moi un logo de c »",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 7873,
+   "repris": 7842,
+   "lecture_s": 1.3,
+   "total_s": 1.29,
+   "neufs": 31
+  },
+  {
+   "id": "A/demande d’image",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 8222,
+   "repris": 7861,
+   "lecture_s": 4.7,
+   "total_s": 4.72,
+   "neufs": 361
+  },
+  {
+   "id": "A/préchauffage « Super, merci ! »",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 8294,
+   "repris": 8215,
+   "lecture_s": 2.2,
+   "total_s": 2.18,
+   "neufs": 79
+  },
+  {
+   "id": "A/message après l’image",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 8345,
+   "repris": 8282,
+   "lecture_s": 2.1,
+   "total_s": 2.15,
+   "neufs": 63
+  },
+  {
+   "id": "E/premier message (souvenirs changés)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 5202,
+   "repris": 5057,
+   "lecture_s": 3.2,
+   "total_s": 3.18,
+   "neufs": 145
+  },
+  {
+   "id": "C/message « Analyse les journaux du  »",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 5237,
+   "repris": 5136,
+   "lecture_s": 2.7,
+   "total_s": 2.67,
+   "neufs": 101
+  },
+  {
+   "id": "C/étape 1 (journal 0)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 5908,
+   "repris": 5232,
+   "lecture_s": 5.0,
+   "total_s": 5.02,
+   "neufs": 676
+  },
+  {
+   "id": "C/étape 2 (journal 1)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 6579,
+   "repris": 5903,
+   "lecture_s": 5.0,
+   "total_s": 5.04,
+   "neufs": 676
+  },
+  {
+   "id": "C/étape 3 (journal 2)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 7250,
+   "repris": 6574,
+   "lecture_s": 5.0,
+   "total_s": 4.99,
+   "neufs": 676
+  },
+  {
+   "id": "C/étape 4 (journal 3)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 7921,
+   "repris": 7245,
+   "lecture_s": 5.3,
+   "total_s": 5.31,
+   "neufs": 676
+  },
+  {
+   "id": "C/étape 5 (journal 4)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 8592,
+   "repris": 7916,
+   "lecture_s": 5.4,
+   "total_s": 5.42,
+   "neufs": 676
+  },
+  {
+   "id": "C/étape 6 (journal 5)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 9263,
+   "repris": 8587,
+   "lecture_s": 5.4,
+   "total_s": 5.41,
+   "neufs": 676
+  },
+  {
+   "id": "C/étape 7 (journal 6)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 9934,
+   "repris": 9258,
+   "lecture_s": 5.8,
+   "total_s": 5.82,
+   "neufs": 676
+  },
+  {
+   "id": "C/étape 8 (journal 7)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 10605,
+   "repris": 9929,
+   "lecture_s": 5.6,
+   "total_s": 5.66,
+   "neufs": 676
+  },
+  {
+   "id": "C/étape 9 (journal 8)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 11276,
+   "repris": 10600,
+   "lecture_s": 5.6,
+   "total_s": 5.6,
+   "neufs": 676
+  },
+  {
+   "id": "C/étape 10 (journal 9)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 11947,
+   "repris": 11271,
+   "lecture_s": 5.5,
+   "total_s": 5.54,
+   "neufs": 676
+  },
+  {
+   "id": "C/étape 11 (journal 10)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 12620,
+   "repris": 11942,
+   "lecture_s": 5.8,
+   "total_s": 5.84,
+   "neufs": 678
+  },
+  {
+   "id": "C/étape 12 (journal 11)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 13293,
+   "repris": 12615,
+   "lecture_s": 5.7,
+   "total_s": 5.74,
+   "neufs": 678
+  },
+  {
+   "id": "C/étape 13 (journal 12)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 13966,
+   "repris": 13288,
+   "lecture_s": 5.8,
+   "total_s": 5.84,
+   "neufs": 678
+  },
+  {
+   "id": "C/étape 14 (journal 13)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 9677,
+   "repris": 5136,
+   "lecture_s": 24.1,
+   "total_s": 24.16,
+   "neufs": 4541
+  },
+  {
+   "id": "C/étape 15 (journal 14)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 10350,
+   "repris": 9672,
+   "lecture_s": 5.6,
+   "total_s": 5.59,
+   "neufs": 678
+  },
+  {
+   "id": "C/étape 16 (journal 15)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 11023,
+   "repris": 10345,
+   "lecture_s": 5.8,
+   "total_s": 5.78,
+   "neufs": 678
+  },
+  {
+   "id": "C/étape 17 (journal 16)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 11696,
+   "repris": 11018,
+   "lecture_s": 6.4,
+   "total_s": 6.38,
+   "neufs": 678
+  },
+  {
+   "id": "C/étape 18 (journal 17)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 9648,
+   "repris": 5136,
+   "lecture_s": 25.4,
+   "total_s": 25.42,
+   "neufs": 4512
+  },
+  {
+   "id": "C/étape 19 (journal 18)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 10312,
+   "repris": 9643,
+   "lecture_s": 5.8,
+   "total_s": 5.78,
+   "neufs": 669
+  },
+  {
+   "id": "C/étape 20 (journal 19)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 10976,
+   "repris": 10307,
+   "lecture_s": 5.9,
+   "total_s": 5.93,
+   "neufs": 669
+  },
+  {
+   "id": "C/étape 21 (journal 20)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 11640,
+   "repris": 10971,
+   "lecture_s": 5.9,
+   "total_s": 5.9,
+   "neufs": 669
+  },
+  {
+   "id": "C/étape 22 (journal 21)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 12304,
+   "repris": 11635,
+   "lecture_s": 6.0,
+   "total_s": 5.99,
+   "neufs": 669
+  },
+  {
+   "id": "C/étape 23 (journal 22)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 10753,
+   "repris": 5136,
+   "lecture_s": 30.4,
+   "total_s": 30.38,
+   "neufs": 5617
+  },
+  {
+   "id": "C/étape 24 (journal 23)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 11417,
+   "repris": 10748,
+   "lecture_s": 7.7,
+   "total_s": 7.72,
+   "neufs": 669
+  },
+  {
+   "id": "C/étape 25 (journal 24)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 12081,
+   "repris": 11412,
+   "lecture_s": 6.4,
+   "total_s": 6.47,
+   "neufs": 669
+  },
+  {
+   "id": "C/étape 26 (journal 25)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 12745,
+   "repris": 12076,
+   "lecture_s": 6.1,
+   "total_s": 6.12,
+   "neufs": 669
+  },
+  {
+   "id": "C/étape 27 (journal 26)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 13409,
+   "repris": 12740,
+   "lecture_s": 6.1,
+   "total_s": 6.09,
+   "neufs": 669
+  },
+  {
+   "id": "C/étape 28 (journal 27)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 14073,
+   "repris": 13404,
+   "lecture_s": 5.9,
+   "total_s": 5.88,
+   "neufs": 669
+  },
+  {
+   "id": "C/étape 29 (journal 28)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 12079,
+   "repris": 5136,
+   "lecture_s": 36.7,
+   "total_s": 36.74,
+   "neufs": 6943
+  },
+  {
+   "id": "C/étape 30 (journal 29)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 12743,
+   "repris": 12074,
+   "lecture_s": 5.6,
+   "total_s": 5.59,
+   "neufs": 669
+  },
+  {
+   "id": "C/étape 31 (journal 30)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 13407,
+   "repris": 12738,
+   "lecture_s": 5.8,
+   "total_s": 5.82,
+   "neufs": 669
+  },
+  {
+   "id": "C/étape 32 (journal 31)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 14071,
+   "repris": 13402,
+   "lecture_s": 7.3,
+   "total_s": 7.28,
+   "neufs": 669
+  },
+  {
+   "id": "C/étape 33 (journal 32)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 9303,
+   "repris": 5057,
+   "lecture_s": 23.9,
+   "total_s": 23.91,
+   "neufs": 4246
+  },
+  {
+   "id": "C/étape 34 (journal 33)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 9976,
+   "repris": 9298,
+   "lecture_s": 6.1,
+   "total_s": 6.11,
+   "neufs": 678
+  },
+  {
+   "id": "C/étape 35 (journal 34)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 7284,
+   "repris": 5164,
+   "lecture_s": 12.7,
+   "total_s": 12.69,
+   "neufs": 2120
+  },
+  {
+   "id": "C/étape 36 (journal 35)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 7957,
+   "repris": 7279,
+   "lecture_s": 5.4,
+   "total_s": 5.46,
+   "neufs": 678
+  },
+  {
+   "id": "C/étape 37 (journal 36)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 8630,
+   "repris": 7952,
+   "lecture_s": 5.5,
+   "total_s": 5.5,
+   "neufs": 678
+  },
+  {
+   "id": "C/étape 38 (journal 37)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 9303,
+   "repris": 8625,
+   "lecture_s": 5.6,
+   "total_s": 5.63,
+   "neufs": 678
+  },
+  {
+   "id": "C/étape 39 (journal 38)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 9976,
+   "repris": 9298,
+   "lecture_s": 5.6,
+   "total_s": 5.62,
+   "neufs": 678
+  },
+  {
+   "id": "C/étape 40 (journal 39)",
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 7284,
+   "repris": 5164,
+   "lecture_s": 12.1,
+   "total_s": 12.15,
+   "neufs": 2120
+  }
+ ],
+ "resume": {
+  "interrompue": "",
+  "A": {
+   "requetes": 23,
+   "neufs": 14897,
+   "lecture_s": 113.3
+  },
+  "B": {
+   "requetes": 1,
+   "neufs": 66,
+   "lecture_s": 2.1
+  },
+  "E": {
+   "requetes": 1,
+   "neufs": 145,
+   "lecture_s": 3.2
+  },
+  "C": {
+   "requetes": 41,
+   "neufs": 52446,
+   "lecture_s": 359.4
+  },
+  "empreinte_fin_gio": 14.14,
+  "empreinte_max_relevee_gio": 17.71,
+  "empreinte_max_depuis_lancement_gio": 18.09,
+  "echange_debut_mio": 11965,
+  "echange_max_mio": 14334,
+  "arret": {
+   "arret_s": 0.55,
+   "ecrits_a_l_arret": 1,
+   "ecriture_a_l_arret_s": 0.1,
+   "ligne": "arrêt : 1 état(s) écrit(s) sur le disque en 0.1 s (1 en attente)"
+  }
+ }
+}

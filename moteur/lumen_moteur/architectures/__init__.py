@@ -49,6 +49,12 @@ MODULES: dict[str, str] = {
 }
 
 
+class LectureInterrompue(Exception):
+    """Une lecture de fond (socle préparé au démarrage, generateur.py) cède la place à une vraie requête : levée entre
+    deux couches par une architecture qui sait s'interrompre (Architecture.regler_interruption). L'état passé à
+    avancer est alors à moitié mis à jour : l'appelant le jette."""
+
+
 class ArchitectureInconnue(ModeleNonPrisEnCharge):
     """Aucune classe pour ce general.architecture ; le message, en français, se montre tel quel."""
 
@@ -221,6 +227,29 @@ class Architecture(abc.ABC):
     def copier_etat(self, etat: Etat) -> Etat:
         """Copie indépendante de etat (par défaut etat.copie())."""
         return etat.copie()
+
+    points_en_une_passe: bool = False         # True : avancer_points lit un segment d'un trait en gardant l'état à
+                                              # chaque point (qwen4exp sur MLX : les experts de chaque couche ne sont
+                                              # lus qu'une fois sur le SSD) ; sinon le générateur coupe la lecture
+
+    def avancer_points(self, ids: Sequence[int], etat: Etat, points: Sequence[int]):
+        """Comme avancer(ids, etat), et rend (logits, [état après ids[:c] pour chaque c de points]) : des copies
+        indépendantes, aux mêmes nombres (aux arrondis près) que si la lecture avait été coupée à chaque point. Par
+        défaut : coupée à chaque point (une passe par morceau), comme le faisait le générateur."""
+        copies, fait = [], 0
+        logits = None
+        for c in sorted({int(c) for c in points if 0 < int(c) < len(ids)}) + [len(ids)]:
+            logits = self.avancer(list(ids[fait:c]), etat)
+            if c < len(ids):
+                copies.append(self.copier_etat(etat))
+            fait = c
+        return logits, copies
+
+    def regler_interruption(self, interrompre) -> bool:
+        """interrompre : fonction sans argument, appelée entre deux couches d'une longue lecture ; si elle rend vrai,
+        avancer lève LectureInterrompue (l'état passé est alors à jeter). None : plus d'interruption. Rend False si
+        l'architecture ne sait pas s'interrompre (par défaut) : la lecture va alors à son terme."""
+        return False
 
     def tronquable(self, n: int, c: int) -> bool:
         """Vrai si l'état d'une séquence de n jetons peut donner, par tronquer, celui de ses c premiers jetons (0 < c
