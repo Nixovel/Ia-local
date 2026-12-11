@@ -29,6 +29,10 @@ Mesures du chantier « optimiser les modèles qu'on a » (décembre 2026 : Flash
                 conversations, puis un redémarrage (socle relu sur le disque ?) ; relève lectures de prompt,
                 redimensionnements de l'arène, jetons/s, empreinte ; --comparer : textes identiques d'une séance à
                 l'autre. S'arrête si le moteur de l'utilisateur démarre (jamais deux gros modèles en mémoire).
+  ajouts        comme seance (serveur lancé comme Lumen, --moteur), mais pour les petits ajouts au-dessus d'une longue
+                conversation reprise : écriture à ≈ 2 000 jetons, prompt neuf de ≈ 4 400, puis à ≈ 5 000, 10 000 et
+                15 000 jetons le préchauffage de Lumen (≈ 5 jetons neufs) et des étapes d'agent (résultats d'outils de
+                100, 500 et 800 jetons), écriture à ≈ 10 000 et 16 000 ; --comparer : séries côte à côte.
   verification  SANS serveur (modèle chargé dans ce processus, qwen4exp seulement) : coût d'une passe de k jetons
                 (k = 1 à 5, chemin de génération) par rapport à k passes d'un jeton, cache d'experts compris (k
                 jetons, c'est l'union de leurs experts) : ce que coûterait la vérification d'un brouillon MTP.
@@ -40,6 +44,7 @@ Mesures du chantier « optimiser les modèles qu'on a » (décembre 2026 : Flash
   .venv/bin/python outils/mesure_opti.py seance --memoire econome --moteur /chemin/du/code/moteur --etat-dir /tmp/etat \
       --redemarrer --json mesures/seance-….json
   .venv/bin/python outils/mesure_opti.py seance --comparer mesures/seance-avant.json mesures/seance-apres.json
+  .venv/bin/python outils/mesure_opti.py ajouts --moteur /chemin/du/code/moteur --etat-dir /tmp/etat --json mesures/….json
 
 Rien n'est téléchargé ; un seul modèle chargé à la fois (le serveur mesuré, ou ce processus pour « verification »).
 """
@@ -984,6 +989,190 @@ def seance(a) -> dict:
             "moteur": str(a.moteur), "requetes": mesures, "resume": resume}
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# ajouts : petits ajouts de prompt au-dessus d'une longue conversation reprise (résultats d'outils du mode Agent)
+
+AJOUTS_DOCS = ("attention.md", "blocs.md", "formats.md", "mlx-et-ssd.md", "multiplateforme.md")
+QUESTION_AJOUTS = ("Lis les pages de documentation du moteur que je vais te donner l'une après l'autre (avec web_fetch), "
+                   "puis explique-moi comment le moteur lit un long prompt.")
+QUESTION_ECRITURE = "Merci. Résume en détail ce que tu as appris de ces pages, point par point."
+
+
+class _Decoupe:
+    """La doc du moteur (texte d'outil déterministe), coupée en morceaux de n jetons pris à la suite (jamais deux fois
+    le même texte : un expert déjà lu pour un morceau ne fausse pas la mesure du suivant)."""
+
+    def __init__(self, chemin_modele: str, moteur: Path):
+        from lumen_moteur.gabarit import Gabarit
+        from lumen_moteur.gguf import ouvrir
+        from lumen_moteur.tokeniseur import Tokeniseur
+        g = ouvrir(str(Path(chemin_modele).expanduser()))
+        self.tok, self.gab = Tokeniseur(g.meta), Gabarit(g.meta)
+        g.fermer()
+        texte = "\n\n".join((moteur / "docs" / f).read_text() for f in AJOUTS_DOCS)
+        self.ids, self.pos = self.tok.encoder(texte), 0
+
+    def morceau(self, n: int) -> str:
+        if self.pos + n > len(self.ids):
+            self.pos = 0
+        t = self.tok.decoder(self.ids[self.pos : self.pos + n])
+        self.pos += n
+        return t
+
+    def jetons(self, messages: list, outils, reflexion: bool = True) -> int:
+        """Jetons du prompt rendu (arguments des appels d'outils en objets, comme le serveur les passe au gabarit)."""
+        ms = []
+        for m in messages:
+            if m.get("tool_calls"):
+                m = {**m, "tool_calls": [{**c, "function": {**c["function"],
+                                                            "arguments": json.loads(c["function"]["arguments"])}}
+                                         for c in m["tool_calls"]]}
+            ms.append(m)
+        return len(self.tok.encoder(self.gab.rendre(ms, outils=outils, reflexion=reflexion)))
+
+
+def ajouts(a) -> dict:
+    """Lance le moteur à mesurer comme Lumen (--contexte auto, --memoire, tête MTP), puis, en mode déterministe :
+    une écriture à ≈ 2 000 jetons (conversation sans outils), un prompt NEUF de ≈ 4 400 jetons (consignes et outils
+    du mode Agent + Web, question, un premier résultat d'outil ; aucun socle sur le disque), puis une conversation
+    d'agent qui grandit : à ≈ 5 000, 10 000 et 15 000 jetons, le préchauffage de Lumen (historique + message vide,
+    ≈ 5 jetons neufs), puis des étapes d'agent (appel d'outil + résultat de --tailles jetons), chacune reprise sur la
+    précédente ; entre deux paliers, un gros résultat d'outil. Écriture (--ecriture jetons) à ≈ 10 000 et 16 000.
+    Relève, pour chaque requête : jetons neufs, lecture du prompt (journal du moteur), premier mot, redimensionnements
+    de l'arène ; pour les écritures : jetons/s et acceptation du MTP ; l'empreinte du processus (relevé toutes les 2 s).
+    Les textes (réponses, réflexion) sont gardés : --comparer les met côte à côte (identiques attendus)."""
+    req = json.loads(Path(a.requete).read_text())
+    moteur = Path(a.moteur).expanduser()
+    decoupe = _Decoupe(a.modele, ICI)                        # même texte quel que soit le code mesuré
+    systeme = {"role": "system", "content": req["system"]}
+    outils = req["tools"]
+    base = {"model": "lumen", "temperature": 0, "tools": outils}
+    kw = {"enable_thinking": True, "reasoning_effort": "medium"}
+    journal = Path(a.journal_moteur or f"/tmp/ajouts-{a.memoire}.log")
+    url = f"http://127.0.0.1:{a.port}"
+    mesures: list[dict] = []
+    resume: dict = {"interrompue": ""}
+    appel = [0]
+
+    def outil(n: int) -> list:
+        """Un appel d'outil de l'agent (web_fetch d'une page) et son résultat de n jetons."""
+        appel[0] += 1
+        i = appel[0]
+        c = {"id": f"call_{i}", "type": "function",
+             "function": {"name": "web_fetch", "arguments": json.dumps({"url": f"https://exemple.org/lumen/doc-{i}"})}}
+        return [{"role": "assistant", "content": "", "tool_calls": [c]},
+                {"role": "tool", "tool_call_id": c["id"], "content": decoupe.morceau(n)}]
+
+    def noter(genre: str, palier, r: dict, lignes: list[str], extra: dict | None = None) -> dict:
+        d = {"genre": genre, "palier": palier, **_analyser(lignes), **r, **(extra or {})}
+        if d.get("prompt") is not None and d.get("repris") is not None:
+            d["neufs"] = d["prompt"] - d["repris"]
+        mesures.append(d)
+        ar = " ".join(f"arène {x['avant']:g}→{x['apres']:g} ({x['s']} s)" for x in d["arene"])
+        print(f"{genre:12s} {str(palier):>6s} : prompt {d.get('prompt')} (neufs {d.get('neufs')}) lu en "
+              f"{d.get('lecture_s')} s ; premier mot {r.get('premier_mot_s')} s"
+              + (f" ; écriture {d.get('reponse')} jetons à {d.get('jetons_s')} j/s" if genre == "ecriture" else "")
+              + (f" MTP {d['mtp'][0]}/{d['mtp'][1]}" if genre == "ecriture" and d.get("mtp") else "") + f" {ar}",
+              flush=True)
+        return d
+
+    def envoyer(messages: list, genre: str, palier, plafond: int, outils_req=True) -> dict:
+        nonlocal pos
+        corps = {**base, "messages": messages, "chat_template_kwargs": kw}
+        if not outils_req:
+            corps.pop("tools")
+        r = _flux_borne(url, corps, plafond)
+        lignes, pos = _lignes_journal(journal, pos)
+        return noter(genre, palier, r, lignes)
+
+    etat_dir = Path(a.etat_dir).expanduser()
+    if (etat_dir / "moteur" / "instantanes").exists():
+        for f in (etat_dir / "moteur" / "instantanes").glob("socle-*"):
+            f.unlink()                                       # prompt neuf : aucun socle d'une mesure précédente
+    proc = _lancer_serveur(a, journal)
+    gardien = _Gardien(proc)
+    gardien.start()
+    releve = Releve(proc.pid)
+    releve.start()
+    pos = 0
+    try:
+        lignes, pos = _lignes_journal(journal, 0)
+        prets = [l for l in lignes if "Prêt en" in l]
+        resume["demarrage"] = prets[-1] if prets else ""
+        # 1. Écriture à ≈ 2 000 jetons : un document dans le message, sans consignes ni outils
+        doc = decoupe.morceau(1950)
+        envoyer([{"role": "user", "content": f"{doc}\n\nRésume ce texte en détail."}], "ecriture", 2000, a.ecriture,
+                outils_req=False)
+        # 2. Prompt neuf de ≈ 4 400 jetons : consignes + outils, question, premier appel d'outil et son résultat
+        h = [{"role": "user", "content": f"{_repere(2)}\n\n{QUESTION_AJOUTS}"}]
+        sans = decoupe.jetons([systeme, *h, *outil(1)], outils)        # (le morceau de 1 jeton est jeté)
+        h += outil(max(100, a.neuf - sans))
+        envoyer([systeme, *h], "neuf", a.neuf, 1)
+        for palier in a.paliers:
+            if gardien.alerte:
+                break
+            actuel = decoupe.jetons([systeme, *h], outils)
+            if palier - actuel > 200:                          # gros résultat d'outil jusqu'au palier
+                h += outil(palier - actuel - 60)
+                envoyer([systeme, *h], "croissance", palier, 1)
+            # Préchauffage de Lumen pendant la frappe : l'historique et un message vide, max_tokens 1, sans flux
+            r = _unique(url, {**base, "messages": [systeme, *h, {"role": "user", "content": ""}], "max_tokens": 1,
+                              "chat_template_kwargs": kw})
+            lignes, pos = _lignes_journal(journal, pos)
+            noter("prechauffage", palier, r, lignes)
+            for n in a.tailles:
+                if gardien.alerte:
+                    break
+                h += outil(max(5, n - 50))                     # ≈ n jetons neufs avec l'appel et le début de réponse
+                envoyer([systeme, *h], f"ajout {n}", palier, 1)
+            if palier in a.paliers_ecriture and not gardien.alerte:
+                h2 = h + [{"role": "user", "content": QUESTION_ECRITURE}]
+                envoyer([systeme, *h2], "ecriture", palier, a.ecriture)
+        try:
+            resume["props"] = {k: v for k, v in props(url).items()
+                               if k in ("lumen_cache", "lumen_mtp", "lumen_contexte", "lumen_memoire")}
+        except OSError:
+            pass
+    finally:
+        resume["interrompue"] = gardien.alerte
+        gardien.fin.set()
+        memoire = releve.arreter()
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(60)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+    resume.update(memoire)
+    print(json.dumps(resume, ensure_ascii=False, indent=1), flush=True)
+    return {"test": "ajouts", "heure": datetime.now().isoformat(timespec="seconds"), "memoire": a.memoire,
+            "moteur": str(moteur), "requetes": mesures, "resume": resume}
+
+
+def comparer_ajouts(fichiers: list[str]) -> None:
+    """Plusieurs séries « ajouts » côte à côte : lecture du prompt (et écriture) requête par requête, textes comparés."""
+    series = [json.loads(Path(f).read_text()) for f in fichiers]
+    print("requête".ljust(26) + " | ".join(Path(f).stem[-28:].rjust(28) for f in fichiers))
+    pareils = total = 0
+    for i, ref in enumerate(series[0]["requetes"]):
+        autres = [s["requetes"][i] if i < len(s["requetes"]) else None for s in series[1:]]
+        cellules = []
+        for m in [ref, *autres]:
+            if m is None:
+                cellules.append("absente".rjust(28))
+                continue
+            c = f"{m.get('neufs')} neufs {m.get('lecture_s')} s"
+            if m["genre"] == "ecriture":
+                c += f" {m.get('jetons_s')} j/s"
+            cellules.append(c.rjust(28))
+        meme = all(x is not None and (x["texte"], x["reflexion"]) == (ref["texte"], ref["reflexion"]) for x in autres)
+        pareils += meme
+        total += 1
+        print(f"{ref['genre']:12s} {str(ref['palier']):>6s}  " + " | ".join(cellules) + ("" if meme else "  (texte différent)"))
+    print(f"{pareils}/{total} réponses identiques ; empreinte max : "
+          + ", ".join(str(s["resume"].get("empreinte_max_relevee_gio")) for s in series) + " Gio")
+
+
 def comparer_seances(fichiers: list[str]) -> None:
     """Textes (réponse, réflexion, appels d'outils) de plusieurs séances, requête par requête : identiques attendus en
     mode déterministe ; et les chiffres côte à côte."""
@@ -1097,7 +1286,30 @@ def main() -> None:
     pq.add_argument("--redemarrer", action="store_true", help="relancer le serveur puis une nouvelle conversation")
     pq.add_argument("--comparer", nargs="+", metavar="JSON", help="comparer les textes de séances déjà faites")
     pq.add_argument("--json")
+    pj = sp.add_parser("ajouts")
+    pj.add_argument("--modele", default="~/modeles-geants/flash-next-iq3_xxs/"
+                                        "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS-00001-of-00002.gguf")
+    pj.add_argument("--memoire", default="econome", choices=("rapide", "econome"))
+    pj.add_argument("--moteur", default=str(ICI), help="dossier « moteur » du code à mesurer (lancé tel quel)")
+    pj.add_argument("--python", default=sys.executable)
+    pj.add_argument("--port", type=int, default=18082)
+    pj.add_argument("--etat-dir", help="LUMEN_ETAT_DIR du serveur (jamais celui de l'utilisateur ; ses socles sont "
+                                       "effacés avant la mesure)")
+    pj.add_argument("--journal-moteur", help="sortie du serveur (défaut : /tmp/ajouts-<memoire>.log)")
+    pj.add_argument("--requete", default=str(REQUETE_LUMEN))
+    pj.add_argument("--neuf", type=int, default=4400, help="jetons du prompt neuf")
+    pj.add_argument("--paliers", type=int, nargs="+", default=[5000, 10000, 15000])
+    pj.add_argument("--tailles", type=int, nargs="+", default=[100, 500, 800], help="résultats d'outils ajoutés")
+    pj.add_argument("--paliers-ecriture", type=int, nargs="*", default=[10000, 15000])
+    pj.add_argument("--ecriture", type=int, default=200, help="morceaux de réponse des mesures d'écriture")
+    pj.add_argument("--comparer", nargs="+", metavar="JSON")
+    pj.add_argument("--json")
     a = p.parse_args()
+    if a.cmd == "ajouts" and a.comparer:
+        comparer_ajouts(a.comparer)
+        return
+    if a.cmd == "ajouts" and not a.etat_dir:
+        p.error("ajouts : --etat-dir obligatoire (un dossier à part, jamais ~/.lumen)")
     if a.cmd == "seance" and a.comparer:
         comparer_seances(a.comparer)
         return
@@ -1110,7 +1322,8 @@ def main() -> None:
         comparer_vitesse(a.comparer)
         return
     sortie = {"aiguille": aiguille, "premier-mot": premier_mot, "verification": verification,
-              "segments": segments, "mtp": mtp, "vitesse": vitesse, "exactitude": exactitude, "seance": seance}[a.cmd](a)
+              "segments": segments, "mtp": mtp, "vitesse": vitesse, "exactitude": exactitude, "seance": seance,
+              "ajouts": ajouts}[a.cmd](a)
     if a.json:
         Path(a.json).write_text(json.dumps(sortie, ensure_ascii=False, indent=1))
         print(f"→ {a.json}")
