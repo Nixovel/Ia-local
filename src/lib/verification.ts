@@ -258,10 +258,11 @@ export function etatFinal(rapport: RapportVerif, corrections: number, trouvees: 
 }
 
 /**
- * Fichier écrit par l'agent (write_file, lab_write_file) : le résultat de la vérification, ajouté à la sortie de
- * l'outil. Le modèle le lit à l'étape suivante et corrige lui-même ; rien si le fichier n'est pas d'un langage vérifié.
+ * Fichier écrit ou modifié par l'agent (write_file, lab_write_file, edit_file, lab_edit_file : le fichier entier) : le
+ * résultat de la vérification, ajouté à la sortie de l'outil. Le modèle le lit à l'étape suivante et corrige lui-même,
+ * par une modification ciblée (edit_file) ; rien si le fichier n'est pas d'un langage vérifié.
  */
-export function noteFichierEcrit(rapport: RapportVerif): string {
+export function noteFichierEcrit(rapport: RapportVerif, outil = 'write_file'): string {
   const f = rapport.fichiers[0]
   if (!f?.verifie) return ''
   const erreurs = f.diagnostics.filter((d) => d.gravite === 'erreur')
@@ -270,6 +271,6 @@ export function noteFichierEcrit(rapport: RapportVerif): string {
   return (
     `\n\nVérification de Lumen (analyse statique, sans exécuter) : ${erreurs.length} erreur${erreurs.length > 1 ? 's' : ''} dans ce fichier :\n` +
     erreurs.slice(0, 12).map((d) => `- ligne ${d.ligne} : ${d.message}${d.aide ? ` (${d.aide})` : ''}`).join('\n') +
-    `${definis}\nCorrige-les et réécris le fichier en entier.`
+    `${definis}\nCorrige-les avec ${outil.startsWith('lab_') ? 'lab_edit_file' : 'edit_file'} (seulement les lignes fautives, sans réécrire tout le fichier).`
   )
 }

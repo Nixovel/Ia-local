@@ -2,6 +2,8 @@
 // Lancement de processus pour les labos (Docker, émulateur Android, QEMU, SSH) : sortie texte limitée, octets bruts,
 // délai maximal. Partagé par agent/lab.ts et agent/winvm.ts.
 import { spawn } from 'node:child_process'
+import { StringDecoder } from 'node:string_decoder'
+import { collecteur } from './sortie'
 
 export const MAX_OUT = 20_000
 export type Out = { code: number | null; out: string; stdout: Buffer; timedOut: boolean }
@@ -14,23 +16,24 @@ export function exec(cmd: string, args: string[], o: ExecOptions = {}): Promise<
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, DOCKER_CLI_HINTS: 'false', ...o.env } })
     const max = o.maxText ?? MAX_OUT * 2
-    let out = ''
+    // Le début (max caractères) et la fin de la sortie : l'erreur finale d'une longue sortie n'est plus perdue
+    const out = collecteur(max, Math.min(200_000, Math.max(500, Math.floor(max / 2))))
+    const dec = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') }
     const bufs: Buffer[] = []
     let size = 0
     let timedOut = false
-    const text = (d: Buffer) => {
-      const s = d.toString()
+    const text = (s: string) => {
       o.onData?.(s)
-      if (out.length < max) out += s
+      out.ajouter(s)
     }
     child.stdout.on('data', (d: Buffer) => {
       if (size < 48 * 2 ** 20) {
         bufs.push(d)
         size += d.length
       }
-      text(d)
+      text(dec.stdout.write(d))
     })
-    child.stderr.on('data', text)
+    child.stderr.on('data', (d: Buffer) => text(dec.stderr.write(d)))
     const timer = setTimeout(() => {
       timedOut = true
       child.kill('SIGKILL')
@@ -41,7 +44,8 @@ export function exec(cmd: string, args: string[], o: ExecOptions = {}): Promise<
     })
     child.on('close', (code) => {
       clearTimeout(timer)
-      resolve({ code, out, stdout: Buffer.concat(bufs), timedOut })
+      out.ajouter(dec.stdout.end() + dec.stderr.end())
+      resolve({ code, out: out.texte(), stdout: Buffer.concat(bufs), timedOut })
     })
     child.stdin.on('error', () => {}) // processus déjà terminé : on ignore
     child.stdin.end(o.input)

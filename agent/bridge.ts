@@ -13,6 +13,7 @@ import type { Connect, Plugin } from 'vite'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { randomBytes } from 'node:crypto'
 import { spawn } from 'node:child_process'
+import { StringDecoder } from 'node:string_decoder'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -26,10 +27,10 @@ import { BIBLIOTHEQUE, enClair, lumenInstalle, MOTEUR_PY, placeLibre } from './b
 import { routeDonnees } from './donnees'
 import { calculer, etatCalcul } from './calcul'
 import { verifierCode } from './verif-code'
+import { DOSSIER_SORTIES, editerFichier, enregistrerSortie, lireFichier, listerDossier } from './fichiers'
+import { collecteur, sortiePourOutil } from './sortie'
 
 const TOKEN = randomBytes(24).toString('hex')
-const MAX_OUT = 20_000
-const MAX_READ = 200 * 1024
 const isMac = process.platform === 'darwin'
 const isWin = process.platform === 'win32'
 
@@ -43,7 +44,12 @@ function shellFor(command: string): [string, string[]] {
 /** Chaîne sûre entre apostrophes pour PowerShell. */
 const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`
 
-type ToolResult = { ok: boolean; output: string; image?: string; cwd?: string }
+/**
+ * `output` : ce que lit le modèle (sorties raccourcies, agent/sortie.ts) ; `complet` : ce qu'affiche l'interface quand
+ * c'est plus long (la sortie entière, comme avant) ; `contenu` : le fichier entier après edit_file (vérification du code,
+ * panneau de fichiers).
+ */
+type ToolResult = { ok: boolean; output: string; image?: string; cwd?: string; complet?: string; contenu?: string }
 
 const expand = (p: string, cwd: string) => {
   let x = p.trim()
@@ -51,7 +57,9 @@ const expand = (p: string, cwd: string) => {
   return path.resolve(cwd, x)
 }
 
-const clip = (s: string) => (s.length > MAX_OUT ? `${s.slice(0, MAX_OUT)}\n… (${s.length - MAX_OUT} caractères tronqués)` : s)
+/** Sortie d'une commande pour l'outil : raccourcie pour le modèle, la sortie complète enregistrée (agent/sortie.ts). */
+const sortieCommande = (brut: string, pied: string, vide?: string) =>
+  sortiePourOutil(brut, { pied, vide, enregistrer: (t) => enregistrerSortie(t), outil: 'read_file', shell: isWin ? 'powershell' : 'posix' })
 
 function run(cmd: string, args: string[], opts: { cwd?: string; timeout?: number } = {}) {
   return new Promise<{ code: number | null; out: string; timedOut: boolean }>((resolve) => {
@@ -64,13 +72,12 @@ function run(cmd: string, args: string[], opts: { cwd?: string; timeout?: number
       })(),
       stdio: ['pipe', 'pipe', 'pipe'],
     })
-    let out = ''
+    // Début et fin de la sortie (le milieu d'une sortie énorme est perdu) ; caractères UTF-8 coupés entre deux paquets recollés
+    const out = collecteur()
     let timedOut = false
-    const onData = (d: Buffer) => {
-      if (out.length < MAX_OUT * 2) out += d.toString()
-    }
-    child.stdout.on('data', onData)
-    child.stderr.on('data', onData)
+    const dec = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') }
+    child.stdout.on('data', (d: Buffer) => out.ajouter(dec.stdout.write(d)))
+    child.stderr.on('data', (d: Buffer) => out.ajouter(dec.stderr.write(d)))
     const timer = setTimeout(() => {
       timedOut = true
       child.kill('SIGKILL')
@@ -81,7 +88,8 @@ function run(cmd: string, args: string[], opts: { cwd?: string; timeout?: number
     })
     child.on('close', (code) => {
       clearTimeout(timer)
-      resolve({ code, out, timedOut })
+      out.ajouter(dec.stdout.end() + dec.stderr.end())
+      resolve({ code, out: out.texte(), timedOut })
     })
     child.stdin.end() // les commandes interactives reçoivent EOF au lieu de bloquer
   })
@@ -145,18 +153,15 @@ async function runTool(name: string, a: Record<string, unknown>, cwd: string): P
       const [sh, args] = shellFor(command)
       const r = await run(sh, args, { cwd: dir, timeout })
       const note = r.timedOut ? `\n[arrêtée : plus de ${timeout / 1000} s]` : ''
-      return { ok: r.code === 0, output: `${clip(r.out.trim() || '(aucune sortie)')}${note}\n[code de sortie : ${r.code}]` }
+      return { ok: r.code === 0, ...(await sortieCommande(r.out, `${note}\n[code de sortie : ${r.code}]`)) }
     }
-    case 'read_file': {
-      const p = expand(str('path'), cwd)
-      const st = await fs.stat(p)
-      if (st.isDirectory()) return { ok: false, output: `${p} est un dossier : utilisez list_dir.` }
-      const buf = await fs.readFile(p)
-      const slice = buf.subarray(0, MAX_READ)
-      if (slice.includes(0)) return { ok: false, output: `${p} est un fichier binaire (${st.size} octets).` }
-      const more = buf.length > MAX_READ ? `\n… (fichier tronqué : ${buf.length} octets au total)` : ''
-      return { ok: true, output: slice.toString('utf8') + more }
-    }
+    // Plage de lignes (start_line, end_line) ; ≈ 400 lignes ou 30 Ko au plus par défaut (agent/edition.ts)
+    case 'read_file':
+      return lireFichier(expand(str('path'), cwd), a)
+    // Remplacer un passage exact au lieu de tout réécrire (agent/edition.ts)
+    case 'edit_file':
+      if (!str('path')) return { ok: false, output: 'Paramètre « path » manquant.' }
+      return editerFichier(expand(str('path'), cwd), a)
     case 'write_file': {
       const p = expand(str('path'), cwd)
       const content = typeof a.content === 'string' ? a.content : ''
@@ -165,24 +170,9 @@ async function runTool(name: string, a: Record<string, unknown>, cwd: string): P
       await fs.writeFile(p, content, 'utf8')
       return { ok: true, output: `${existed ? 'Remplacé' : 'Créé'} : ${p} (${Buffer.byteLength(content)} octets)` }
     }
-    case 'list_dir': {
-      const p = expand(str('path') || '.', cwd)
-      const entries = await fs.readdir(p, { withFileTypes: true })
-      const hidden = a.show_hidden === true
-      const rows = await Promise.all(
-        entries
-          .filter((e) => hidden || !e.name.startsWith('.'))
-          .sort((x, y) => Number(y.isDirectory()) - Number(x.isDirectory()) || x.name.localeCompare(y.name))
-          .slice(0, 300)
-          .map(async (e) => {
-            if (e.isDirectory()) return `${e.name}/`
-            const size = await fs.stat(path.join(p, e.name)).then((s) => s.size, () => 0)
-            return `${e.name}  (${size < 1024 ? `${size} o` : size < 1048576 ? `${(size / 1024).toFixed(1)} Ko` : `${(size / 1048576).toFixed(1)} Mo`})`
-          }),
-      )
-      const more = entries.length > 300 ? `\n… et ${entries.length - 300} autres éléments` : ''
-      return { ok: true, output: `${p}\n${rows.join('\n') || '(dossier vide)'}${more}` }
-    }
+    // Dossiers lourds (node_modules, .git…) comptés, pas listés ; 100 entrées au plus pour le modèle (agent/fichiers.ts)
+    case 'list_dir':
+      return listerDossier(expand(str('path') || '.', cwd), a)
     case 'open': {
       const target = str('target').trim()
       if (!target) return { ok: false, output: 'Paramètre « target » manquant.' }
@@ -214,7 +204,7 @@ async function runTool(name: string, a: Record<string, unknown>, cwd: string): P
       const script = str('script')
       if (!script) return { ok: false, output: 'Paramètre « script » manquant.' }
       const r = await run('osascript', ['-e', script], { timeout: 30_000 })
-      return { ok: r.code === 0, output: clip(r.out.trim() || '(aucun résultat)') }
+      return { ok: r.code === 0, ...(await sortieCommande(r.out, '', '(aucun résultat)')) }
     }
     case 'fetch_url':
       return lirePage(str('url')).then((p) => ({ ok: p.ok, output: p.output })) // agent/web.ts : adresses locales et privées refusées
@@ -422,7 +412,8 @@ const handler: Connect.NextHandleFunction = async (req, res, next) => {
   if (req.method === 'OPTIONS' || !allowed(req)) return send(res, 403, { ok: false, output: 'Accès refusé' })
   try {
     if (req.url === '/agent/token' && req.method === 'GET') {
-      return send(res, 200, { token: TOKEN, home: os.homedir(), platform: process.platform, arch: process.arch, shell: shellFor('')[0] })
+      // sorties : dossier des sorties de commandes complètes (lues sans validation, voir needsApproval)
+      return send(res, 200, { token: TOKEN, home: os.homedir(), platform: process.platform, arch: process.arch, shell: shellFor('')[0], sorties: DOSSIER_SORTIES })
     }
     if (req.url === '/agent/lab') {
       if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })

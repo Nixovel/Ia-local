@@ -719,7 +719,7 @@ async function executeTools(convId: string, msgId: string, signal: AbortSignal) 
     // Un outil custom « command » s'exécute sur l'ordinateur : il se valide comme run_command. Web et méta : sans validation.
     const approve =
       !useStore.getState().approveAll &&
-      (dyn === 'command' ? !allowed.includes(call.name) : dyn ? false : needsApproval(call.name, call.args, cwd, info.home, allowed, calcIsole))
+      (dyn === 'command' ? !allowed.includes(call.name) : dyn ? false : needsApproval(call.name, call.args, cwd, info.home, allowed, calcIsole, info.sorties))
     if (approve) {
       patch(call.id, { status: 'pending', needsApproval: true })
       notifier(convId, 'accord')
@@ -738,9 +738,22 @@ async function executeTools(convId: string, msgId: string, signal: AbortSignal) 
         : dyn ? await runCustomTool(call.name, call.args, cwd)
         : CLIENT_TOOLS.has(call.name) ? await runClientTool(call.name, call.args)
         : await callTool(call.name, call.args, cwd)
-      // Fichier de code écrit (write_file, lab_write_file) : vérifié aussitôt, le modèle lit le résultat avec la sortie
-      const verif = r.ok && (call.name === 'write_file' || call.name === 'lab_write_file') ? await verifierFichierEcrit(call.args) : ''
-      patch(call.id, { status: r.ok ? 'done' : 'error', output: r.output + verif, ...(r.image ? { image: r.image } : {}), ...(r.page ? { page: r.page } : {}) })
+      // Fichier de code écrit (write_file, lab_write_file) ou modifié (edit_file, lab_edit_file : le fichier ENTIER obtenu) :
+      // vérifié aussitôt, le modèle lit le résultat avec la sortie
+      const edite = call.name === 'edit_file' || call.name === 'lab_edit_file'
+      const verif =
+        r.ok && (call.name === 'write_file' || call.name === 'lab_write_file') ? await verifierFichierEcrit(call.args, call.name)
+        : r.ok && edite && typeof r.contenu === 'string' ? await verifierFichierEcrit({ path: call.args.path, content: r.contenu }, call.name)
+        : ''
+      patch(call.id, {
+        status: r.ok ? 'done' : 'error',
+        output: r.output + verif,
+        // Sortie raccourcie pour le modèle : l'interface garde la sortie entière ; fichier modifié : gardé pour le panneau
+        ...(r.complet ? { sortieComplete: r.complet + verif } : {}),
+        ...(edite && typeof r.contenu === 'string' && r.contenu.length <= MAX_TEXT_BYTES ? { contenuApres: r.contenu } : {}),
+        ...(r.image ? { image: r.image } : {}),
+        ...(r.page ? { page: r.page } : {}),
+      })
       if (call.name === 'set_working_dir' && r.ok && r.cwd) {
         cwd = r.cwd
         useStore.getState().updateConversation(convId, { cwd })
@@ -838,13 +851,13 @@ async function verifierReponse(o: {
 }
 
 /** Fichier écrit par l'agent : vérifié aussitôt, le résultat est ajouté à la sortie de l'outil (le modèle corrige lui-même). */
-async function verifierFichierEcrit(args: Record<string, unknown>): Promise<string> {
+async function verifierFichierEcrit(args: Record<string, unknown>, outil = 'write_file'): Promise<string> {
   const chemin = typeof args.path === 'string' ? args.path : ''
   const code = typeof args.content === 'string' ? args.content : ''
   const langage = langageVerifiable('', chemin)
   if (!langage || !code.trim()) return ''
   try {
-    return noteFichierEcrit(await verifierBlocs([{ nom: chemin, langage, code, complet: true }]))
+    return noteFichierEcrit(await verifierBlocs([{ nom: chemin, langage, code, complet: true }]), outil)
   } catch {
     return ''
   }

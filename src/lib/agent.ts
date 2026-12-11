@@ -6,10 +6,15 @@ export type ToolName =
   | 'set_working_dir' | 'run_command' | 'read_file' | 'write_file' | 'list_dir' | 'open' | 'screenshot' | 'applescript'
   | 'system_info' | 'install_model' | 'web_search' | 'web_fetch' | 'web_view' | 'weather'
   | 'lab_run' | 'lab_write_file' | 'lab_read_file' | 'lab_screenshot' | 'lab_copy_in' | 'android_adb' | 'build_exe'
-  | 'vpn' | 'run_python'
-/** `page` : adresse finale et titre d'une page vue avec web_view (affichés sous sa capture). */
-export type ToolResult = { ok: boolean; output: string; image?: string; cwd?: string; page?: { url: string; titre: string } }
-export type AgentInfo = { token: string; home: string; platform: string; arch?: string; shell: string }
+  | 'vpn' | 'run_python' | 'edit_file' | 'lab_edit_file'
+/**
+ * `page` : adresse finale et titre d'une page vue avec web_view (affichés sous sa capture). `complet` : la sortie entière
+ * pour l'interface quand le modèle en lit une version raccourcie (agent/sortie.ts) ; `contenu` : le fichier entier après
+ * edit_file / lab_edit_file (vérification du code, panneau de fichiers).
+ */
+export type ToolResult = { ok: boolean; output: string; image?: string; cwd?: string; page?: { url: string; titre: string }; complet?: string; contenu?: string }
+/** `sorties` : dossier où le pont enregistre les sorties de commandes complètes (lues sans validation). */
+export type AgentInfo = { token: string; home: string; platform: string; arch?: string; shell: string; sorties?: string }
 
 type Param = { type: string; description: string; enum?: string[] }
 const fn = (name: ToolName, description: string, properties: Record<string, Param>, required: string[]): OutilApi => ({
@@ -28,10 +33,12 @@ export const TOOLS: OutilApi[] = [
   fn('list_dir', 'Liste le contenu d’un dossier (fichiers avec leur taille, sous-dossiers).', {
     path: { type: 'string', description: 'Chemin du dossier (« ~ » = dossier personnel, « . » = dossier de travail)' },
   }, ['path']),
-  fn('read_file', "Lit le contenu d'un fichier texte.", {
+  fn('read_file', "Lit un fichier texte : en entier s'il est court, sinon 400 lignes au plus (le nombre total de lignes et la suite sont indiqués).", {
     path: { type: 'string', description: 'Chemin du fichier' },
+    start_line: { type: 'number', description: 'Première ligne à lire, à partir de 1 (optionnel)' },
+    end_line: { type: 'number', description: 'Dernière ligne à lire, incluse (optionnel)' },
   }, ['path']),
-  fn('write_file', 'Crée ou remplace un fichier texte avec le contenu donné (les dossiers manquants sont créés).', {
+  fn('write_file', 'Crée un fichier texte, ou le réécrit en entier, avec le contenu donné (les dossiers manquants sont créés). Pour modifier un fichier existant, utilise plutôt edit_file.', {
     path: { type: 'string', description: 'Chemin du fichier' },
     content: { type: 'string', description: 'Contenu complet du fichier' },
   }, ['path', 'content']),
@@ -50,6 +57,13 @@ export const TOOLS: OutilApi[] = [
     action: { type: 'string', description: 'Ce qu’il faut faire', enum: ['connect', 'disconnect', 'new_ip', 'status', 'countries'] },
     country: { type: 'string', description: 'Pour « connect » : le pays, en code ISO à 2 lettres (« de », « fr », « us », « ch », « nl »…) ou en toutes lettres (« Allemagne ») ; vide = le plus rapide' },
   }, ['action']),
+  // Ajouté en dernier : l'ordre des autres outils (début du prompt, gardé en cache par le moteur) ne change pas
+  fn('edit_file', "Modifie un fichier existant en remplaçant un passage exact par un autre, sans retaper le reste : à préférer à write_file pour toute correction ou modification. old_string doit être recopié tel quel depuis le fichier (indentation comprise) et n'y apparaître qu'une fois : ajoute des lignes voisines s'il le faut.", {
+    path: { type: 'string', description: 'Chemin du fichier' },
+    old_string: { type: 'string', description: 'Le passage exact à remplacer (une ou quelques lignes)' },
+    new_string: { type: 'string', description: 'Le nouveau texte (vide pour supprimer le passage)' },
+    replace_all: { type: 'boolean', description: 'true pour remplacer toutes les occurrences de old_string (optionnel)' },
+  }, ['path', 'old_string', 'new_string']),
 ]
 
 /** Accès Internet (option « Recherche Internet ») : disponibles aussi hors mode agent, sans validation (lecture seule). */
@@ -86,14 +100,16 @@ export const LAB_TOOLS: OutilApi[] = [
     cwd: { type: 'string', description: 'Dossier dans le labo (optionnel : /workspace par défaut, C:\\labo pour windows-vm)' },
     timeout: { type: 'number', description: 'Durée maximale en secondes (optionnel, 300 par défaut, 900 pour android)' },
   }, ['lab', 'command']),
-  fn('lab_write_file', "Crée ou remplace un fichier dans un labo (chemin relatif = /workspace, ou C:\\labo pour windows-vm ; les dossiers manquants sont créés). Écris le fichier complet.", {
+  fn('lab_write_file', "Crée un fichier dans un labo, ou le réécrit en entier (chemin relatif = /workspace, ou C:\\labo pour windows-vm ; les dossiers manquants sont créés). Écris le fichier complet. Pour modifier un fichier existant, utilise plutôt lab_edit_file.", {
     lab: LAB,
     path: { type: 'string', description: 'Chemin du fichier, ex. « projet/main.py » (windows-vm : aussi « C:\\labo\\prog.c »)' },
     content: { type: 'string', description: 'Contenu complet du fichier' },
   }, ['lab', 'path', 'content']),
-  fn('lab_read_file', "Lit un fichier texte d'un labo (ou liste le contenu d'un dossier).", {
+  fn('lab_read_file', "Lit un fichier texte d'un labo (en entier s'il est court, sinon 400 lignes au plus, la suite indiquée), ou liste le contenu d'un dossier.", {
     lab: LAB,
     path: { type: 'string', description: 'Chemin du fichier ou du dossier (relatif = /workspace, ou C:\\labo pour windows-vm)' },
+    start_line: { type: 'number', description: 'Première ligne à lire, à partir de 1 (optionnel)' },
+    end_line: { type: 'number', description: 'Dernière ligne à lire, incluse (optionnel)' },
   }, ['lab', 'path']),
   fn('lab_screenshot', "Capture l'écran d'un labo pour voir un programme graphique : bureau de Windows (windows-vm), écran virtuel Linux, ou écran du téléphone virtuel Android.", {
     lab: LAB,
@@ -120,6 +136,14 @@ export const LAB_TOOLS: OutilApi[] = [
     input: { type: 'string', description: 'Texte envoyé au programme pendant le test, comme s’il était tapé au clavier (optionnel)' },
     entry: { type: 'string', description: 'Python : fichier principal (optionnel, main.py par défaut)' },
   }, []),
+  // Ajouté en dernier : l'ordre des autres outils ne change pas
+  fn('lab_edit_file', "Modifie un fichier existant d'un labo en remplaçant un passage exact par un autre, sans retaper le reste : à préférer à lab_write_file pour toute correction. old_string doit être recopié tel quel (indentation comprise) et n'apparaître qu'une fois : ajoute des lignes voisines s'il le faut.", {
+    lab: LAB,
+    path: { type: 'string', description: 'Chemin du fichier (relatif = /workspace, ou C:\\labo pour windows-vm)' },
+    old_string: { type: 'string', description: 'Le passage exact à remplacer (une ou quelques lignes)' },
+    new_string: { type: 'string', description: 'Le nouveau texte (vide pour supprimer le passage)' },
+    replace_all: { type: 'boolean', description: 'true pour remplacer toutes les occurrences de old_string (optionnel)' },
+  }, ['lab', 'path', 'old_string', 'new_string']),
 ]
 export const LAB_TOOL_NAMES = new Set<string>(LAB_TOOLS.map((t) => t.function.name))
 
@@ -214,13 +238,18 @@ const resolvePath = (p: string, cwd: string, home: string) => {
  * La lecture dans le dossier de travail passe sans demander ; tout le reste demande une validation. `calculIsole` : le
  * Python de « Calculer » tourne dans un vrai bac à sable (sinon il a accès aux fichiers : validation, comme run_command).
  */
-export function needsApproval(name: string, args: Record<string, unknown>, cwd: string, home: string, allowed: string[], calculIsole = false): boolean {
+export function needsApproval(name: string, args: Record<string, unknown>, cwd: string, home: string, allowed: string[], calculIsole = false, sorties = ''): boolean {
   if (allowed.includes(name) || NO_APPROVAL.has(name)) return false
   if (name === 'run_python') return !calculIsole
   // VPN : seul le lancement (ou le changement de pays) modifie les réglages réseau du Mac. Arrêter remet tout comme avant.
   if (name === 'vpn') return args.action === 'connect'
   if (!READ_ONLY.has(name)) return true
   const target = resolvePath(String(args.path ?? '.'), cwd, home)
+  // Sortie complète d'une commande déjà validée (agent/sortie.ts) : la relire par passages ne demande rien
+  if (name === 'read_file' && sorties) {
+    const slash = (p: string) => resolvePath(p.replace(/\\/g, '/'), cwd, home)
+    if (slash(String(args.path ?? '')).startsWith(slash(sorties) + '/')) return false
+  }
   const root = resolvePath(cwd, cwd, home)
   return !(target === root || target.startsWith(root + '/'))
 }
@@ -257,7 +286,7 @@ export function agentSystemPrompt(info: AgentInfo): string {
     "Règles :",
     "- Agis avec les outils au lieu de dire à l'utilisateur quoi faire (lister, lire, écrire, lancer des commandes, ouvrir des apps).",
     "- Si l'utilisateur te demande de travailler dans un dossier, appelle d'abord set_working_dir. Les chemins relatifs partent du dossier de travail.",
-    '- write_file crée automatiquement les dossiers manquants : écris chaque fichier complet (pas de « … »).',
+    '- Fichier existant à corriger ou modifier : edit_file (seulement le passage à changer). write_file pour créer un fichier ou le réécrire en entier : il crée les dossiers manquants ; écris alors le fichier complet (pas de « … »).',
     "- Pour conseiller ou installer un modèle d'IA, appelle d'abord system_info, propose un modèle « Fluide », puis install_model si l'utilisateur est d'accord (page Modèles → Découvrir, pour le faire à la main).",
     '- Une étape à la fois : lis le résultat de chaque outil avant la suivante. Si un outil échoue, corrige et réessaie.',
     "- VPN : si l'utilisateur veut changer de pays ou de localisation, masquer son adresse, ou lancer / arrêter le VPN, appelle vpn (connect avec le pays, disconnect, new_ip, status). Ne le lance jamais sans qu'on te le demande.",
@@ -310,6 +339,7 @@ export function consigneAction(reflexion: boolean): string {
     'Façon de travailler :',
     "- Agis tout de suite : quand tu décides d'une action, fais l'appel d'outil dans ce même message. Ne termine jamais un message par « je vais… », « j'écris maintenant… » ou « puis je le teste » sans l'appel correspondant : un message sans appel d'outil met fin à ton tour.",
     "- Prends des initiatives : enchaîne les étapes sûres (écrire un fichier, compiler, lancer les tests, installer un paquet dans le labo, lire un fichier) sans demander la permission. Ne t'arrête que quand la tâche est finie, ou s'il te faut une information ou un accord de l'utilisateur.",
+    "- Pour corriger ou modifier un fichier qui existe déjà, utilise edit_file (lab_edit_file dans un labo) : seulement le passage à changer, recopié exactement, au lieu de réécrire tout le fichier. write_file (lab_write_file) sert à créer un fichier ou à le réécrire entièrement.",
     ...(reflexion
       ? [
           "- Réflexion : au début d'une tâche, réfléchis selon sa difficulté ; ensuite, après chaque résultat d'outil, réfléchis brièvement et agis. Tes notes de réflexion des étapes précédentes te sont rendues : appuie-toi dessus au lieu de tout repenser.",
@@ -331,7 +361,7 @@ export function labSystemPrompt(arch?: string): string {
     "- Démonstration demandée : avance par petites étapes visibles (une commande lab_run par étape, « Start-Sleep 2 » entre deux actions d'une même commande pour laisser voir) et dis à chaque étape ce que l'utilisateur voit à l'écran.",
     "- « android » : construit des applis Android (JDK 25, Gradle, SDK Android). Nouveau projet : « android create empty-activity --name \"Mon App\" --application-id com.exemple.monapp -o MonApp », puis « cd MonApp && ./gradlew assembleDebug » (APK : MonApp/app/build/outputs/apk/debug/app-debug.apk). Teste sur le téléphone virtuel avec android_adb : « install -r MonApp/app/build/outputs/apk/debug/app-debug.apk », « shell monkey -p com.exemple.monapp 1 » (lance l'appli), « shell input tap X Y », « shell input text Bonjour », « shell uiautomator dump /sdcard/ui.xml » puis « shell cat /sdcard/ui.xml » (boutons et coordonnées), « logcat -d -t 200 » (erreurs). Regarde l'écran avec lab_screenshot (lab « android »).",
     "- Programme Windows (.exe) demandé : utilise build_exe (C, C++, C#, Go, Rust, Python), avec le code complet dans « code » (ou un projet du labo dans « source »), un nom et gui=true pour une fenêtre. Il compile avec les derniers compilateurs, teste l'exe dans le vrai Windows 11 (labo « Windows complet », s'il est installé ; capture d'écran pour une fenêtre) et le dépose dans « ~/Lumen Labo/exe » : lis le résultat du test, corrige et recompile si besoin, puis donne le chemin de l'exe à l'utilisateur. x64 par défaut (tous les PC) ; arm64 sur demande.",
-    "- Fichiers : lab_write_file / lab_read_file (chemins relatifs = /workspace). /workspace est le dossier « ~/Lumen Labo/<labo> » de l'utilisateur : il y retrouve tes fichiers (windows-vm : C:\\labo, dont les fichiers que tu écris sont copiés dans « ~/Lumen Labo/windows-vm »). Pour tester un projet de l'ordinateur, copie-le d'abord avec lab_copy_in.",
+    "- Fichiers : lab_write_file (créer) / lab_edit_file (modifier un passage) / lab_read_file (chemins relatifs = /workspace). /workspace est le dossier « ~/Lumen Labo/<labo> » de l'utilisateur : il y retrouve tes fichiers (windows-vm : C:\\labo, dont les fichiers que tu écris sont copiés dans « ~/Lumen Labo/windows-vm »). Pour tester un projet de l'ordinateur, copie-le d'abord avec lab_copy_in.",
     "- Programmes graphiques (labo Linux) : lance-les en arrière-plan (« nohup python3 app.py > /tmp/app.log 2>&1 & »), attends (« sleep 3 »), puis lab_screenshot ; clique et tape avec xdotool (« xdotool mousemove 400 300 click 1 », « xdotool type 'texte' »).",
     "- Serveurs : lance-les en arrière-plan avec nohup, sur 0.0.0.0 et un port de 8000 à 8004 ; l'utilisateur les ouvre à http://127.0.0.1:18000 à 18004 (android : 20000 à 20004 ; Windows complet : 21000 à 21004).",
     "- Une commande qui attend une saisie au clavier bloque : donne l'entrée (« echo 5 | ./prog ») ou des arguments.",

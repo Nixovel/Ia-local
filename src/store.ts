@@ -33,7 +33,9 @@ export type ToolCall = {
   args: Record<string, unknown>
   status: 'pending' | 'running' | 'done' | 'error' | 'denied'
   needsApproval?: boolean
-  output?: string
+  output?: string // ce que lit le modèle (sorties de commandes raccourcies : agent/sortie.ts)
+  sortieComplete?: string // ce qu'affiche l'interface quand le modèle a lu une version raccourcie (la sortie entière)
+  contenuApres?: string // edit_file / lab_edit_file : le fichier entier après la modification (panneau de fichiers, aperçu)
   image?: string // capture d'écran (data URL)
   page?: { url: string; titre: string } // web_view : adresse finale et titre de la page vue (affichés sous sa capture)
   memoire?: EffetMemoire // remember / forget / update_memory : souvenir touché (carte « Retenu », bouton Annuler)
