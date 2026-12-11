@@ -174,6 +174,8 @@ class ExpertsEnCache:
         self.prompt = {"lances": 0, "utiles": 0, "urgents": 0, "inutiles": 0}
         self._proteges: set[tuple[int, int]] = set()                         # mode cache : jamais évincés
         self._en_lecture: dict[tuple[int, int], list] = {}                    # mode cache : lus en fond dans le cache
+        self._froids: set[tuple[int, int]] = set()                            # mode cache : lus par le segment (au bout
+                                                                               # froid une fois la protection levée)
         self._fond: threading.Thread | None = None
         self._stop_fond = threading.Event()
         self.trouves = self.lus = 0
@@ -615,8 +617,8 @@ class ExpertsEnCache:
 
     def lancer_cache(self, l: int, experts) -> int:
         """Comme lancer_experts, mais vers des places du CACHE : chaque expert absent prend la place du plus ancien non
-        protégé, entre au bout FROID du LRU (évincé le premier ensuite, comme un segment lu « à la demande ») et reste
-        protégé jusqu'à la couche d'après la sienne (places_cache). Les zones tampon restent prêtées au cache : un petit
+        protégé et reste protégé jusqu'à la couche d'après la sienne (places_cache), puis passe au bout FROID du LRU
+        (évincé le premier ensuite, comme un segment lu « à la demande »). Les zones tampon restent prêtées au cache : un petit
         segment n'en oublie plus le contenu (≈ 1 200 experts, un tiers du cache d'econome). Rend le nombre lancé."""
         n = 0
         with self._verrou:
@@ -628,9 +630,9 @@ class ExpertsEnCache:
                     j, place = self._place_libre(l, self._proteges)
                 except RuntimeError:                                   # tout est protégé : le reste attendra
                     break
-                self._ranger(cle, j, place)
-                self.classes[j].lru.move_to_end(cle, last=False)
+                self._ranger(cle, j, place)                            # au bout CHAUD tant qu'il est protégé
                 self._proteges.add(cle)
+                self._froids.add(cle)
                 self._en_lecture[cle] = [self._fils.submit(self._lire, (place, l, int(e), k)) for k in range(3)]
                 n += 1
         self.prompt["lances"] += n
@@ -651,16 +653,19 @@ class ExpertsEnCache:
         sortie = np.full(self.nombre, -1, dtype=np.int32)
         attente, travaux = [], []
         with self._verrou:
-            self._proteges = {c for c in self._proteges if c[0] >= l}
+            self._lever(l)
             for cle in [c for c in self._en_lecture if c[0] == l and c[1] not in garder]:
                 fs = self._en_lecture.pop(cle)
                 annulees = [f.cancel() for f in fs]
                 for f, a in zip(fs, annulees):
                     if not a:
                         f.result()
+                self._proteges.discard(cle)
+                self._froids.discard(cle)
                 if any(annulees):                                       # lecture incomplète : place rendue
                     self._oublier(cle)
-                self._proteges.discard(cle)
+                else:
+                    self._refroidir(cle)
                 self.prompt["inutiles"] += 1
             demandes = self._proteges | {(l, e) for e in voulus}
             for e in voulus:
@@ -677,8 +682,8 @@ class ExpertsEnCache:
                     self.trouves += 1
                 else:
                     j, place = self._place_libre(l, demandes)
-                    self._ranger(cle, j, place)
-                    self.classes[j].lru.move_to_end(cle, last=False)
+                    self._ranger(cle, j, place)                         # au bout chaud tant qu'il est protégé
+                    self._froids.add(cle)
                     travaux += [(place, l, e, k) for k in range(3)]
                     self.prompt["urgents"] += 1
                     self.lus += 1
@@ -699,6 +704,24 @@ class ExpertsEnCache:
                 j = self._ou.get(cle)
                 if j is not None:
                     self.classes[j].lru.move_to_end(cle)
+                    self._froids.discard(cle)
+
+    def _refroidir(self, cle) -> None:
+        """Sous le verrou : l'expert passe au bout FROID du LRU (évincé le premier)."""
+        j = self._ou.get(cle)
+        if j is not None:
+            self.classes[j].lru.move_to_end(cle, last=False)
+
+    def _lever(self, l: int) -> None:
+        """Sous le verrou : fin de la protection des experts des couches avant l (leurs calculs sont évalués) ; ceux que
+        le segment a lus passent au bout froid. Protégés, ils restaient au bout chaud : rangés tout de suite au bout
+        froid, chaque recherche d'une place à libérer (_place_libre, depuis le bout froid) devait d'abord les sauter
+        tous (centaines par couche), soit 1 à 2 s de Python pour 500 jetons."""
+        for cle in [c for c in self._proteges if c[0] < l]:
+            self._proteges.discard(cle)
+            if cle in self._froids:
+                self._froids.discard(cle)
+                self._refroidir(cle)
 
     def finir_cache(self) -> None:
         """Fin d'un segment en mode cache (ou erreur au milieu) : plus de lecture en vol, plus de protection."""
@@ -710,7 +733,12 @@ class ExpertsEnCache:
                         f.result()
                 if any(annulees):
                     self._oublier(cle)
+                    self._froids.discard(cle)
             self._en_lecture.clear()
+            self._lever(1 << 30)
+            for cle in list(self._froids):
+                self._refroidir(cle)
+            self._froids.clear()
             self._proteges.clear()
 
     def adopter(self, l: int, zone: int, experts, places: np.ndarray | None = None) -> None:

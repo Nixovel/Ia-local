@@ -766,7 +766,8 @@ def _flux_borne(url: str, corps: dict, plafond: int, delai: float = 3600) -> dic
                 reflexion.append(d.get("reasoning_content") or "")
                 for c in d.get("tool_calls") or []:
                     appels[c.get("index", len(appels))] = c
-                n += 1
+                if d.get("content") or d.get("reasoning_content") or d.get("tool_calls"):
+                    n += 1                         # (le premier morceau ne porte que le rôle : pas compté)
             if n >= plafond:
                 coupee = True
                 break
@@ -864,6 +865,8 @@ def _analyser(lignes: list[str]) -> dict:
         elif m := re.search(r"prompt : (\d+) jetons dont (\d+) repris, lu en ([\d.]+) s", l):
             d["prompt"], d["repris"], d["lecture_s"] = int(m[1]), int(m[2]), float(m[3])
         elif m := re.search(r"réponse : (\d+) jetons, ([\d.]+) jetons/s(?: \(MTP : (\d+)/(\d+))?", l):
+            if int(m[1]) < d.get("reponse", 0):
+                continue                     # la ligne en retard d'une requête coupée (« Arrêter ») : pas celle-ci
             d["reponse"], d["jetons_s"] = int(m[1]), float(m[2])
             if m[3]:
                 d["mtp"] = [int(m[3]), int(m[4])]
@@ -995,7 +998,8 @@ def seance(a) -> dict:
 AJOUTS_DOCS = ("attention.md", "blocs.md", "formats.md", "mlx-et-ssd.md", "multiplateforme.md")
 QUESTION_AJOUTS = ("Lis les pages de documentation du moteur que je vais te donner l'une après l'autre (avec web_fetch), "
                    "puis explique-moi comment le moteur lit un long prompt.")
-QUESTION_ECRITURE = "Merci. Résume en détail ce que tu as appris de ces pages, point par point."
+QUESTION_ECRITURE = ("Merci, ça suffit : n'appelle plus aucun outil. Résume maintenant en détail, point par point, ce "
+                     "que tu as appris de ces pages.")
 
 
 class _Decoupe:
@@ -1083,6 +1087,11 @@ def ajouts(a) -> dict:
             corps.pop("tools")
         r = _flux_borne(url, corps, plafond)
         lignes, pos = _lignes_journal(journal, pos)
+        attente = time.time()
+        while genre == "ecriture" and (_analyser(lignes).get("reponse") or 0) < 20 and time.time() - attente < 15:
+            time.sleep(0.5)                                # la ligne « réponse » s'écrit quand le moteur s'arrête
+            plus, pos = _lignes_journal(journal, pos)
+            lignes += plus
         return noter(genre, palier, r, lignes)
 
     etat_dir = Path(a.etat_dir).expanduser()

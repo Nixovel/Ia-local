@@ -60,8 +60,8 @@ class TestTuiles(unittest.TestCase):
             self.assertTrue(vus.all())
             self.assertTrue((t["jetons"] == t["ordre"] // 3).all())
         self.assertEqual(noyaux.largeur_tuile(100, 50), 8)
-        self.assertEqual(noyaux.largeur_tuile(2000, 100), 16)
-        self.assertEqual(noyaux.largeur_tuile(5000, 100), 32)
+        self.assertEqual(noyaux.largeur_tuile(3200, 100), 8)
+        self.assertEqual(noyaux.largeur_tuile(5000, 100), 16)
 
     def test_formats_melanges(self):
         """Paires (jeton, expert) d'un segment : plusieurs jetons par expert, nombres inégaux (tuiles incomplètes ou
@@ -104,6 +104,9 @@ class TestTuiles(unittest.TestCase):
                 y = np.array(noyaux.moe_tuiles(mx.array(x), arene, places, w, disp, bn=bn))
                 self.assertLess(ecart(y, ref), 1e-5, f"{formats} bn={bn}")
                 self.assertLess(ecart(y, paires), 1e-5, f"{formats} bn={bn}")
+                # gros segments : tuiles en float16, sommes en float32 (comme l'ancien chemin des longs prompts)
+                y16 = np.array(noyaux.moe_tuiles(mx.array(x), arene, places, w, disp, bn=bn, demi=True))
+                self.assertLess(ecart(y16, ref), 3e-3, f"{formats} bn={bn} float16")
 
 
 class _Etat:
@@ -248,7 +251,6 @@ class TestUnion(_Miniature):
             self.assertEqual(ex.lancer_cache(1, [0, 1, 2]), 3)
             self.assertEqual(ex.lancer_cache(1, [2]), 0)                  # déjà en lecture
             self.assertEqual([c for c in ex.ordre() if c in chauds], chauds)   # rien d'évincé (places libres)
-            self.assertEqual(ex.ordre()[0][0], 1)                        # les lancés : au bout froid
             places = ex.places_cache(1, [1, 2, 3])                       # 0 prédit à tort, 3 lu en urgence
             self.assertEqual(places[0], -1)
             self.assertTrue((places[1:] >= 0).all())
@@ -257,7 +259,10 @@ class TestUnion(_Miniature):
             ex.rechauffer(1, [3])
             self.assertEqual(ex.ordre()[-1], (1, 3))                     # au bout chaud
             ex.finir_cache()
-            self.assertFalse(ex._proteges or ex._en_lecture)
+            self.assertFalse(ex._proteges or ex._en_lecture or ex._froids)
+            ordre = ex.ordre()
+            self.assertEqual(set(ordre[:2]), {(1, 1), (1, 2)})           # lus par le segment : au bout froid
+            self.assertEqual(ordre[-1], (1, 3))                          # réchauffé : au bout chaud
             d = ex.dispositions[1]
             for e in (1, 2, 3):
                 t = self.m.gguf.tenseurs["blk.1.ffn_gate_exps.weight"]

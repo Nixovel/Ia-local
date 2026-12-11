@@ -734,7 +734,10 @@ class Modele:
                     pr = _projection_f32(q["ffn_gate_inp"], X)
                     kp = min(PREDITS, pr.shape[-1])
                     choix = mx.argpartition(-pr, kth=kp - 1, axis=-1)[:, :kp]
-                    suivante = np.unique(np.array(choix))
+                    # Les plus prédits d'abord (nombre de jetons qui les choisissent) : les moins sûrs, en fin de file,
+                    # sont souvent encore à lire quand la couche annule ses prédictions fausses (places_*)
+                    votes = np.bincount(np.array(choix).reshape(-1), minlength=pr.shape[-1])
+                    suivante = np.argsort(-votes, kind="stable")[: int((votes > 0).sum())]
                 if cache:
                     places = ex.places_cache(l, np.unique(idx))
                     if l + 1 < n:
