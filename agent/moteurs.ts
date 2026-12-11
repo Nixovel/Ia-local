@@ -998,10 +998,30 @@ async function tailleDe(k: Connu): Promise<{ size: number; modified: string }> {
   return { size: k.taille, modified: k.modifie ?? (await fileInfo(k.fichier ?? '')).modified }
 }
 
-/** Modèles servis par ce processus (null s'il ne répond pas), capacités et gabarit lus dans /props ; gardés en cache. */
-async function lire(m: Moteur, i: Instance): Promise<{ modeles: ModeleMoteur[]; props: Obj } | null> {
+/**
+ * Modèles servis par ce processus (null s'il ne répond pas), capacités et gabarit lus dans /props ; gardés en cache.
+ * /props muet (moteur occupé ou qui démarre) : `props` vaut null et rien de ce qu'il dit n'est connu. Avant, il comptait
+ * pour vide : gabarit « », sans réflexion ni vision, écrits dans moteurs.json par-dessus ce qui y était, et le pont
+ * (agent/strata.ts, gabaritServi) relisait /props à chaque requête. Maintenant, ce qui est gardé reste (seul le contexte,
+ * lu dans /v1/models, est à jour), rien n'est écrit, et la lecture suivante redemande /props.
+ */
+async function lire(m: Moteur, i: Instance): Promise<{ modeles: ModeleMoteur[]; props: Obj | null } | null> {
   try {
-    const [list, props] = await Promise.all([getJson<{ data?: Obj[] }>(`${i.url}/v1/models`), getJson<Obj>(`${i.url}/props`).catch((): Obj => ({}))])
+    const [list, props] = await Promise.all([getJson<{ data?: Obj[] }>(`${i.url}/v1/models`), getJson<Obj>(`${i.url}/props`).catch((): null => null)])
+    if (!props) {
+      const modeles = await Promise.all(
+        (list.data ?? []).filter(charge).map(async (x): Promise<ModeleMoteur> => {
+          const id = String(x.id)
+          const ctx = Number(x.context_length ?? x.max_model_len) || 32768
+          const garde = await enCache(m, id).catch(() => undefined)
+          if (garde) return { ...garde, ctx }
+          // Jamais lu : les capacités supposées de modeles(), sans rien en garder
+          const vision = ((x.architecture as Obj | undefined)?.input_modalities as string[] | undefined)?.includes('image') === true
+          return { id, ctx, vision, tools: true, thinking: true, template: '', size: 0, modified: now() }
+        }),
+      )
+      return { modeles, props: null }
+    }
     const template = String(props.chat_template ?? '')
     const caps = (props.chat_template_caps ?? {}) as Obj
     const vision = (props.modalities as Obj | undefined)?.vision === true
@@ -1065,9 +1085,9 @@ export async function charges(m: Moteur): Promise<Charge[]> {
         if (vu) modeles = [vu]
       }
       if (!modeles.length) return []
-      const p = lu?.props.lumen_plan
+      const p = lu?.props?.lumen_plan
       const plan = p && typeof p === 'object' && !Array.isArray(p) ? (p as Obj) : null
-      const { ram, carte } = await mesureDe(i, lu?.props)
+      const { ram, carte } = await mesureDe(i, lu?.props ?? undefined)
       // Comme /api/ps d'Ollama : size en tout (RAM, plus la carte graphique à part), size_vram sur la carte. Mesurées
       // par le moteur s'il les donne (0 sur le processeur seul) ; sinon le plan de placement, sinon tout sur la puce
       // (mémoire unifiée du Mac)

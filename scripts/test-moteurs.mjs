@@ -532,6 +532,8 @@ try {
     LUMEN_MOTEUR_LISTER_CMD: `echo x >> '${appels}'; cat '${liste}'`,
     // Déjà trouvé par le listeur : pas de doublon
     LUMEN_MOTEUR_MODELE: MODELE,
+    // Tant que ce fichier existe, /props du faux moteur ne répond pas (moteur trop occupé)
+    LUMEN_FAUX_PROPS_MUET: path.join(tmp, 'props-muet'),
   }
   console.log(`Faux Strata : ${pS}, faux moteur de Lumen : ${pL}, dossier : ${tmp}`)
   const { base, vite } = await lancerVite(env)
@@ -570,6 +572,18 @@ try {
     verifier('2e message : pas de redémarrage', r2.content === `Bonjour de ${ID_LUMEN} !` && r2.thinking === '' && demarrages() === 1, `${demarrages()} démarrages`)
     const n = readFileSync(appels, 'utf8').split('\n').filter(Boolean).length
     verifier('listeur lancé une seule fois (liste gardée 30 s)', n === 1, `${n} lancements`)
+    // /props muet (moteur occupé) : ce que Lumen sait du modèle reste (avant : gabarit vide, sans réflexion, écrit dans
+    // moteurs.json par-dessus le bon)
+    const muet = path.join(tmp, 'props-muet')
+    writeFileSync(muet, '')
+    const psMuet = await getJson(`${base}/lumen/api/ps`)
+    const tagsMuet = await getJson(`${base}/lumen/api/tags`)
+    const cacheMuet = JSON.parse(readFileSync(path.join(etat, 'moteurs.json'), 'utf8')).modeles?.[LUMEN]
+    verifier('/props muet : modèle toujours listé comme chargé', psMuet.body.models?.[0]?.name === LUMEN && tagsMuet.body.models?.some((m) => m.name === LUMEN), JSON.stringify(psMuet.body))
+    verifier('/props muet : gabarit et capacités gardés dans moteurs.json', cacheMuet?.template?.includes('reasoning_effort') && cacheMuet?.thinking === true, JSON.stringify(cacheMuet).slice(0, 200))
+    const showMuet = await postJson(`${base}/lumen/api/show`, { model: LUMEN })
+    verifier('/props muet : show garde la réflexion et le gabarit', showMuet.status === 200 && showMuet.body.capabilities.includes('thinking') && String(showMuet.body.template ?? '').includes('reasoning_effort'), JSON.stringify(showMuet.body).slice(0, 200))
+    rmSync(muet, { force: true })
   }
 
   console.log('\n3. Bascule : démarrer Strata arrête le moteur de Lumen')

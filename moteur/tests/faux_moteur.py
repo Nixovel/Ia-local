@@ -15,6 +15,9 @@ avec un générateur qui récite une phrase. Il ne lit que l'en-tête du GGUF (j
   --plan        fichier JSON du plan de placement que /props annonce (« lumen_plan »), comme le fera le vrai moteur sur
                 PC (lot C3) ; absent ou introuvable : aucun plan.
 
+Variable LUMEN_FAUX_PROPS_MUET : tant que le fichier qu'elle nomme existe, /props ne répond pas (connexion fermée sans
+réponse), comme un moteur trop occupé pour répondre.
+
 Utilisé par scripts/test-moteurs.mjs (démarrage et arrêt automatiques des moteurs par Lumen).
 """
 from __future__ import annotations
@@ -81,6 +84,9 @@ class FauxServeur(Serveur):
         self.plan = plan
 
     def props(self) -> dict:
+        muet = os.environ.get("LUMEN_FAUX_PROPS_MUET", "")
+        if muet and Path(muet).exists():
+            raise ConnectionAbortedError("/props muet (LUMEN_FAUX_PROPS_MUET)")
         d = super().props()
         if self.plan is not None:
             d["lumen_plan"] = self.plan

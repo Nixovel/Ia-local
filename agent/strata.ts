@@ -356,19 +356,29 @@ export const aNiveauxDeReflexion = (gabarit?: string) => !!gabarit && gabarit.in
 
 /** Gabarit du modèle que sert un processus du moteur de Lumen (adresse) : connu du pont, sinon lu dans son /props. */
 const gabarits = new Map<string, string>()
+/** Dernier essai resté sans gabarit, par processus et modèle : on réessaie plus tard, pas à chaque requête. */
+const essaisGabarit = new Map<string, number>()
+const REESSAI_GABARIT = 20_000
 async function gabaritServi(m: Moteur, id: string, adresse: string): Promise<string> {
   const cle = `${adresse}|${id}`
   const garde = gabarits.get(cle)
   if (garde) return garde
-  let gabarit = ((await modelesActifs(m).catch(() => null)) ?? []).find((y) => y.id === id)?.template || (await enCache(m, id).catch(() => undefined))?.template || ''
+  // Lu quand il tournait (moteurs.json) : un /props muet ne l'efface plus (agent/moteurs.ts, lire)
+  const enMemoire = async () => (await enCache(m, id).catch(() => undefined))?.template || ''
+  // Inconnu au dernier essai (jamais lu, moteur occupé ou qui démarre) : on ne redemande qu'au bout de 20 s. Avant,
+  // chaque requête interrogeait le moteur (jusqu'à 3 s + 2 s) pendant qu'il était trop occupé pour répondre
+  if (Date.now() - (essaisGabarit.get(cle) ?? 0) < REESSAI_GABARIT) return enMemoire()
+  let gabarit = ((await modelesActifs(m).catch(() => null)) ?? []).find((y) => y.id === id)?.template || (await enMemoire())
   if (!gabarit) {
-    // /props illisible quand le pont l'a lu (moteur occupé, démarrage) : le gabarit gardé est vide, on le redemande
     const props: Obj = await fetch(`${adresse}/props`, { signal: AbortSignal.timeout(2000) })
       .then((r): Promise<Obj> | Obj => (r.ok ? (r.json() as Promise<Obj>) : {}))
       .catch((): Obj => ({}))
     gabarit = String(props.chat_template ?? '')
   }
-  if (gabarit) gabarits.set(cle, gabarit)
+  if (gabarit) {
+    gabarits.set(cle, gabarit)
+    essaisGabarit.delete(cle)
+  } else essaisGabarit.set(cle, Date.now())
   return gabarit
 }
 
