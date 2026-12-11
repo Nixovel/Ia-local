@@ -82,6 +82,9 @@ MORCEAU = 1024                 # jetons calculés ensemble dans une couche (mém
 PREDITS = 10                   # lecture d'un prompt par union (experts autres que Q2_0, _couches_generiques) : choix du
                                # routeur de la couche l + 1, appliqué à l'entrée du MoE de la couche l, gardés par jeton
                                # pour prédire l'union de la couche suivante (lue en fond pendant le calcul)
+PETIT = 16                     # experts génériques : jusqu'à ce nombre de jetons, un segment passe par le chemin de
+                               # génération (≤ NT_MAX jetons par passe) ; mesuré (préchauffage de Lumen, 10 jetons neufs
+                               # dont une frontière) : 0,4 à 0,5 s en deux passes, 0,5 à 0,6 s couche par couche
 SEUIL_ZONES = 512              # jusqu'à ce nombre de jetons, l'union est lue DANS le cache, au bout froid du LRU
                                # (ExpertsEnCache.lancer_cache) : les zones tampon restent prêtées au cache et rien n'y est
                                # oublié ; au-delà, dans les zones tampon (qui sont alors reprises au cache)
@@ -457,11 +460,11 @@ class Modele:
 
     def _par_couche(self, T: int) -> bool:
         """Lecture couche par couche (une lecture de chaque couche d'experts pour tout le segment, en fond) ? Il faut
-        les deux zones tampon. Experts génériques : dès plus de NT_MAX jetons (seule l'union des experts choisis est
+        les deux zones tampon. Experts génériques : au-delà de PETIT jetons (seule l'union des experts choisis est
         lue, prédite une couche d'avance : _couches_generiques) ; Q2_0 : au-delà de SEUIL_COUCHE (tous les absents)."""
         if getattr(self.experts, "zones", 0) < 2:
             return False
-        return T > (NT_MAX if self._generiques() else SEUIL_COUCHE)
+        return T > (PETIT if self._generiques() else SEUIL_COUCHE)
 
     def avancer_points(self, ids: list[int], etat: Etat, points: list[int]) -> tuple[mx.array, list[Etat]]:
         """Comme avancer(ids, etat), et rend aussi l'état après ids[:c] pour chaque c de `points` (0 < c < len(ids),

@@ -1266,3 +1266,121 @@ la réflexion (même phénomène qu'entre deux découpages du prompt, § 9.3 ; 2
 - Empreinte maximale pendant la lecture d'un long résultat d'outil : 17 Gio en econome (plafond 15,2), 24,3 à 25 Gio
   en rapide (limite de la puce 24,96), avant comme après ces changements : `LECTURE` n'est réservé qu'au-delà de
   32 768 jetons. À mesurer finement (relevé toutes les 2 s) avant de le réserver plus tôt.
+
+## 13. Décembre 2026 : petits ajouts au-dessus d'une longue conversation (lecture des prompts, branche opti-prefill)
+
+Constat (journal de Lumen du 11/12/2026, Flash-Next IQ3_XXS, econome, tête MTP, mode Agent, conversations de 5 000 à
+17 000 jetons) : chaque étape de l'agent relit quelques dizaines à quelques centaines de jetons (son appel d'outil, le
+résultat, le début de sa réponse) au-dessus d'une conversation reprise, et cela coûtait plus que d'écrire : 101 jetons
+neufs lus en 7,5 s, 822 en 16,6 s, 889 en 21,5 s ; un prompt neuf de 4 410 jetons en 75,7 s.
+
+### 13.1 Causes (mesurées)
+
+Profil dans le processus (`modele.Modele`, econome, tête MTP, cache d'experts remis à son état du démarrage avant chaque
+ajout ; texte : la doc du moteur au-dessus des consignes de Lumen) :
+
+| Ajout | 5 000 | 10 000 | 15 000 | Où part le temps (10 000) |
+|---|---|---|---|---|
+| 5 jetons | 0,43 s | 0,40 s | 0,46 s | 1 045 experts lus (chemin de génération) |
+| 100 jetons | 3,81 s | 3,35 s | 3,48 s | lectures synchrones de l'union 2,1 s (7 843 experts, 13,7 Go), experts par paires 1,2 s |
+| 500 jetons | 7,43 s | 7,68 s | 8,01 s | experts 4,5 s, attention et partie dense 1,7 s ; 23 362 experts lus (TOUS les absents) |
+| 800 jetons | 10,95 s | 10,19 s | 11,22 s | experts 6,9 s (union déquantifiée en float16), attention 2,3 s |
+| 5 000 jetons | — | 30,9 s | 33,5 s | experts 17,7 s, attention et partie dense 11,7 s |
+
+- **Le calcul des experts** dominait, pas le SSD : de 9 à 5 120 paires (jeton, expert), le noyau de génération décode
+  l'expert UNE FOIS PAR JETON qui le choisit (500 jetons : 5 000 décodages par couche pour une union de 300 experts) ;
+  au-delà, l'union était déquantifiée en float16 (≈ 3,9 Go écrits puis relus par couche).
+- **Lectures** : au-delà de 256 jetons, chaque couche lisait TOUS ses experts absents (≈ 470 sur 512 en econome, 40 Go
+  et ≈ 6 s de SSD par passe), quel que soit le nombre de jetons (l'union de 500 jetons : ≈ 300 par couche) ; en deçà,
+  l'union « à la demande », sans recouvrement (100 jetons : 2,1 s d'attente).
+- **Plusieurs passes par ajout** : le générateur coupait la lecture à chaque point de sauvegarde (première frontière
+  après la reprise, début de la réponse, avant un dernier message vide) ; un ajout de l'agent (appel d'outil | résultat |
+  début de réponse) se lisait en 2 ou 3 passes, chacune relisant ses experts sur le SSD (les experts d'une passe,
+  rangés au bout froid du cache, étaient évincés par la suivante).
+- Le « coût fixe » d'un tout petit ajout (≈ 10 jetons : le préchauffage de Lumen) n'est que de 0,4 à 0,5 s dans le
+  serveur rejoué (banc ci-dessous, deux passes de 5 jetons par le chemin de génération) ; les 1,4 à 2,5 s du journal
+  n'ont pas été reproduits (état du cache d'experts après une longue réponse, redimensionnement de l'arène ?).
+
+### 13.2 Ce qui a changé
+
+- **Experts d'un segment calculés par tuiles** (`noyaux.moe_tuiles`). Les paires (jeton, expert) sont triées par
+  expert ; une tuile = un expert et jusqu'à BN de ses jetons. Un groupe de 128 fils calcule BM = 512 / BN lignes de la
+  tuile : à chaque pas de BK = 2 048 / BM colonnes, chaque fil décode UN morceau de 16 poids avec le chargeur du format
+  (le même que les GEMV et le noyau de génération) dans la mémoire du groupe, rangé colonne par colonne (rangés ligne
+  par ligne, 16 fils voisins écrivaient dans le même banc), les jetons de la tuile y sont copiés, puis les 4 groupes
+  SIMD multiplient par matrices 8 × 8 en float32 (`simdgroup_float8x8`), avec deux accumulateurs NOMMÉS chacun (des
+  tableaux de matrices finissaient en mémoire privée : 5 à 7 fois plus lent). gate, up et SwiGLU dans un noyau, down
+  pondéré dans un autre, puis la somme des k sorties de chaque jeton par un petit noyau (sans recopier les paires dans
+  l'ordre des jetons : 420 Mo pour 4 096 jetons). Écart avec le noyau par paires : 1e-6 (sommes dans un autre ordre).
+  Mesure sur une vraie couche (IQ2_XS / IQ4_NL, 512 experts) : 500 jetons 92,7 → 36,7 ms, 800 jetons 153,6 → 53,3 ms,
+  2 000 jetons 104,7 ms. BN = 8 jusqu'à 32 jetons par expert en moyenne, 16 au-delà ; 32 n'est jamais plus rapide (32 Kio
+  de mémoire par groupe), et des tuiles en float16 non plus (4 096 jetons : 222 ms contre 202 ; paramètre `demi`, coupé).
+- **Lecture par l'union des experts choisis, prédite une couche d'avance** (`Modele._couches_generiques`). Pour les
+  experts autres que Q2_0 (IQ3_XXS…), tout segment de plus de PETIT = 16 jetons est lu couche par couche : l'attention
+  de la couche l pour tous ses jetons, le routeur sur tous à la fois (l'union de la couche), et le routeur de la couche
+  l + 1 appliqué à la même entrée, dont les PREDITS = 10 premiers choix par jeton prédisent l'union suivante, lancée EN
+  FOND (les experts choisis par le plus de jetons d'abord) pendant le calcul des experts de l et l'attention de l + 1 ;
+  les experts qu'elle a manqués sont lus en urgence, les prédits inutiles annulés s'ils ne sont pas commencés. Prédiction
+  mesurée (10 000 jetons de contexte) : 100 jetons → 6 238 utiles, 1 895 manqués, 1 789 inutiles ; 800 jetons → 13 538,
+  1 740, 2 065. Au-delà de SEUIL_TOUT = 2 048 jetons l'union approche 512 : tous les absents de l + 1, dès le début de la
+  couche l, comme avant.
+  - Jusqu'à SEUIL_ZONES = 512 jetons, l'union est lue DANS le cache (`ExpertsEnCache.lancer_cache`, `places_cache`) :
+    protégée le temps de sa couche (au bout chaud, puis au bout froid une fois la couche calculée : rangés tout de suite
+    au bout froid, chaque recherche de place les sautait tous, 1 à 2 s de Python pour 500 jetons) ; les zones tampon
+    restent prêtées au cache (les reprendre oubliait ≈ 1 200 experts, un tiers du cache d'econome, à chaque étape de
+    l'agent). Au-delà, dans les zones tampon (`lancer_experts`, `places_experts`), comme les longs prompts d'avant.
+- **Un segment lu d'un trait, états gardés aux frontières** (`Modele.avancer_points`,
+  `Architecture.points_en_une_passe`, `generateur.generer`) : une seule passe ; au passage de chaque point (fin d'un
+  morceau), l'état de la couche (GDN, cache QSA, PLE) est copié (sans recopie : les tableaux de MLX sont des valeurs),
+  puis la tête MTP reçoit les c premiers jetons. Les autres architectures, et le chemin PC (qwen4exp_f), gardent la
+  lecture coupée (`Architecture.avancer_points` par défaut).
+- **Mémoire retenue par des vues** : `em.h = R[T − 1 : T]` (tête MTP, après un long prompt) et `etat.hist = H[T:]`
+  (PLE) étaient des vues qui gardaient tout R (T × 40 Kio : 671 Mio pour un morceau de 16 384 jetons ; 320 Mio mesurés
+  pour 8 192) dans l'état et dans chaque instantané qui le partage ; ce sont désormais des copies (× 1 : mêmes bits).
+  L'appelant de la lecture couche par couche ne garde plus non plus l'entrée de la couche 0 pendant toute la passe.
+
+### 13.3 Mesures : le serveur lancé comme Lumen (`outils/mesure_opti.py ajouts`, 11/12/2026, sur secteur)
+
+Serveur du code d'origine (`git archive` de ba32d2c) puis du nouveau, chacun lancé comme Lumen le lance (`--memoire
+econome`, `--contexte auto`, tête MTP, vision), aucun autre modèle chargé, mode déterministe, réflexion « medium » ; la
+vraie requête Agent + Web de Lumen (3 269 jetons de consignes et d'outils), puis une conversation d'agent qui grandit :
+appels `web_fetch` et leurs résultats (la doc du moteur, jamais deux fois le même texte), le préchauffage de Lumen
+(historique + message vide, `max_tokens` 1), des étapes d'agent à ≈ 100, 500 et 800 jetons neufs, des écritures de
+≈ 210 jetons. Le Mac échangeait déjà 11 à 14 Go sur le disque (autres applications). Lecture du prompt (« lu en »,
+journal du moteur), avant → après :
+
+| Jetons neufs | à ≈ 5 000 | à ≈ 10 000 | à ≈ 15 000 |
+|---|---|---|---|
+| 10 (préchauffage) | 0,4 → 0,6 s | 0,5 → 0,6 s | 0,5 → 0,5 s |
+| ≈ 105 | 5,0 → **3,0 s** | 4,9 → **2,9 s** | 4,8 → **2,9 s** |
+| ≈ 506 | 10,3 → **5,3 s** | 9,9 → **5,3 s** | 9,8 → **5,5 s** |
+| ≈ 806 | 14,6 → **6,3 s** | 15,1 → **6,3 s** | 13,1 → **6,5 s** |
+| 598 / 3 602 (gros résultat d'outil) | 12,7 → 5,5 s | 26,9 → 21,3 s | 26,2 → 21,6 s |
+
+| | avant | après |
+|---|---|---|
+| Prompt neuf de 4 361 jetons (aucun socle) | 35,5 s (39,2 au premier essai) | **26,1 s** (25,7) |
+| Écriture à 2 000 / 11 400 / 16 400 jetons (jetons/s, MTP) | 11,4 / 10,6 / 10,5 | 11,5 / 11,2 / 11,0 |
+| Empreinte maximale relevée (toutes les 2 s) / depuis le lancement | 16,3 / 17,4 Gio | 17,1 / 19,0 Gio |
+
+Pic de mémoire de MLX dans le processus (prompt neuf de 4 400 jetons, puis 800, puis 100) : 12,37 / 12,19 / 11,47 Gio
+avant, 12,38 / 11,89 / 11,45 après ; l'écart de l'empreinte maximale du serveur ne vient donc pas de la lecture des
+prompts (à suivre, voir § 13.4). Textes : `outils/verifier.py` contre Strata (IQ3_XXS) **95/96**, comme avant (la même
+quasi-égalité « brû » / « aspir ») ; les écritures du banc suivent celles de l'ancien code sur 439, 103 et 90 caractères
+(réflexion comprise) puis s'en écartent à une quasi-égalité, comme entre deux découpages du prompt (§ 9.3, § 12.3) :
+experts en float32 par tuiles (avant : float16 au-delà de 5 120 paires), segments lus d'un trait.
+
+### 13.4 Ce qui reste
+
+- **Le SSD borne les petits ajouts** : 100 jetons neufs lisent l'union de leurs experts, ≈ 180 par couche, presque
+  tous absents (le cache d'econome n'en a que 6 % : il garde les experts de la génération, pas ceux d'un texte d'outil
+  nouveau) : ≈ 8 000 experts, 14 Go, 2,1 s à 6,7 Go/s. 3 fois plus vite demanderait un cache bien plus grand (mode
+  rapide) ou un autre format d'experts sur le disque.
+- **Prédiction de l'union** : 20 % des lectures d'un petit ajout sont manquées (lues en urgence) et autant inutiles ;
+  un routeur de la couche l + 2, ou un seuil de probabilité, pourrait faire mieux (à mesurer).
+- **Gros prompts** : les experts par tuiles restent le premier poste (5 000 jetons : 12,6 s), limités ni par les
+  multiplications (float16 pas plus rapide) ni par le SSD ; à creuser (occupation de la puce, copie des jetons dans la
+  tuile). Puis l'attention masquée au-delà de 2 051 jetons (pas de noyau fusionné pour des têtes de 256).
+- **Écriture en contexte long** : ≈ 11 jetons/s en econome à 11 000-16 000 jetons, pas 12 ; l'arène rétrécit à 5 Gio
+  au-delà de ≈ 16 000 jetons (instantanés et socles en mémoire), et l'acceptation du MTP baisse (57 à 65 % contre 80 %).
+- Les noyaux par tuiles se compilent à leur premier usage (≈ 1 s au premier petit ajout d'une session).

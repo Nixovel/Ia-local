@@ -1174,7 +1174,8 @@ def comparer_ajouts(fichiers: list[str]) -> None:
             if m["genre"] == "ecriture":
                 c += f" {m.get('jetons_s')} j/s"
             cellules.append(c.rjust(28))
-        meme = all(x is not None and (x["texte"], x["reflexion"]) == (ref["texte"], ref["reflexion"]) for x in autres)
+        meme = all(x is not None and (x.get("texte"), x.get("reflexion")) == (ref.get("texte"), ref.get("reflexion"))
+                   for x in autres)
         pareils += meme
         total += 1
         print(f"{ref['genre']:12s} {str(ref['palier']):>6s}  " + " | ".join(cellules) + ("" if meme else "  (texte différent)"))

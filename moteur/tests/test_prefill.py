@@ -12,7 +12,7 @@ Lecture des prompts de Flash-Next plus rapide (décembre 2026, branche opti-pref
                           sont lus, ceux prédits à tort sont annulés, le cache n'est pas touché, les octets sont justes.
   TestUnePasse            (créneau puce) miniature qwen4exp : avancer_points(ids, points) donne les mêmes logits (aux
                           arrondis près) que la lecture coupée à chaque point, des états aux points qui continuent comme
-                          eux, et la lecture couche par couche sert dès NT_MAX + 1 jetons.
+                          eux, et la lecture couche par couche sert au-delà de PETIT jetons.
 """
 import importlib.util
 import os
@@ -333,15 +333,15 @@ class TestUnePasse(_Miniature):
     def test_points_indexeur_clairseme(self):
         self._comparer(60, [3, 50], budget=4)                    # l'indexeur sert dès 17 jetons
 
-    def test_chemin_couche_par_couche_des_neuf_jetons(self):
-        from lumen_moteur.noyaux import NT_MAX
+    def test_chemin_couche_par_couche_au_dela_de_petit(self):
+        from lumen_moteur.modele import PETIT
         m = self.m
         self.assertTrue(m._generiques())
-        self.assertFalse(m._par_couche(NT_MAX))
-        self.assertTrue(m._par_couche(NT_MAX + 1))
+        self.assertFalse(m._par_couche(PETIT))
+        self.assertTrue(m._par_couche(PETIT + 1))
         u0 = dict(m.experts.prompt)
         e = m.etat_neuf()
-        m.avancer(list(range(10, 10 + NT_MAX + 1)), e)
+        m.avancer(list(range(10, 10 + PETIT + 1)), e)
         self.assertGreater(m.experts.prompt["utiles"] + m.experts.prompt["urgents"],
                            u0["utiles"] + u0["urgents"] - 1)
 

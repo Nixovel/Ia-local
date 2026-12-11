@@ -143,6 +143,19 @@ sans brouillon, experts lus sur le SSD) :
    - **qwen4exp générique** (`docs/mlx-et-ssd.md` § 11) : largeur, couches, experts, têtes et tenseurs fusionnés lus
      dans l'en-tête ; Qwen4-35B-A3B (UD-Q6_K_XL) est accepté et répond (premier essai), Flash-Next garde ses textes.
 
+10. **Petits ajouts au-dessus d'une longue conversation (mode Agent)** — décembre 2026, branche opti-prefill (détails :
+    `docs/mlx-et-ssd.md` § 13 ; outil `outils/mesure_opti.py ajouts` ; tests `tests/test_prefill.py`).
+    - **Experts par tuiles** (`noyaux.moe_tuiles`) : un segment de prompt décode chaque expert une fois pour tous ses
+      jetons (avant : une fois par jeton, ou l'union en float16), matrices 8 × 8 en float32.
+    - **Lecture par l'union** des experts choisis, prédite une couche d'avance et lue en fond (avant : tous les absents
+      de chaque couche au-delà de 256 jetons, ou l'union sans recouvrement en deçà) ; petits segments lus dans le cache
+      lui-même, au bout froid, sans reprendre les zones tampon.
+    - **Un segment d'un trait** (`Modele.avancer_points`) : états gardés aux frontières de message au passage, au lieu
+      d'une passe (et d'une relecture des experts) par message.
+    - Serveur lancé comme Lumen, econome, IQ3_XXS : étapes d'agent de ≈ 100 / 500 / 800 jetons à 5 000-15 000 jetons de
+      contexte **4,8-5,0 → 2,9-3,0 s, 9,8-10,3 → 5,3-5,5 s, 13,1-15,1 → 6,3-6,5 s** ; prompt neuf de 4 361 jetons
+      **35,5 → 26,1 s** ; écriture inchangée (≈ 11 jetons/s à 11 000-16 000 jetons) ; verifier 95/96.
+
 ## Lancer le moteur
 
 ```bash
