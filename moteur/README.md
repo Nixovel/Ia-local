@@ -153,8 +153,8 @@ sans brouillon, experts lus sur le SSD) :
     - **Un segment d'un trait** (`Modele.avancer_points`) : états gardés aux frontières de message au passage, au lieu
       d'une passe (et d'une relecture des experts) par message.
     - Serveur lancé comme Lumen, econome, IQ3_XXS : étapes d'agent de ≈ 100 / 500 / 800 jetons à 5 000-15 000 jetons de
-      contexte **4,8-5,0 → 2,9-3,0 s, 9,8-10,3 → 5,3-5,5 s, 13,1-15,1 → 6,3-6,5 s** ; prompt neuf de 4 361 jetons
-      **35,5 → 26,1 s** ; écriture inchangée (≈ 11 jetons/s à 11 000-16 000 jetons) ; verifier 95/96.
+      contexte **4,8-5,0 → 2,9-3,0 s, 9,8-10,3 → 5,2-6,0 s, 13,1-15,1 → 6,3-7,7 s** ; prompt neuf de 4 361 jetons
+      **35,5 → 23,8-26,1 s** ; écriture inchangée (10 à 11 jetons/s à 11 000-16 000 jetons) ; verifier 95/96.
 
 ## Lancer le moteur
 
