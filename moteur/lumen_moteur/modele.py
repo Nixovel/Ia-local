@@ -611,7 +611,8 @@ class Modele:
         Lineaire.garder_deq = True
         try:
             if generique:
-                logits, R = self._couches_generiques(ids, etat, tous_les_logits, R, bornes, k, rope, etats_points,
+                boite, R = [R], None                   # l'entrée de la couche 0 n'est gardée que par la boîte (vidée)
+                logits, R = self._couches_generiques(ids, etat, tous_les_logits, boite, bornes, k, rope, etats_points,
                                                      cache=cache)
             else:
                 logits, R = self._couches_du_prompt(ids, etat, tous_les_logits, R, bornes, k, rope)
@@ -705,6 +706,7 @@ class Modele:
         from .blocs.moe import _partage, _projection_f32, router
         T, n, ex = len(ids), self.nb_couches, self.experts
         tout = T >= SEUIL_TOUT
+        R = R.pop() if isinstance(R, list) else R          # (boîte : l'appelant ne garde pas l'entrée de la couche 0)
         for l in range(n):
             p = self.poids.couche(l)
             disp = ex.dispositions[l]
