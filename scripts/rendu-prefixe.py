@@ -131,9 +131,13 @@ class Rendu:
                     k += 1
         return ids
 
-    def repris(self, ids: list[int]) -> int:
+    def socle(self, corps: dict, ids: list[int]) -> int | None:
+        """Place du socle intermédiaire demandé par « lumen_socle » (comme le vrai serveur : Serveur.place_socle)."""
+        return self.serveur.place_socle(corps, self.texte(corps), ids)
+
+    def repris(self, ids: list[int], socle: int | None = None) -> int:
         """Jetons que le vrai générateur reprendrait de son cache pour ce prompt (et ce qu'il garde pour la suite)."""
-        it = self.gen.generer(ids, 1, Echantillonnage(temperature=0.0), set())
+        it = self.gen.generer(ids, 1, Echantillonnage(temperature=0.0), set(), socle=socle)
         next(it, None)
         it.close()
         return int(self.gen.reutilises)
@@ -177,7 +181,9 @@ def boucle_jsonl(r: Rendu) -> None:
                 ids = r.jetons(c["corps"])
                 rendus[str(c.get("id"))] = ids
                 k = commun(precedent, ids) if precedent is not None else 0
-                sortie = {"id": c.get("id"), "jetons": len(ids), "repris": r.repris(ids), "commun": k,
+                socle = r.socle(c["corps"], ids)
+                sortie = {"id": c.get("id"), "jetons": len(ids), "repris": r.repris(ids, socle), "commun": k,
+                          "socle": socle,
                           "frontieres": r.frontieres(ids),
                           **({"apercu": r.apercu(precedent, ids, k)} if precedent is not None else {})}
                 precedent = ids

@@ -27,11 +27,13 @@
  * bilan sépare ce que seul le moteur peut éviter (instantanés).
  *
  * LUMEN_TEST_PY : le Python d'un environnement du moteur (par défaut moteur/.venv de cette copie). LUMEN_MODELE : le GGUF
- * dont on lit l'en-tête (par défaut Flash-Next IQ3_XXS de ~/modeles-geants).
+ * dont on lit l'en-tête (par défaut Flash-Next IQ3_XXS de ~/modeles-geants). LUMEN_PREFIXE_CORPS=fichier.jsonl : chaque
+ * requête rendue y est écrite ({id, corps} : ce que le moteur reçoit), pour la rejouer sur le vrai moteur
+ * (moteur/outils/mesure_opti.py rejouer).
  */
 import './ts-ext.mjs'
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import readline from 'node:readline'
@@ -48,6 +50,8 @@ if (!existsSync(PY) || !existsSync(MODELE)) {
   process.exit(0)
 }
 const DETAIL = process.argv.includes('--detail')
+const CORPS = process.env.LUMEN_PREFIXE_CORPS
+if (CORPS) writeFileSync(CORPS, '')
 const MEMOIRE = process.argv.includes('--memoire') ? process.argv[process.argv.indexOf('--memoire') + 1] : 'econome'
 
 const lib = (f) => import(pathToFileURL(path.join(RACINE, 'src', 'lib', f)).href)
@@ -170,6 +174,7 @@ class Conversation {
   async rendre(nom, corps, attendu, o = {}) {
     if (o.sansAttendu) attendu = undefined
     const r = await moteur({ op: 'rendre', id: `${this.nom}/${nom}`, corps })
+    if (CORPS) appendFileSync(CORPS, `${JSON.stringify({ id: `${this.nom}/${nom}`, corps })}\n`)
     const entree = { conv: this.nom, nom, ...r, attendu, legitime: o.legitime, reference: o.reference }
     lumen.journal.push(entree)
     if (o.reference) {
@@ -368,10 +373,10 @@ const corrige = await A.reponse(
   { pensee: 'Il veut une fonction avec un paramètre nom. Je réécris le fichier entier.', correction: "```python\n# hello.py\ndef saluer(nom):\n    print(f\"Bonjour {nom}\")\n\n\nsaluer('Arthur')\n```" },
 )
 const avantCorrection = lumen.journal.at(-2)
-// Le début de la réponse corrigée est le dernier point commun. Mais la requête de correction prend deux instantanés
-// (après la réponse fautive, avant la sienne) : en « econome » (2), celui du début de la réponse est évincé et le moteur
-// repart du socle. Limite du moteur (voir le rapport), vérifiée seulement en « rapide » (4 instantanés)
-const pCorr = await A.prechauffer('Merci, parfait.', { attenduPrechauffage: MEMOIRE === 'rapide' ? avantCorrection.frontieres.at(-1) : socleA })
+// Le début de la réponse corrigée est le dernier point commun. Jusqu'au 11/12/2026, la requête de correction prenait deux
+// instantanés (après la réponse fautive, avant la sienne) : en « econome » (2), celui du début de la réponse était évincé
+// et le moteur repartait du socle (1 873 jetons relus au lieu de 87). Le moteur ne garde plus que la dernière frontière
+const pCorr = await A.prechauffer('Merci, parfait.', { attenduPrechauffage: avantCorrection.frontieres.at(-1) })
 if (pCorr.repris < avantCorrection.frontieres.at(-1))
   lumen.limites.push(`après une correction du code, le message suivant relit ${pCorr.jetons - pCorr.repris} jetons au lieu de ${pCorr.jetons - avantCorrection.frontieres.at(-1)} (« ${MEMOIRE} »)`)
 await A.envoyer('Merci, parfait.', { prechauffer: false, attendu: pCorr.frontieres.at(-2), reference: pCorr.id, nom: 'message après la correction' })
@@ -410,7 +415,12 @@ verifier(
   ea.commun >= bloc.position,
   `préfixe commun ${ea.commun} jetons, souvenirs à ${bloc.position} (${court(ea.apercu.nouveau)})`,
 )
-if (e1.repris < bloc.position)
+verifier(
+  'E — socle intermédiaire (lumen_socle) : la nouvelle conversation reprend tout ce qui précède les souvenirs',
+  e1.repris >= bloc.position - 2 && e1.socle > 0,
+  `${e1.repris} jetons repris sur ${bloc.position} identiques (socle demandé : ${e1.socle})`,
+)
+if (e1.repris < bloc.position - 2)
   lumen.limites.push(`nouvelle conversation après un souvenir : ${e1.repris} jetons repris sur ${bloc.position} identiques (pas d'instantané avant les souvenirs)`)
 
 // ======================================================================================================================
