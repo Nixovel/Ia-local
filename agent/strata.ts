@@ -346,7 +346,7 @@ async function conclure(m: Moteur, res: ServerResponse, body: RequeteApi, id: st
   }
 }
 
-function toOpenAI(id: string, body: RequeteApi, connu: Connu | null = null, lumen = false): Obj {
+export function toOpenAI(id: string, body: RequeteApi, connu: Connu | null = null, lumen = false): Obj {
   const messages: Obj[] = []
   // Consigne de la fiche, comme le SYSTEM d'un Modelfile : seulement si la requête n'en donne pas
   if (connu?.system && !(body.messages ?? []).some((x) => x.role === 'system')) messages.push({ role: 'system', content: connu.system })

@@ -4,8 +4,7 @@ import { draftOptions, isApiModel, isPcModel, isRemoteModel, ollama, type ApiMes
 import { notifier } from './lib/notifications'
 import { formatCtx, isChatModel, prettyName, sameModel, supportsThinking, supportsTools, supportsVision } from './lib/models'
 import {
-  agentInfo, agentSystemPrompt, CALC_TOOL_NAMES, CALC_TOOLS, calcSystemPrompt, calculInfo, callTool, CLIENT_TOOLS, consigneAction, LAB_TOOL_NAMES, LAB_TOOLS, labSystemPrompt, needsApproval,
-  parseTextToolCalls, TOOL_NAMES, TOOLS, turnContext, WEB_TOOL_NAMES, WEB_TOOLS, webSystemPrompt,
+  agentInfo, CALC_TOOL_NAMES, calculInfo, callTool, CLIENT_TOOLS, LAB_TOOL_NAMES, needsApproval, parseTextToolCalls, TOOL_NAMES, WEB_TOOL_NAMES,
   type ToolResult,
 } from './lib/agent'
 import { weather, webFetch, webSearch, webView } from './lib/web'
@@ -24,17 +23,21 @@ import {
   thinkPour, type Jugement, type NiveauReflexion,
 } from './lib/reflexion'
 import { annonceSansAction, noteBrouillon, noteRelance, notesPourReponse, RELANCES_MAX } from './lib/brouillon'
-import { buildMessages, clip, cutShort, pasDuTour } from './lib/historique'
+import { buildMessages, cutShort, pasDuTour } from './lib/historique'
+import {
+  ANSWER_RESERVE, contextFor, estimateRequest, estimateTokens, historiqueAllege, noteRelais, outilsDeLaRequete, preparerPrompt, projectPrompt, tailStart,
+  trimToFit, type Modes,
+} from './lib/requete'
 import { useLabScreen } from './lib/labScreen'
 import { enqueue, takeQueue, type Queued } from './lib/queue'
 import { tokensOf } from './lib/jetons'
 import {
-  appliquerCorrections, blocsAVerifier, CONSIGNE_CODE, contientDuCode, demandeDeCode, echantillonnagePour, erreursDe, etatFinal, fichiersVerifies,
+  appliquerCorrections, blocsAVerifier, contientDuCode, demandeDeCode, echantillonnagePour, erreursDe, etatFinal, fichiersVerifies,
   langageVerifiable, noteCorrection, noteFichierEcrit, texteErreur, verifierBlocs, type RapportVerif,
 } from './lib/verification'
 import { useVerif } from './lib/verifEtat'
 import {
-  blocMemoire, creerSouvenir, devinerCategorie, donneeSensible, doublon, executerOutilMemoire, MEMOIRE_TOOL_NAMES, MEMOIRE_TOOLS, nettoyerTexte,
+  blocMemoire, creerSouvenir, devinerCategorie, donneeSensible, doublon, executerOutilMemoire, MEMOIRE_TOOL_NAMES, nettoyerTexte,
   noteAnnulations, souvenirsPour, type EffetMemoire, type Souvenir,
 } from './lib/memoire'
 
@@ -112,37 +115,7 @@ function makeTitle(text: string, atts: Attachment[]): string {
   return 'Nouvelle conversation'
 }
 
-// Jetons estimés d'un texte : tokensOf (lib/jetons.ts, partagé avec la mémoire de l'utilisateur).
-
-/** Taille estimée de messages enregistrés (~800 jetons par image), notes de réflexion comprises. */
-function estimateTokens(msgs: Message[], summaryText?: string): number {
-  let tokens = tokensOf(summaryText ?? '')
-  for (const m of msgs) {
-    tokens += tokensOf(m.content) + tokensOf(m.notesReflexion ?? '')
-    for (const a of m.attachments ?? []) tokens += a.kind === 'file' ? tokensOf(a.text ?? '') : 800
-    for (const t of m.toolCalls ?? []) tokens += tokensOf(t.output ?? '') + tokensOf(JSON.stringify(t.args))
-  }
-  return tokens
-}
-
-/** Mémoire minimale quand le modèle a des outils : consignes de l'agent et définitions des outils pèsent déjà ≈ 3 700 jetons. */
-const TOOLS_MIN_CTX = 16384
-/** Part de la mémoire gardée libre pour la réponse : un fichier écrit par un outil (lab_write_file…) passe tout entier dans l'appel. */
-const ANSWER_RESERVE = 0.3
-
-/** Mémoire (contexte) réellement utilisée : jamais moins de 16 K avec des outils, sauf sur les petites machines. */
-function contextFor(numCtx: number, withTools: boolean, info: ModelInfo | undefined, lowMemory: boolean): number {
-  if (!withTools || lowMemory) return numCtx
-  return Math.max(numCtx, Math.min(TOOLS_MIN_CTX, info?.details?.context_length || TOOLS_MIN_CTX))
-}
-
-/** Taille estimée de la requête complète (consignes, définitions d'outils, historique), en jetons. */
-function estimateRequest(history: ApiMessage[], tools: unknown[]): number {
-  let tokens = tools.length ? tokensOf(JSON.stringify(tools)) : 0
-  for (const m of history)
-    tokens += tokensOf(m.content) + tokensOf(m.thinking ?? '') + (m.tool_calls ? tokensOf(JSON.stringify(m.tool_calls)) : 0) + (m.images?.length ?? 0) * 800
-  return tokens
-}
+// Jetons estimés, mémoire réellement utilisée, historique raccourci : lib/requete.ts.
 
 /** Le moteur refuse la requête : elle dépasse sa mémoire (« … exceeds the available context size (N tokens) … »). */
 const CTX_REFUSED = /exceeds the available context size/i
@@ -183,53 +156,6 @@ function engineCtx(model: string): number | undefined {
 const ctxFromError = (e: unknown): number | undefined => {
   const m = /available context size \((\d+) tokens?\)/i.exec((e as Error)?.message ?? '')
   return m ? Number(m[1]) : undefined
-}
-
-/**
- * Compaction : début de la fin de conversation gardée telle quelle, ce qui tient dans `room` jetons (au moins le dernier
- * message). Les messages de `start` à ce point sont résumés ; rien à résumer si le résultat ne dépasse pas `start`.
- */
-function tailStart(msgs: Message[], start: number, room: number): number {
-  let cut = msgs.length - 1
-  let used = estimateTokens(msgs.slice(cut))
-  while (cut - 1 > start && used + estimateTokens([msgs[cut - 1]]) <= room) used += estimateTokens([msgs[--cut]])
-  return cut
-}
-
-/**
- * « Continuer » quand la mémoire est pleine : seule la fin de l'historique qui tient est envoyée, les plus anciens messages
- * sont oubliés. Une demande de l'utilisateur reste en tête (la dernière, remise si besoin : certains gabarits, dont celui
- * de Qwen, l'exigent) ; en dernier recours, les très longs contenus sont raccourcis.
- */
-function trimToFit(history: ApiMessage[], tools: unknown[], budget: number): ApiMessage[] {
-  const head = history[0]?.role === 'system' ? history[0].content : ''
-  let rest = head ? history.slice(1) : history.slice()
-  const ask = rest.findLast((m) => m.role === 'user' && m.content.trim() !== '')
-  const note: ApiMessage = {
-    role: 'system',
-    content: [head, '[Mémoire pleine : les plus anciens messages de cette conversation ne te sont plus envoyés. Continue à partir de ce qui suit.]']
-      .filter(Boolean)
-      .join('\n\n'),
-  }
-  const size = (r: ApiMessage[]) => estimateRequest([note, ...r], tools)
-  // Par groupes : un appel d'outil ne se sépare jamais de ses résultats (un résultat seul n'aurait plus de sens)
-  const groups: ApiMessage[][] = []
-  for (const m of rest) {
-    if (m.role === 'tool' && groups.length) groups[groups.length - 1].push(m)
-    else groups.push([m])
-  }
-  while (groups.length > 1 && size(groups.flat()) > budget) groups.shift()
-  rest = groups.flat()
-  if (rest[0]?.role !== 'user') {
-    const i = rest.findIndex((m) => m.role === 'user')
-    if (i > 0) rest = rest.slice(i)
-    else if (ask) rest = [ask, ...rest]
-  }
-  if (size(rest) > budget) {
-    const max = Math.max(1500, Math.floor((budget * 3) / Math.max(1, rest.length)))
-    rest = rest.map((m) => (m.content.length > max ? { ...m, content: clip(m.content, max) } : m))
-  }
-  return [note, ...rest]
 }
 
 /** Résume des messages (et un éventuel résumé précédent) pour qu'un autre modèle puisse reprendre le fil. */
@@ -850,29 +776,10 @@ async function verifierFichierEcrit(args: Record<string, unknown>): Promise<stri
   }
 }
 
-const VOICE_PROMPT = [
-  "Conversation vocale : tu t'appelles Lumen et ta réponse est lue à voix haute, comme un assistant vocal (à la manière de Jarvis).",
-  '- Réponds en phrases courtes et naturelles, à l’oral : en général 1 à 4 phrases, plus seulement si on te le demande.',
-  "- Pas de tableau, pas de longue liste, pas d'emoji ni de symbole ; écris les nombres et unités simplement.",
-  "- Si du code ou un long contenu est utile, mets-le dans un bloc et annonce-le en une phrase (il s'affiche à l'écran).",
-  "- Ce que tu reçois est la transcription de la voix de l'utilisateur : des mots peuvent être mal compris, devine le sens.",
-].join('\n')
-
-const IMAGE_PROMPT = [
-  "L'utilisateur veut une image. Tu la crées en dessinant un SVG, que l'interface affiche directement comme une image (téléchargeable en SVG et PNG).",
-  "- Réponds par une phrase courte, puis un seul bloc ```svg contenant un SVG complet et autonome : <svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 L H\" width=\"L\" height=\"H\"> (512 × 512 par défaut, 1200 × 630 pour une bannière).",
-  '- Soigne le rendu : composition centrée et équilibrée, palette harmonieuse, dégradés et ombres douces dans <defs>, formes et chemins précis, fond adapté.',
-  "- Pas de script, pas d'image ni de police externes ; le texte éventuel utilise font-family=\"sans-serif\".",
-  '- Après le bloc, une ou deux lignes : ce que montre le dessin et des variantes possibles (couleurs, style, format).',
-  "Ne dis pas que tu ne peux pas créer d'image : dessine-la.",
-].join('\n')
-
-/** calc : outil « Calculer » (run_python) proposé : avec Agent ou Web, ou pour une conversation où un calcul a été demandé. */
-type Modes = { agent: boolean; web: boolean; lab: boolean; calc: boolean }
-
 /**
  * Consignes système, outils, contexte et repères (date, dossier) d'une requête. La réponse et le préchauffage passent
- * tous deux par ici : le préchauffage ne sert que s'il envoie exactement le même début de prompt.
+ * tous deux par ici : le préchauffage ne sert que s'il envoie exactement le même début de prompt. Ce qui est lu ici
+ * (réglages, pont, mémoire, projet) est assemblé par lib/requete.ts, mesuré sans navigateur (scripts/test-prefixe.mjs).
  */
 async function promptSetup(
   model: string,
@@ -886,79 +793,54 @@ async function promptSetup(
   const s = useStore.getState()
   const settings = s.settingsFor(model)
   // Mode agent : outils + consignes système décrivant l'ordinateur ; Recherche Internet : outils web (option)
-  let agent = want.agent && supportsTools(info)
-  const web = want.web && supportsTools(info)
-  let system = settings.system
+  const outils = supportsTools(info)
+  let agent = want.agent && outils
+  const web = want.web && outils
+  // Labos isolés (Linux, Windows, Android) : l'IA y compile et teste pour de vrai
+  const lab = want.lab && outils
   let cwd: string | undefined
+  let pont: Awaited<ReturnType<typeof agentInfo>> | null = null
   if (agent) {
     try {
-      const ai = await agentInfo()
-      const extra = settings.system.trim() ? `\n\nConsignes de l'utilisateur :\n${settings.system.trim()}` : ''
-      system = agentSystemPrompt(ai) + extra
-      cwd = conv?.cwd || s.agentCwd || ai.home
+      pont = await agentInfo()
+      cwd = conv?.cwd || s.agentCwd || pont.home
     } catch (e) {
       agent = false
       onAgentError?.(e as Error)
     }
   }
-
-  // La consigne de web_view dépend de la vision du modèle : capture regardée, ou texte seul (voir webSystemPrompt)
-  if (web) system = [system.trim(), webSystemPrompt(s.userCity, supportsVision(info))].filter(Boolean).join('\n\n')
-  // Labos isolés (Linux, Windows, Android) : l'IA y compile et teste pour de vrai
-  const lab = want.lab && supportsTools(info)
-  const bridgeInfo = agent || lab ? await agentInfo().catch(() => null) : null
-  if (lab) system = [system.trim(), labSystemPrompt(bridgeInfo?.arch)].filter(Boolean).join('\n\n')
+  if (lab && !pont) pont = await agentInfo().catch(() => null)
   // Calculer : seulement si le pont a trouvé un Python (isolé ou non : la consigne le dit au modèle)
-  const etatCalcul = want.calc && supportsTools(info) ? await calculInfo().catch(() => null) : null
+  const etatCalcul = want.calc && outils ? await calculInfo().catch(() => null) : null
   const calc = !!etatCalcul?.disponible
-  if (calc) system = [system.trim(), calcSystemPrompt(etatCalcul!.isole)].filter(Boolean).join('\n\n')
-  // Boîte à outils : l'IA peut fabriquer et réutiliser ses propres outils (« command » → mode Agent, « web » → Recherche Internet).
-  if (agent || web) system = [system.trim(), toolboxSystemPrompt({ agent, web })].filter(Boolean).join('\n\n')
-  // Agent et Labo : agir tout de suite au lieu d'annoncer, prendre des initiatives, régler sa réflexion d'une étape à l'autre
-  if (agent || lab) system = [system.trim(), consigneAction(supportsThinking(info))].filter(Boolean).join('\n\n')
-  // Code : consigne courte (lib/verification.ts), toujours la même, quelle que soit la demande : le début du prompt reste
-  // identique d'un message à l'autre et le moteur garde sa lecture. Sans consigne, le moteur aurait mis celle de la fiche
-  // du modèle (agent/strata.ts) : on la garde, en tête
-  if (!system.trim() && info?.system) system = info.system
-  system = [system.trim(), CONSIGNE_CODE].filter(Boolean).join('\n\n')
-  // Mémoire de l'utilisateur (lib/memoire.ts) : juste après les consignes fixes, toujours à la même place, texte identique
-  // tant que la mémoire ne change pas. Ce qui suit (voix, projet, image, relais, résumé) peut changer sans la faire relire.
+  // Mémoire de l'utilisateur (lib/memoire.ts) : figée pour tout le tour par generate
   const memoire = memoirePour(model, info)
-  if (memoire.bloc) {
-    const souvenirs = memoireFigee ?? souvenirsPour(Object.values(s.souvenirs), conv)
-    system = [system.trim(), blocMemoire(souvenirs, { outils: memoire.outils }).texte].filter(Boolean).join('\n\n')
+  const entrees = {
+    modes: { agent, web, lab, calc },
+    pont,
+    reflexion: supportsThinking(info),
+    vision: supportsVision(info),
+    consignesUtilisateur: settings.system,
+    ficheSystem: info?.system,
+    calculIsole: !!etatCalcul?.isole,
+    ville: s.userCity,
+    boite: { meta: META_TOOLS, perso: agent || web ? customToolDefs({ agent, web }) : [], consigne: toolboxSystemPrompt({ agent, web }) },
+    memoire: memoire.bloc
+      ? { texte: blocMemoire(memoireFigee ?? souvenirsPour(Object.values(s.souvenirs), conv), { outils: memoire.outils }).texte, outils: memoire.outils }
+      : null,
+    voix: voiceActive(),
   }
-  if (voiceActive()) system = [system.trim(), VOICE_PROMPT].filter(Boolean).join('\n\n')
-  // AppleScript n'existe que sur macOS : inutile de le proposer au modèle ailleurs
-  const platform = agent ? bridgeInfo?.platform : undefined
-  const agentTools = TOOLS.filter((t) => t.function.name !== 'applescript' || platform === 'darwin')
-  // Méta-outils (fabriquer / lister / retirer) et outils déjà installés, disponibles dès qu'Agent ou Web est actif.
-  const metaTools = agent || web ? [...META_TOOLS, ...customToolDefs({ agent, web })] : []
-  // Outils de la mémoire en dernier : ceux des modes gardent leur place
-  const tools = [
-    ...(agent ? agentTools : []), ...(lab ? LAB_TOOLS : []), ...(web ? WEB_TOOLS : []), ...(calc ? CALC_TOOLS : []), ...metaTools,
-    ...(memoire.outils ? MEMOIRE_TOOLS : []),
-  ]
   // Jamais plus que la mémoire réelle du moteur (voir engineCtx)
-  const wantedCtx = contextFor(settings.num_ctx, tools.length > 0, info, s.lowMemory)
+  const wantedCtx = contextFor(settings.num_ctx, outilsDeLaRequete(entrees).length > 0, info?.details?.context_length, s.lowMemory)
   const realCtx = engineCtx(model)
   const numCtx = realCtx ? Math.min(wantedCtx, realCtx) : wantedCtx
-
   // Projet : ses consignes et ses documents, dans chaque conversation qui lui appartient
   const project = projectOf(conv)
-  if (project) system = [system.trim(), projectPrompt(project, numCtx)].filter(Boolean).join('\n\n')
-
-  // Demande d'image : Lumen ne génère pas de photo, le modèle dessine en SVG (affiché comme une image dans le fil)
-  if (ask && detectTask(ask.content, ask.images) === 'image')
-    system = [
-      system.trim(),
-      IMAGE_PROMPT,
-      agent ? "Pour dessiner, n'utilise aucun outil : écris le bloc svg dans ta réponse. Seulement si l'utilisateur demande d'enregistrer l'image, écris aussi ce SVG avec write_file." : '',
-    ].filter(Boolean).join('\n\n')
-
-  // Date et dossier de travail : avec chaque message de l'utilisateur (son heure d'envoi), pas dans les consignes (voir turnContext).
-  // Avec « Calculer » aussi : « combien de jours avant Noël ? » demande la date du jour
-  const context = agent || web || calc ? (quand: Date) => turnContext(cwd, quand) : null
+  const { system, tools, context } = preparerPrompt(entrees, {
+    projet: project ? projectPrompt(project, numCtx) : '',
+    demandeImage: !!ask && detectTask(ask.content, ask.images) === 'image',
+    cwd,
+  })
   return { system, tools, numCtx, context }
 }
 
@@ -1051,9 +933,6 @@ function noteMemoirePendante(convId: string): string {
 }
 
 // ---------- Projets ----------
-/** Part de la mémoire du modèle laissée aux documents d'un projet : le reste va aux consignes et à la conversation. */
-const PROJECT_DOCS_SHARE = 0.4
-
 /** Jetons estimés d'un texte (mêmes règles que le reste de Lumen). */
 export const textTokens = (s: string) => tokensOf(s)
 
@@ -1062,38 +941,6 @@ function projectOf(conv: Conversation | undefined): Project | undefined {
   const s = useStore.getState()
   const id = conv ? conv.projectId : s.view === 'project' ? s.activeProjectId : null
   return id ? s.projects[id] : undefined
-}
-
-/** Consignes système d'un projet : son nom, ses consignes, puis ses documents tant qu'ils tiennent dans la mémoire. */
-export function projectPrompt(p: Project, numCtx: number): string {
-  const parts = [
-    [`Cette conversation fait partie du projet « ${p.name} ».`, p.description.trim() ? `Description du projet : ${p.description.trim()}` : '']
-      .filter(Boolean)
-      .join('\n'),
-  ]
-  if (p.instructions.trim()) parts.push(`Consignes du projet (à suivre dans toute la conversation) :\n${p.instructions.trim()}`)
-  let budget = Math.floor(numCtx * PROJECT_DOCS_SHARE)
-  const docs: string[] = []
-  const skipped: string[] = []
-  for (const f of p.files) {
-    if (!f.text) continue
-    const head = `<document nom="${f.name.replace(/"/g, "'")}">\n`
-    const tail = '\n</document>'
-    const cost = tokensOf(f.text) + tokensOf(head + tail)
-    if (cost <= budget) {
-      docs.push(head + f.text + tail)
-      budget -= cost
-    } else if (budget > 400) {
-      // Le début seulement, au prorata de la place qui reste
-      const keep = Math.floor((f.text.length * (budget - tokensOf(head + tail) - 40)) / tokensOf(f.text))
-      docs.push(`${head}${f.text.slice(0, Math.max(0, keep))}\n[… suite non lue : la mémoire du modèle est trop petite pour ce document entier]${tail}`)
-      budget = 0
-    } else skipped.push(f.name)
-  }
-  if (docs.length)
-    parts.push(`Documents du projet (fournis par l'utilisateur : appuie-toi dessus et cite le nom du document quand tu t'en sers) :\n\n${docs.join('\n\n')}`)
-  if (skipped.length) parts.push(`Documents du projet non lus, faute de mémoire : ${skipped.join(', ')}.`)
-  return parts.join('\n\n')
 }
 
 // ---------- Préchauffage ----------
@@ -1265,12 +1112,7 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
       marked = true
     }
     if (handoff) {
-      system = [
-        system.trim(),
-        `Tu prends le relais dans une conversation commencée avec un autre modèle (${prettyName(prevModel!)}). ` +
-          (summarized ? 'Le résumé et les derniers messages ci-dessous' : "Tout l'historique ci-dessous") +
-          ' te donnent le contexte : tiens-en compte et garde la continuité (fichiers, décisions, ton).',
-      ].filter(Boolean).join('\n\n')
+      system = [system.trim(), noteRelais(prettyName(prevModel!), summarized)].filter(Boolean).join('\n\n')
     }
   }
 
@@ -1281,11 +1123,7 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
   let squeeze = 1 // part de la mémoire visée, réduite quand le moteur refuse malgré l'estimation
   const fit = async (): Promise<ApiMessage[] | null> => {
     const budget = numCtx * (1 - ANSWER_RESERVE) * squeeze
-    const lightest = () => {
-      let h = buildMessages(conv.messages, system, vision, summary, 0, context, pensees)
-      for (let lvl = 1; lvl <= 3 && estimateRequest(h, tools) > budget; lvl++) h = buildMessages(conv.messages, system, vision, summary, lvl, context, pensees)
-      return h
-    }
+    const lightest = () => historiqueAllege({ messages: conv.messages, system, vision, summary, context, pensees, tools, budget })
     let h = lightest()
     if (estimateRequest(h, tools) <= budget) return h
     const choice = useStore.getState().conversations[convId]?.overflow
