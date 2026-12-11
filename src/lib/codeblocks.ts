@@ -10,7 +10,7 @@ export type CodeFile = {
   code: string
   complete: boolean
   named: boolean
-  source: 'assistant' | 'upload' | 'agent' // agent = écrit sur le disque par l'outil write_file
+  source: 'assistant' | 'upload' | 'agent' // agent = écrit sur le disque par l'outil write_file (ou modifié par edit_file)
   createdAt: number
 }
 
@@ -155,13 +155,16 @@ function fichiersDuMessage(m: Message): FichiersMessage {
     }
     return { files, anonymes }
   }
-  // Fichiers réellement écrits sur le disque par l'agent
+  // Fichiers réellement écrits sur le disque par l'agent (edit_file : le fichier entier obtenu, nouvelle version)
   for (const t of m.toolCalls ?? []) {
-    if ((t.name !== 'write_file' && t.name !== 'lab_write_file') || t.status !== 'done' || typeof t.args.path !== 'string') continue
+    if (t.status !== 'done' || typeof t.args.path !== 'string') continue
+    const ecrit = t.name === 'write_file' || t.name === 'lab_write_file'
+    const edite = (t.name === 'edit_file' || t.name === 'lab_edit_file') && typeof t.contenuApres === 'string'
+    if (!ecrit && !edite) continue
     const path = t.args.path
     files.push({
       key: `${m.id}:tool:${t.id}`, msgId: m.id, index: -1, filename: path, lang: langFromFilename(path),
-      code: typeof t.args.content === 'string' ? t.args.content : '', complete: true, named: true, source: 'agent', createdAt: m.createdAt,
+      code: edite ? t.contenuApres! : typeof t.args.content === 'string' ? t.args.content : '', complete: true, named: true, source: 'agent', createdAt: m.createdAt,
     })
   }
   extractBlocks(m.content).forEach((b, i) => {

@@ -19,7 +19,9 @@ import { existsSync, readdirSync, readFileSync, promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { clip, exec, sleep, type Out } from './proc'
+import { exec, sleep, type Out } from './proc'
+import { editerOctets, EDITION_MAX, LECTURE_MAX, lectureFichier } from './edition'
+import { sortiePourOutil } from './sortie'
 import { parseScreenInput, VM_PORT_BASE, vmAction, vmInput, vmScreen, vmStatus, vmTool, type ScreenInput } from './winvm'
 export { parseScreenInput }
 
@@ -29,9 +31,10 @@ export const DOCKER_LABS: DockerLab[] = ['linux', 'android']
 export const LAB_IDS: LabId[] = [...DOCKER_LABS, 'windows-vm']
 export const isLab = (x: unknown): x is LabId => LAB_IDS.includes(x as LabId)
 export type { ScreenInput }
-export const LAB_TOOL_NAMES = new Set(['lab_run', 'lab_write_file', 'lab_read_file', 'lab_screenshot', 'lab_copy_in', 'android_adb'])
+export const LAB_TOOL_NAMES = new Set(['lab_run', 'lab_write_file', 'lab_read_file', 'lab_screenshot', 'lab_copy_in', 'android_adb', 'lab_edit_file'])
 
-type ToolResult = { ok: boolean; output: string; image?: string }
+/** `complet` : la sortie entière pour l'interface (le modèle en lit une version raccourcie) ; `contenu` : fichier après lab_edit_file. */
+type ToolResult = { ok: boolean; output: string; image?: string; complet?: string; contenu?: string }
 export type Emit = (o: Record<string, unknown>) => void
 const noop: Emit = () => {}
 
@@ -499,7 +502,15 @@ async function androidAdb(raw: string, emit: Emit): Promise<ToolResult> {
   const adb = (await adbBin())!
   const r = await exec(adb, ['-s', SERIAL, ...args], { timeout: sub === 'install' || sub === 'install-multiple' ? 300_000 : 120_000 })
   const out = r.out.trim().replaceAll(ws, '/workspace')
-  return { ok: r.code === 0 && !/^(Failure|Error|adb: error)/m.test(out), output: `${clip(out || '(aucune sortie)')}\n[téléphone virtuel · code de sortie : ${r.code}]` }
+  return {
+    ok: r.code === 0 && !/^(Failure|Error|adb: error)/m.test(out),
+    ...(await sortiePourOutil(out, {
+      pied: `\n[téléphone virtuel · code de sortie : ${r.code}]`,
+      outil: 'lab_read_file',
+      shell: 'posix',
+      aide: 'Pour voir un passage : « logcat -d -t 100 », « logcat -d *:E » (erreurs seules) ou « shell … | grep motif ».',
+    })),
+  }
 }
 
 // ---------- Outils de l'agent ----------
@@ -585,6 +596,16 @@ export async function labInput(lab: LabId, ev: ScreenInput): Promise<void> {
   }
 }
 
+/** Sortie complète d'une commande raccourcie, gardée dans le labo (un jour) : lisible avec lab_read_file par passages. */
+async function enregistrerDansLabo(c: string, texte: string): Promise<string | null> {
+  const f = `/tmp/lumen-sorties/sortie-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.txt`
+  const r = await docker(['exec', '-i', c, 'sh', '-c', 'mkdir -p /tmp/lumen-sorties && find /tmp/lumen-sorties -type f -mmin +1440 -delete 2>/dev/null; cat > "$1"', 'sh', f], {
+    input: texte,
+    timeout: 30_000,
+  })
+  return r.code === 0 ? f : null
+}
+
 export async function labTool(name: string, a: Record<string, unknown>, cwd: string, emit: Emit = noop): Promise<ToolResult> {
   const str = (k: string) => (typeof a[k] === 'string' ? (a[k] as string) : '')
   if (name === 'android_adb') return androidAdb(str('args') || str('command'), emit)
@@ -611,10 +632,19 @@ export async function labTool(name: string, a: Record<string, unknown>, cwd: str
       const script = `cd ${shq(dir)} 2>/dev/null || { echo ${shq(`Dossier introuvable dans le labo : ${dir}`)}; exit 1; }\n${command}`
       const r = await docker(['exec', '-e', 'TERM=dumb', '-e', 'NO_COLOR=1', '-e', 'PAGER=cat', '-e', 'GIT_PAGER=cat', c, 'timeout', '-k', '5', String(t), 'bash', '-c', script], {
         timeout: (t + 30) * 1000,
+        maxText: 1_000_000,
       })
       const code = r.timedOut ? 124 : r.code
       const note = code === 124 || code === 137 ? `\n[arrêtée : plus de ${t} s. Les serveurs et programmes graphiques se lancent en arrière-plan : « nohup … > /tmp/app.log 2>&1 & »]` : ''
-      return { ok: code === 0, output: `${clip(r.out.trim() || '(aucune sortie)')}${note}\n[labo ${LABEL[lab]} · code de sortie : ${code}]` }
+      // Raccourcie pour le modèle ; la sortie complète reste dans le labo (/tmp/lumen-sorties), lisible par passages
+      const sortie = await sortiePourOutil(r.out, {
+        pied: `${note}\n[labo ${LABEL[lab]} · code de sortie : ${code}]`,
+        enregistrer: (texte) => enregistrerDansLabo(c, texte),
+        outil: 'lab_read_file',
+        lab,
+        shell: 'posix',
+      })
+      return { ok: code === 0, ...sortie }
     }
     case 'lab_write_file': {
       if (!str('path')) return { ok: false, output: 'Paramètre « path » manquant.' }
@@ -627,14 +657,39 @@ export async function labTool(name: string, a: Record<string, unknown>, cwd: str
     }
     case 'lab_read_file': {
       const p = labPath(lab, str('path'))
+      // La taille du fichier sur la 1re ligne, puis le contenu (16 Mo au plus) ; plage de lignes choisie ici (agent/edition.ts)
       const r = await docker(
-        ['exec', c, 'sh', '-c', 'if [ -d "$1" ]; then ls -la "$1"; exit 3; fi; [ -f "$1" ] || { echo "Fichier introuvable : $1" >&2; exit 2; }; head -c 200000 "$1"', 'sh', p],
-        { timeout: 30_000, maxText: 400_000 },
+        ['exec', c, 'sh', '-c', `if [ -d "$1" ]; then ls -la "$1"; exit 3; fi; [ -f "$1" ] || { echo "Fichier introuvable : $1" >&2; exit 2; }; wc -c < "$1"; head -c ${LECTURE_MAX} "$1"`, 'sh', p],
+        { timeout: 60_000, maxText: 400_000 },
       )
-      if (r.code === 3) return { ok: true, output: `${p} est un dossier :\n${clip(r.out.trim())}` }
+      if (r.code === 3) {
+        const d = await sortiePourOutil(r.out, { outil: 'lab_read_file', shell: 'posix', aide: 'Filtre avec lab_run « ls -la … | grep motif ».' })
+        return { ok: true, output: `${p} est un dossier :\n${d.output}`, ...(d.complet ? { complet: `${p} est un dossier :\n${d.complet}` } : {}) }
+      }
       if (r.code !== 0) return { ok: false, output: r.out.trim() || `Lecture impossible : ${p}` }
-      if (r.stdout.includes(0)) return { ok: false, output: `${p} est un fichier binaire.` }
-      return { ok: true, output: r.stdout.toString('utf8') + (r.stdout.length >= 200_000 ? '\n… (fichier tronqué)' : '') }
+      const nl = r.stdout.indexOf(10)
+      const taille = Number(r.stdout.subarray(0, nl).toString().trim()) || 0
+      const buf = r.stdout.subarray(nl + 1)
+      return lectureFichier(buf, a, p, {
+        taille: taille || buf.length,
+        decoder: (b) => (b.includes(0) ? null : b.toString('utf8')),
+        binaire: `${p} est un fichier binaire.`,
+      })
+    }
+    // Remplacer un passage exact (agent/edition.ts) : le fichier est lu, modifié ici, puis réécrit dans le labo
+    case 'lab_edit_file': {
+      if (!str('path')) return { ok: false, output: 'Paramètre « path » manquant.' }
+      const p = labPath(lab, str('path'))
+      const r = await docker(['exec', c, 'sh', '-c', `if [ -d "$1" ]; then exit 3; fi; [ -f "$1" ] || exit 2; head -c ${EDITION_MAX + 1} "$1"`, 'sh', p], { timeout: 60_000, maxText: 2000 })
+      if (r.code === 2) return { ok: false, output: `Fichier introuvable dans le labo ${LABEL[lab]} : ${p}. Pour créer un fichier, utilise lab_write_file.` }
+      if (r.code === 3) return { ok: false, output: `${p} est un dossier : lab_edit_file modifie un fichier.` }
+      if (r.code !== 0) return { ok: false, output: r.out.trim() || `Lecture impossible : ${p}` }
+      const e = editerOctets(r.stdout, a, p, 'lab_write_file')
+      if (!e.ok) return e
+      const w = await docker(['exec', '-i', c, 'sh', '-c', 'cat > "$1"', 'sh', p], { input: e.octets, timeout: 60_000 })
+      if (w.code !== 0) return { ok: false, output: w.out.trim() || `Écriture impossible : ${p}` }
+      const host = hostPath(lab, p)
+      return { ok: true, output: `${e.output}${host ? `\nSur l'ordinateur : ${host}` : ''}`, contenu: e.contenu }
     }
     case 'lab_screenshot': {
       const r = await docker(['exec', c, 'sh', '-c', SCREEN_CMD], { timeout: 30_000, maxText: 1000 })

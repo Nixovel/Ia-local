@@ -629,7 +629,7 @@ async function executeTools(convId: string, msgId: string, signal: AbortSignal, 
         patch(call.id, { status: 'error', output: sansPont })
         return null
       }
-      const mode = await modeOutil(convId, call, cwd, info.home)
+      const mode = await modeOutil(convId, call, cwd, info.home, info.sorties)
       if (typeof mode === 'string') {
         patch(call.id, { status: 'error', output: mode })
         return null
@@ -654,10 +654,23 @@ async function executeTools(convId: string, msgId: string, signal: AbortSignal, 
           patch(call.id, { status: 'running', needsApproval: false })
           try {
             const r = await (deja ?? executerOutil(call, cwd))
-            // Fichier de code écrit (write_file, lab_write_file) : vérifié aussitôt, le modèle lit le résultat avec la sortie
-            const verif = r.ok && (call.name === 'write_file' || call.name === 'lab_write_file') ? await verifierFichierEcrit(call.args) : ''
+            // Fichier de code écrit (write_file, lab_write_file) ou modifié (edit_file, lab_edit_file : le fichier ENTIER obtenu) :
+            // vérifié aussitôt, le modèle lit le résultat avec la sortie
+            const edite = call.name === 'edit_file' || call.name === 'lab_edit_file'
+            const verif =
+              r.ok && (call.name === 'write_file' || call.name === 'lab_write_file') ? await verifierFichierEcrit(call.args, call.name)
+              : r.ok && edite && typeof r.contenu === 'string' ? await verifierFichierEcrit({ path: call.args.path, content: r.contenu }, call.name)
+              : ''
             if (!vivant()) return // lecture abandonnée (arrêt) : déjà marquée arrêtée
-            patch(call.id, { status: r.ok ? 'done' : 'error', output: r.output + verif, ...(r.image ? { image: r.image } : {}), ...(r.page ? { page: r.page } : {}) })
+            patch(call.id, {
+              status: r.ok ? 'done' : 'error',
+              output: r.output + verif,
+              // Sortie raccourcie pour le modèle : l'interface garde la sortie entière ; fichier modifié : gardé pour le panneau
+              ...(r.complet ? { sortieComplete: r.complet + verif } : {}),
+              ...(edite && typeof r.contenu === 'string' && r.contenu.length <= MAX_TEXT_BYTES ? { contenuApres: r.contenu } : {}),
+              ...(r.image ? { image: r.image } : {}),
+              ...(r.page ? { page: r.page } : {}),
+            })
             if (call.name === 'set_working_dir' && r.ok && r.cwd) {
               cwd = r.cwd
               useStore.getState().updateConversation(convId, { cwd })
@@ -675,7 +688,7 @@ async function executeTools(convId: string, msgId: string, signal: AbortSignal, 
  * Ce qu'il faut pour lancer un appel : un texte d'erreur s'il ne peut pas l'être (outil inconnu, option coupée), sinon
  * s'il demande une validation et s'il peut partir en parallèle (lecture seule sans validation, lib/executionOutils.ts).
  */
-async function modeOutil(convId: string, call: Pick<ToolCall, 'name' | 'args'>, cwd: string, home: string): Promise<string | { approve: boolean; parallele: boolean; allowed: string[] }> {
+async function modeOutil(convId: string, call: Pick<ToolCall, 'name' | 'args'>, cwd: string, home: string, sorties = ''): Promise<string | { approve: boolean; parallele: boolean; allowed: string[] }> {
   // Outils dynamiques : méta-outils (fabriquer/lister/retirer) et outils installés dans la boîte.
   const dyn = dynamicKind(call.name)
   if (!TOOL_NAMES.has(call.name) && !dyn) return `Outil inconnu : ${call.name}`
@@ -702,7 +715,7 @@ async function modeOutil(convId: string, call: Pick<ToolCall, 'name' | 'args'>, 
   const calcIsole = kind === 'calc' && (await calculInfo().catch(() => null))?.isole === true
   // Un outil custom « command » s'exécute sur l'ordinateur : il se valide comme run_command. Web et méta : sans validation.
   const approve =
-    !st.approveAll && (dyn === 'command' ? !allowed.includes(call.name) : dyn ? false : needsApproval(call.name, call.args, cwd, home, allowed, calcIsole))
+    !st.approveAll && (dyn === 'command' ? !allowed.includes(call.name) : dyn ? false : needsApproval(call.name, call.args, cwd, home, allowed, calcIsole, sorties))
   return { approve, parallele: !approve && (OUTILS_LECTURE.has(call.name) || dyn === 'web'), allowed }
 }
 
@@ -802,13 +815,13 @@ async function verifierReponse(o: {
 }
 
 /** Fichier écrit par l'agent : vérifié aussitôt, le résultat est ajouté à la sortie de l'outil (le modèle corrige lui-même). */
-async function verifierFichierEcrit(args: Record<string, unknown>): Promise<string> {
+async function verifierFichierEcrit(args: Record<string, unknown>, outil = 'write_file'): Promise<string> {
   const chemin = typeof args.path === 'string' ? args.path : ''
   const code = typeof args.content === 'string' ? args.content : ''
   const langage = langageVerifiable('', chemin)
   if (!langage || !code.trim()) return ''
   try {
-    return noteFichierEcrit(await verifierBlocs([{ nom: chemin, langage, code, complet: true }]))
+    return noteFichierEcrit(await verifierBlocs([{ nom: chemin, langage, code, complet: true }]), outil)
   } catch {
     return ''
   }
@@ -1226,7 +1239,7 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
         if (!pont) return
         const st = useStore.getState()
         const cwd = st.conversations[convId]?.cwd || st.agentCwd || pont.home
-        const mode = await modeOutil(convId, call, cwd, pont.home)
+        const mode = await modeOutil(convId, call, cwd, pont.home, pont.sorties)
         if (typeof mode === 'string' || !mode.parallele || t !== tentative || signal.aborted) return
         const r = executerOutil(call, cwd)
         r.catch(() => {}) // son erreur est lue par executeTools ; une lecture jamais reprise ne doit pas en laisser

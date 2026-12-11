@@ -21,8 +21,11 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import { clip, exec, sleep, type ExecOptions } from './proc'
+import { editerOctets, EDITION_MAX, LECTURE_MAX, lectureFichier } from './edition'
+import { sortiePourOutil } from './sortie'
 
-type ToolResult = { ok: boolean; output: string; image?: string }
+/** `complet` : sortie entière pour l'interface (le modèle lit une version raccourcie) ; `contenu` : fichier après lab_edit_file. */
+type ToolResult = { ok: boolean; output: string; image?: string; complet?: string; contenu?: string }
 type Emit = (o: Record<string, unknown>) => void
 const noop: Emit = () => {}
 
@@ -912,6 +915,18 @@ function decodeText(b: Buffer): string | null {
   return b.toString('utf8').replace(/^\ufeff/, '')
 }
 
+/** Sortie complète d'une commande raccourcie, gardée dans Windows (C:\lumen\sorties) : lisible avec lab_read_file. */
+async function enregistrerDansVm(texte: string): Promise<string | null> {
+  const f = `C:\\lumen\\sorties\\sortie-${Date.now()}-${randomBytes(3).toString('hex')}.txt`
+  const r = await ps(
+    `New-Item -ItemType Directory -Force -Path C:\\lumen\\sorties|Out-Null;` +
+      `Get-ChildItem C:\\lumen\\sorties -File|Where-Object{$_.LastWriteTime -lt (Get-Date).AddDays(-1)}|Remove-Item -Force -ErrorAction SilentlyContinue;` +
+      `$i=[Console]::OpenStandardInput();$f=[IO.File]::Create(${psq(f)});$i.CopyTo($f);$f.Close()`,
+    { input: texte, timeout: 60_000 },
+  )
+  return r.code === 0 ? f : null
+}
+
 export async function vmScreen(): Promise<Buffer | null> {
   if (!pidAlive()) return null
   const file = path.join(os.tmpdir(), `lumen-vm-${process.pid}-${randomBytes(4).toString('hex')}.png`)
@@ -943,14 +958,16 @@ export async function vmTool(name: string, a: Record<string, unknown>, cwd: stri
         const note = live.late ? `\n[arrêtée : plus de ${t} s. Programmes graphiques : « Start-Process app.exe » ; serveurs : « Start-Process … »]` : ''
         const png = live.ecran.some((w) => w.n) ? await vmScreen() : null
         const img = png ? await shrink(png, 1280) : null
-        return {
-          ok: code === 0,
-          output:
-            `${clip(live.out.trim() || '(aucune sortie)')}${note}\n` +
-            `[Windows (VM) · code de sortie : ${code} · exécutée en direct dans la console de Lumen, sur l'écran de Windows]\n` +
+        const sortie = await sortiePourOutil(live.out, {
+          pied:
+            `${note}\n[Windows (VM) · code de sortie : ${code} · exécutée en direct dans la console de Lumen, sur l'écran de Windows]\n` +
             decrireEcran(live.ecran, !!img),
-          ...(img ? { image: `data:image/png;base64,${img.toString('base64')}` } : {}),
-        }
+          enregistrer: enregistrerDansVm,
+          outil: 'lab_read_file',
+          lab: 'windows-vm',
+          shell: 'powershell',
+        })
+        return { ok: code === 0, ...sortie, ...(img ? { image: `data:image/png;base64,${img.toString('base64')}` } : {}) }
       }
       const id = randomBytes(6).toString('hex')
       const pidFile = `C:\\lumen\\run-${id}.pid`
@@ -966,17 +983,21 @@ export async function vmTool(name: string, a: Record<string, unknown>, cwd: stri
         `catch{Write-Output (($_|Out-String).TrimEnd());exit 1}` +
         `finally{Remove-Item -LiteralPath ${psq(pidFile)} -ErrorAction SilentlyContinue};` +
         `if($global:LASTEXITCODE){exit $global:LASTEXITCODE};if($global:__e){exit 1};exit 0`
-      const r = await ps(boot, { input: command, timeout: (t + 15) * 1000 })
+      const r = await ps(boot, { input: command, timeout: (t + 15) * 1000, maxText: 1_000_000 })
       const code = r.timedOut ? 124 : r.code
       // Délai dépassé : la session SSH est coupée, mais les programmes lancés continueraient dans Windows → on les arrête
       if (r.timedOut) await ssh(`for /f %p in (${pidFile}) do taskkill /T /F /PID %p & del /q ${pidFile}`, { timeout: 20_000 })
       const note = code === 124 ? `\n[arrêtée : plus de ${t} s. Programmes graphiques : « lumen-gui prog.exe » ; serveurs : « Start-Process … »]` : ''
-      return {
-        ok: code === 0,
-        output:
-          `${clip(r.out.trim() || '(aucune sortie)')}${note}\n[Windows (VM) · code de sortie : ${code}]\n` +
+      const sortie = await sortiePourOutil(r.out, {
+        pied:
+          `${note}\n[Windows (VM) · code de sortie : ${code}]\n` +
           "[Exécutée hors écran : la console visible de Windows n'a pas pu s'ouvrir (personne n'est connecté au bureau ?). Une fenêtre lancée ainsi ne s'affiche pas : seul « lumen-gui prog.exe » ouvre un programme à l'écran ; vérifie avec lab_screenshot avant de dire qu'il est ouvert.]",
-      }
+        enregistrer: enregistrerDansVm,
+        outil: 'lab_read_file',
+        lab: 'windows-vm',
+        shell: 'powershell',
+      })
+      return { ok: code === 0, ...sortie }
     }
     case 'lab_write_file': {
       if (!str('path')) return { ok: false, output: 'Paramètre « path » manquant.' }
@@ -998,17 +1019,47 @@ export async function vmTool(name: string, a: Record<string, unknown>, cwd: stri
     }
     case 'lab_read_file': {
       const p = winPath(str('path'))
+      // La taille du fichier sur la 1re ligne, puis le contenu (16 Mo au plus) ; plage de lignes choisie ici (agent/edition.ts)
       const r = await ps(
         `$p=${psq(p)};if(Test-Path -LiteralPath $p -PathType Container){Get-ChildItem -Force -LiteralPath $p|Format-Table -AutoSize Mode,LastWriteTime,Length,Name|Out-String -Width 200;exit 3};` +
           `if(-not(Test-Path -LiteralPath $p)){[Console]::Error.WriteLine('Fichier introuvable : '+$p);exit 2};` +
-          `$b=[IO.File]::ReadAllBytes($p);$o=[Console]::OpenStandardOutput();$o.Write($b,0,[Math]::Min($b.Length,200000));$o.Flush()`,
-        { timeout: 60_000, maxText: 400_000 },
+          `$b=[IO.File]::ReadAllBytes($p);$o=[Console]::OpenStandardOutput();$h=[Text.Encoding]::ASCII.GetBytes([string]$b.Length+[char]10);$o.Write($h,0,$h.Length);` +
+          `$o.Write($b,0,[Math]::Min($b.Length,${LECTURE_MAX}));$o.Flush()`,
+        { timeout: 120_000, maxText: 400_000 },
       )
       if (r.code === 3) return { ok: true, output: `${p} est un dossier :\n${clip(r.out.trim())}` }
       if (r.code !== 0) return { ok: false, output: r.out.trim() || `Lecture impossible : ${p}` }
-      const text = decodeText(r.stdout)
-      if (text === null) return { ok: false, output: `${p} est un fichier binaire (${r.stdout.length} octets lus).` }
-      return { ok: true, output: text + (r.stdout.length >= 200_000 ? '\n… (fichier tronqué)' : '') }
+      const nl = r.stdout.indexOf(10)
+      const taille = Number(r.stdout.subarray(0, nl).toString().trim()) || 0
+      const buf = r.stdout.subarray(nl + 1)
+      return lectureFichier(buf, a, p, { taille: taille || buf.length, decoder: decodeText, binaire: `${p} est un fichier binaire (${taille || buf.length} octets).` })
+    }
+    // Remplacer un passage exact (agent/edition.ts) : lu par SSH, modifié ici (encodage et fins de ligne gardés), réécrit
+    case 'lab_edit_file': {
+      if (!str('path')) return { ok: false, output: 'Paramètre « path » manquant.' }
+      const p = winPath(str('path'))
+      const r = await ps(
+        `$p=${psq(p)};if(Test-Path -LiteralPath $p -PathType Container){exit 3};if(-not(Test-Path -LiteralPath $p)){exit 2};` +
+          `$b=[IO.File]::ReadAllBytes($p);if($b.Length -gt ${EDITION_MAX}){exit 4};$o=[Console]::OpenStandardOutput();$o.Write($b,0,$b.Length);$o.Flush()`,
+        { timeout: 60_000, maxText: 2000 },
+      )
+      if (r.code === 2) return { ok: false, output: `Fichier introuvable dans Windows (VM) : ${p}. Pour créer un fichier, utilise lab_write_file.` }
+      if (r.code === 3) return { ok: false, output: `${p} est un dossier : lab_edit_file modifie un fichier.` }
+      if (r.code === 4) return { ok: false, output: `${p} est trop gros pour lab_edit_file : modifie-le avec une commande PowerShell.` }
+      if (r.code !== 0) return { ok: false, output: r.out.trim() || `Lecture impossible : ${p}` }
+      const e = editerOctets(r.stdout, a, p, 'lab_write_file')
+      if (!e.ok) return e
+      const w = await ps(
+        `$p=${psq(p)};$i=[Console]::OpenStandardInput();$f=[IO.File]::Create($p);$i.CopyTo($f);$f.Close();` + consoleNote(`Fichier modifié par l'IA : ${p}`),
+        { input: e.octets, timeout: 120_000 },
+      )
+      if (w.code !== 0) return { ok: false, output: w.out.trim() || `Écriture impossible : ${p}` }
+      const host = hostMirror(p)
+      if (host) {
+        await fs.mkdir(path.dirname(host), { recursive: true })
+        await fs.writeFile(host, e.octets)
+      }
+      return { ok: true, output: `${e.output}${host ? `\nCopie sur l'ordinateur : ${host}` : ''}`, contenu: e.contenu }
     }
     case 'lab_screenshot': {
       const png = await vmScreen()

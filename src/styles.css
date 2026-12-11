@@ -694,6 +694,12 @@ svg.lucide-loader-circle { animation: spin 0.9s linear infinite; }
   color: var(--code-plain); font-family: var(--font-mono); font-size: 12px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .tool-output { margin: 0 10px 10px; color: var(--text-secondary); }
+/* Sortie raccourcie pour l'IA (agent/sortie.ts) : la note sous la sortie entière */
+.tool-note { display: block; margin: -4px 12px 10px; }
+/* edit_file : avant / après du passage remplacé */
+.tool-diff .diff-del { color: var(--danger); background: var(--danger-soft); }
+.tool-diff .diff-add { color: var(--success); background: var(--success-soft); }
+.tool-diff .diff-skip { color: var(--text-tertiary); font-style: italic; }
 /* « Calculer » (run_python) : le code exécuté, puis ce qu'il a donné */
 .tool-calc { display: flex; flex-direction: column; gap: 6px; padding: 0 10px 10px; }
 .tool-calc .tool-preview, .tool-calc .tool-output { margin: 0; }

@@ -47,7 +47,8 @@ la recherche Internet si vous l'activez.
   `client`), imports manquants, nombre d'arguments, fonction définie deux fois, trous « # ... » ; tsc du projet pour
   JS/TS, `bash -n` pour le shell. S'il y a des erreurs, Lumen les renvoie au modèle (ligne et message), qui corrige le
   fichier (deux tours au plus) ; « Code vérifié » ou les erreurs restantes s'affichent sous la réponse. Les fichiers
-  écrits par l'agent (`write_file`) sont vérifiés aussi, le résultat suit la sortie de l'outil. Pour le code, Lumen
+  écrits ou modifiés par l'agent (`write_file`, `edit_file` : le fichier entier obtenu) sont vérifiés aussi, le
+  résultat suit la sortie de l'outil. Pour le code, Lumen
   envoie les réglages recommandés par Qwen en réflexion (0,6 / 0,95 / top_k 20), sauf si vous avez choisi les vôtres,
   et une consigne système courte. Code : `src/lib/verification.ts`, `agent/verif-code.ts` ; tests :
   `node scripts/test-verification.mjs` ; banc avant/après : `scripts/banc-code.ts`.
@@ -82,6 +83,23 @@ s'ouvre à la fin.
   (`open`, `Start-Process`, `gtk-launch`/`xdg-open`), capture d'écran (screencapture, System.Drawing,
   grim/gnome-screenshot/scrot) ; AppleScript seulement sur Mac.
 - **L'agent connaît la machine** : outil `system_info` (lecture seule, sans validation).
+- **Outils économes en jetons** (le moteur écrit ≈ 9 jetons/s et relit ≈ 50 jetons/s) :
+  - `edit_file` modifie un fichier existant en remplaçant un passage exact (`old_string` → `new_string`, `replace_all`
+    en option) au lieu de le retaper : une ligne corrigée dans un fichier de 400 lignes coûte ≈ 110 jetons écrits au lieu
+    de ≈ 6 600 (≈ 16 s au lieu de ≈ 12 min). Le passage doit être unique ; sinon l'outil dit combien de fois et à quelles
+    lignes il apparaît, ou montre les lignes les plus proches (numérotées) s'il est introuvable. Fins de ligne CRLF / LF
+    et encodage (BOM, UTF-16) gardés ; espaces en fin de ligne tolérés seulement si la correspondance reste unique.
+    Même validation que `write_file` ; la carte montre l'avant / après, et « Voir le fichier » le fichier obtenu.
+  - `read_file` lit une plage (`start_line`, `end_line`) ; sans plage, ≈ 400 lignes ou 30 Ko au plus, avec le nombre
+    total de lignes et la façon de lire la suite.
+  - Sorties de commandes raccourcies **pour le modèle** (≈ 4 000 caractères visés) : sans codes ANSI, barres de
+    progression repliées, lignes répétées dédoublonnées (« [×37] »), début, fin et toutes les lignes d'erreur ou
+    d'avertissement (traces Python entières) avec leur contexte ; ce qui est omis est signalé, et la sortie complète est
+    enregistrée (dossier temporaire `lumen-sorties-<utilisateur>`, gardée un jour), relisible par passages avec
+    `read_file` sans validation. La carte de l'outil affiche toujours la sortie entière. `list_dir` : `node_modules`,
+    `.git`, `__pycache__`… comptés, pas listés ; 100 entrées au plus, le reste résumé.
+  - Code : `agent/edition.ts`, `agent/sortie.ts`, `agent/fichiers.ts` ; tests : `node scripts/test-outils.mjs` ;
+    mesure avant / après (tokeniseur réel de Flash-Next) : `node scripts/mesure-outils.mjs`.
 
 ## Recherche Internet (option, désactivée par défaut)
 
@@ -163,8 +181,11 @@ les unités sont dites en toutes lettres. Bouton « Écouter » sur chaque répo
 
 Bouton « Labo » dans la zone de saisie, ou Réglages → « Labos » : le modèle écrit, compile, lance et teste ses
 programmes dans des machines à part (conteneurs Docker), sans toucher à l'ordinateur ; seul le dossier
-`~/Lumen Labo/<labo>` est partagé. Outils `lab_run`, `lab_write_file`, `lab_read_file`, `lab_screenshot`,
-`lab_copy_in` (copie d'un projet de l'ordinateur, avec votre accord) et `android_adb`.
+`~/Lumen Labo/<labo>` est partagé. Outils `lab_run`, `lab_write_file`, `lab_edit_file` (modifier un passage, comme
+`edit_file`), `lab_read_file` (plage de lignes possible), `lab_screenshot`, `lab_copy_in` (copie d'un projet de
+l'ordinateur, avec votre accord) et `android_adb`. Les sorties de `lab_run` et `android_adb` sont raccourcies pour le
+modèle comme celles de `run_command` ; la sortie complète reste dans le labo (`/tmp/lumen-sorties`, ou
+`C:\lumen\sorties` pour Windows complet), lisible avec `lab_read_file`.
 
 - **Linux** : Ubuntu 26.04 LTS, Python, Node.js LTS (dernière, choisie à la construction), GCC, CMake, Git… ; le
   modèle est root (`apt-get`, `pip`, `npm`).

@@ -1,7 +1,7 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { useEffect, useState } from 'react'
 import {
-  AppWindow, BookmarkCheck, BookmarkPlus, BookmarkX, Calculator, Camera, Check, ChevronDown, CloudSun, Code, Cpu, Download, Eye, FilePen, FileText, FlaskConical, FolderInput, FolderOpen, Globe, LoaderCircle, Package, ScanEye, Search, ShieldCheck, ShieldOff, Smartphone, Terminal, Trash2, Wrench, X,
+  AppWindow, BookmarkCheck, BookmarkPlus, BookmarkX, Calculator, Camera, Check, ChevronDown, CloudSun, Code, Cpu, Download, Eye, FileDiff, FilePen, FileText, FlaskConical, FolderInput, FolderOpen, Globe, LoaderCircle, Package, ScanEye, Search, ShieldCheck, ShieldOff, Smartphone, Terminal, Trash2, Wrench, X,
   type LucideIcon,
 } from 'lucide-react'
 import { useStore, type Attachment, type Message, type ToolCall } from '../store'
@@ -10,6 +10,7 @@ import { previewCustom, toolboxTools } from '../lib/toolbox'
 import { LAB_LABELS, labAction, type LabId } from '../lib/lab'
 import { useLabScreen } from '../lib/labScreen'
 import { donneeSensible, estOutilMemoire } from '../lib/memoire'
+import { diffEdition } from '../lib/edition'
 import { Button } from './ui'
 import { CarteMemoire } from './MemoireCarte'
 
@@ -25,12 +26,14 @@ const META: Record<string, { label: string; icon: LucideIcon; detail: (a: Record
   list_dir: { label: 'Lister un dossier', icon: FolderOpen, detail: (a) => String(a.path ?? '.') },
   read_file: { label: 'Lire un fichier', icon: FileText, detail: (a) => String(a.path ?? '') },
   write_file: { label: 'Écrire un fichier', icon: FilePen, detail: (a) => String(a.path ?? '') },
+  edit_file: { label: 'Modifier un fichier', icon: FileDiff, detail: (a) => String(a.path ?? '') },
   open: { label: 'Ouvrir', icon: AppWindow, detail: (a) => String(a.target ?? '') },
   screenshot: { label: "Capture d'écran", icon: Camera, detail: () => 'écran principal' },
   applescript: { label: 'AppleScript', icon: Code, detail: (a) => String(a.script ?? '').split('\n')[0] },
   lab_run: { label: 'Labo', icon: FlaskConical, detail: (a) => `${labName(a)} · ${String(a.command ?? '')}` },
   lab_write_file: { label: 'Labo · écrire', icon: FilePen, detail: (a) => `${labName(a)} · ${String(a.path ?? '')}` },
   lab_read_file: { label: 'Labo · lire', icon: FileText, detail: (a) => `${labName(a)} · ${String(a.path ?? '')}` },
+  lab_edit_file: { label: 'Labo · modifier', icon: FileDiff, detail: (a) => `${labName(a)} · ${String(a.path ?? '')}` },
   lab_screenshot: { label: 'Labo · écran', icon: Camera, detail: (a) => (a.lab === 'android' ? 'téléphone virtuel' : a.lab === 'windows-vm' ? 'écran de Windows (VM)' : `écran virtuel ${labName(a)}`) },
   lab_copy_in: { label: 'Copier dans le labo', icon: FolderInput, detail: (a) => `${String(a.source ?? '')} → ${labName(a)}` },
   android_adb: { label: 'Téléphone virtuel', icon: Smartphone, detail: (a) => `adb ${String(a.args ?? a.command ?? '')}` },
@@ -168,7 +171,9 @@ function CarteOutil({ call, msgId }: { call: ToolCall; msgId: string }) {
   const custom = META[call.name] ? undefined : toolboxTools().find((t) => t.name === call.name)
   const meta = META[call.name] ?? (custom ? { label: custom.name, icon: Wrench as LucideIcon, detail: () => custom.description } : { label: call.name, icon: Code, detail: () => '' })
   const path = String(call.args.path ?? '')
-  const viewable = (call.name === 'write_file' || call.name === 'lab_write_file') && call.status === 'done'
+  // edit_file : le passage remplacé, en − / + (aperçu avant validation et carte dépliée)
+  const edition = call.name === 'edit_file' || call.name === 'lab_edit_file'
+  const viewable = call.status === 'done' && (call.name === 'write_file' || call.name === 'lab_write_file' || (edition && typeof call.contenuApres === 'string'))
   const waiting = call.status === 'pending' && call.needsApproval
   // « Calculer » : ouverte d'emblée, on voit le code exécuté puis son résultat
   const calcul = call.name === 'run_python'
@@ -226,6 +231,7 @@ function CarteOutil({ call, msgId }: { call: ToolCall; msgId: string }) {
 
       {waiting && (
         <div className="tool-approve">
+          {edition && <DiffVu call={call} max={30} />}
           {preview && (
             <pre className="tool-preview">
               {previewLines.slice(0, 14).join('\n')}
@@ -265,8 +271,44 @@ function CarteOutil({ call, msgId }: { call: ToolCall; msgId: string }) {
       )}
 
       {call.name === 'web_view' && call.image ? <PageVue call={call} /> : call.image && <img className="tool-image" src={call.image} alt="Capture d'écran prise par l'agent" />}
-      {calcul && open && !waiting ? <CalculVu call={call} /> : open && call.output && <pre className="tool-output">{call.output}</pre>}
+      {edition && open && !waiting && (
+        <div className="tool-calc">
+          <DiffVu call={call} max={200} />
+        </div>
+      )}
+      {calcul && open && !waiting ? <CalculVu call={call} /> : open && call.output && <SortieVue call={call} />}
     </div>
+  )
+}
+
+/** Sortie de l'outil : en entier (sortieComplete) quand le modèle n'en a lu qu'une version raccourcie (agent/sortie.ts). */
+function SortieVue({ call }: { call: ToolCall }) {
+  if (!call.sortieComplete) return <pre className="tool-output">{call.output}</pre>
+  return (
+    <>
+      <pre className="tool-output">{call.sortieComplete}</pre>
+      <span className="tool-note caption muted" title={call.output}>
+        L’IA en a lu une version raccourcie ({(call.output ?? '').length.toLocaleString('fr-FR')} caractères sur {call.sortieComplete.length.toLocaleString('fr-FR')}) : début, fin et lignes d’erreur.
+      </span>
+    </>
+  )
+}
+
+/** edit_file : avant / après du passage remplacé (lignes retirées en −, ajoutées en +, contexte commun). */
+function DiffVu({ call, max }: { call: ToolCall; max: number }) {
+  const lignes = diffEdition(String(call.args.old_string ?? ''), String(call.args.new_string ?? ''))
+  const tout = call.args.replace_all === true || call.args.replace_all === 'true'
+  return (
+    <pre className="tool-preview tool-diff">
+      {lignes.slice(0, max).map((l, i) => (
+        <span key={i} className={l.type === '-' ? 'diff-del' : l.type === '+' ? 'diff-add' : l.type === '…' ? 'diff-skip' : 'diff-ctx'}>
+          {l.type === '…' ? `… ${l.texte}` : `${l.type} ${l.texte}`}
+          {'\n'}
+        </span>
+      ))}
+      {lignes.length > max ? `… (${lignes.length - max} lignes de plus)\n` : ''}
+      {tout && <span className="diff-skip">(toutes les occurrences)</span>}
+    </pre>
   )
 }
 
