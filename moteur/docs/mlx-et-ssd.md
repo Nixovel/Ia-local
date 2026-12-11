@@ -1351,21 +1351,24 @@ journal du moteur), avant → après :
 
 | Jetons neufs | à ≈ 5 000 | à ≈ 10 000 | à ≈ 15 000 |
 |---|---|---|---|
-| 10 (préchauffage) | 0,4 → 0,6 s | 0,5 → 0,6 s | 0,5 → 0,5 s |
-| ≈ 105 | 5,0 → **3,0 s** | 4,9 → **2,9 s** | 4,8 → **2,9 s** |
-| ≈ 506 | 10,3 → **5,3 s** | 9,9 → **5,3 s** | 9,8 → **5,5 s** |
-| ≈ 806 | 14,6 → **6,3 s** | 15,1 → **6,3 s** | 13,1 → **6,5 s** |
-| 598 / 3 602 (gros résultat d'outil) | 12,7 → 5,5 s | 26,9 → 21,3 s | 26,2 → 21,6 s |
+| 10 (préchauffage) | 0,4 → 0,5 s | 0,5 → 0,5 s | 0,5 → 0,5 s |
+| ≈ 105 | 5,0 → **3,0 s** | 4,9 → **2,9-3,0 s** | 4,8 → **2,9 s** |
+| ≈ 506 | 10,3 → **5,2-5,3 s** | 9,9 → **5,3-5,6 s** | 9,8 → **5,5-6,0 s** |
+| ≈ 806 | 14,6 → **6,3-6,5 s** | 15,1 → **6,3-6,9 s** | 13,1 → **6,5-7,7 s** |
+| 598 / 3 602 (gros résultat d'outil) | 12,7 → 5,2-5,5 s | 26,9 → 21,3-23,5 s | 26,2 → 21,6-22,3 s |
+
+(Deux séries après : `mesures/ajouts-flashnext-apres-econome-20261211.json` et `…-apres2-…` ; avant :
+`mesures/ajouts-flashnext-avant-econome-20261211.json`.)
 
 | | avant | après |
 |---|---|---|
-| Prompt neuf de 4 361 jetons (aucun socle) | 35,5 s (39,2 au premier essai) | **26,1 s** (25,7) |
-| Écriture à 2 000 / 11 400 / 16 400 jetons (jetons/s, MTP) | 11,4 / 10,6 / 10,5 | 11,5 / 11,2 / 11,0 |
-| Empreinte maximale relevée (toutes les 2 s) / depuis le lancement | 16,3 / 17,4 Gio | 17,1 / 19,0 Gio |
+| Prompt neuf de 4 361 jetons (aucun socle) | 35,5 s (39,2 au premier essai) | **23,8-26,1 s** |
+| Écriture à 2 000 / 11 400 / 16 400 jetons (jetons/s, MTP) | 11,4 / 10,6 / 10,5 | 11,3-11,5 / 10,7-11,2 / 9,7-11,0 |
+| Empreinte maximale relevée (toutes les 2 s) / depuis le lancement | 16,3 / 17,4 Gio | 17,1-18,0 / 18,7-19,0 Gio |
 
 Pic de mémoire de MLX dans le processus (prompt neuf de 4 400 jetons, puis 800, puis 100) : 12,37 / 12,19 / 11,47 Gio
 avant, 12,38 / 11,89 / 11,45 après ; l'écart de l'empreinte maximale du serveur ne vient donc pas de la lecture des
-prompts (à suivre, voir § 13.4). Textes : `outils/verifier.py` contre Strata (IQ3_XXS) **95/96**, comme avant (la même
+prompts : à comprendre (§ 13.4). Textes : `outils/verifier.py` contre Strata (IQ3_XXS) **95/96**, comme avant (la même
 quasi-égalité « brû » / « aspir ») ; les écritures du banc suivent celles de l'ancien code sur 439, 103 et 90 caractères
 (réflexion comprise) puis s'en écartent à une quasi-égalité, comme entre deux découpages du prompt (§ 9.3, § 12.3) :
 experts en float32 par tuiles (avant : float16 au-delà de 5 120 paires), segments lus d'un trait.
@@ -1384,3 +1387,6 @@ experts en float32 par tuiles (avant : float16 au-delà de 5 120 paires), segmen
 - **Écriture en contexte long** : ≈ 11 jetons/s en econome à 11 000-16 000 jetons, pas 12 ; l'arène rétrécit à 5 Gio
   au-delà de ≈ 16 000 jetons (instantanés et socles en mémoire), et l'acceptation du MTP baisse (57 à 65 % contre 80 %).
 - Les noyaux par tuiles se compilent à leur premier usage (≈ 1 s au premier petit ajout d'une session).
+- **Empreinte du serveur** : le maximum relevé pendant le banc monte de 16,3 à 17,1-18,0 Gio (le Mac échangeait 11 à
+  14 Go, autres applications), alors que le pic de MLX pendant la lecture des prompts est le même ou plus bas : relever
+  l'empreinte au fil de la séance (instantanés, réserve de tampons de MLX, écritures) pour trouver ce qui la fait monter.
