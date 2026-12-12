@@ -61,6 +61,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import threading
 import time
 import uuid
@@ -191,6 +192,19 @@ def images_des_messages(messages: list[dict]) -> list[str]:
                 raise ValueError("image sans contenu : une data URL « data:image/png;base64,… » est attendue")
             sources.append(v)
     return sources
+
+
+def memoire_mlx() -> dict | None:
+    """Mémoire de MLX dans ce processus (octets) : active, pic depuis le démarrage, tampons libres ; None si MLX n'est
+    pas chargé (PC, embeddings : rien n'est importé ici)."""
+    mx = sys.modules.get("mlx.core")
+    if mx is None:
+        return None
+    try:
+        return {"active": int(mx.get_active_memory()), "pic": int(mx.get_peak_memory()),
+                "tampons": int(mx.get_cache_memory())}
+    except (AttributeError, RuntimeError):
+        return None
 
 
 def empreinte_octets() -> int:
@@ -366,6 +380,8 @@ class Serveur:
             "lumen_memoire_auto": self.gen.etat_auto() if hasattr(self.gen, "etat_auto") else None,
             # Mémoire réelle du processus (octets) en RAM, et sur la carte graphique : /api/ps de Lumen (size, size_vram)
             "lumen_empreinte_octets": empreinte_octets(),
+            # Mémoire de MLX (Mac) : active, pic depuis le démarrage, tampons libres gardés ; None sans MLX chargé
+            "lumen_mlx_octets": memoire_mlx(),
             "lumen_carte_octets": octets_carte(getattr(getattr(self.gen, "modele", None), "F", None)),
             # Cache d'experts (places, réussites, lectures sur le SSD) : mesures et diagnostic
             "lumen_cache": self._stats_cache(),

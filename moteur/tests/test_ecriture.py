@@ -347,12 +347,52 @@ class TestSeuilKV8(unittest.TestCase):
         from lumen_moteur import modele as M
         types = ["qsa" if (l + 1) % 4 == 0 else "gdn" for l in range(48)]
         flash = [None if t == "qsa" else M.DENSE for t in types]               # GDN : compress_ratios 0 (sans K, V)
-        self.assertEqual(M.seuil_kv8(flash, {}, types), 4096)
+        self.assertIsNone(M.seuil_kv8(flash, {}, types))                        # coupé par défaut
+        self.assertEqual(M.seuil_kv8(flash, {"LUMEN_KV8": "1"}, types), 4096)
         self.assertEqual(M.seuil_kv8(flash, {"LUMEN_KV8": "5000"}, types), 5120)   # palier du cache
         self.assertEqual(M.seuil_kv8(flash, {"LUMEN_KV8": "100"}, types), 4096)    # jamais sous 4 096
         self.assertIsNone(M.seuil_kv8(flash, {"LUMEN_KV8": "0"}, types))
-        self.assertIsNone(M.seuil_kv8([M.DENSE] * 48, {}, types))               # CYBER-FROST : attention dense
+        self.assertIsNone(M.seuil_kv8(flash, {"LUMEN_KV8": "x"}, types))
+        self.assertIsNone(M.seuil_kv8([M.DENSE] * 48, {"LUMEN_KV8": "1"}, types))   # CYBER-FROST : attention dense
         self.assertEqual(M.ECONOMIE_KV8, 960)
+
+    def test_aller_retour_sur_le_disque(self):
+        """Un cache QSA en partie sur 8 bits : exporté (modele._exporter_qsa), écrit et relu par cache_disque (codes
+        uint32), réimporté : mêmes K et V au bit près, et il continue de s'écrire au-delà du seuil."""
+        import tempfile
+        import mlx.core as mx
+        from lumen_moteur import cache_disque as CD
+        from lumen_moteur import modele as M
+        from lumen_moteur.blocs import qsa as Q
+        avant = Q.PAS
+        Q.PAS = 8
+        self.addCleanup(setattr, Q, "PAS", avant)
+        c = Q.CacheQSA(16)
+        rng = np.random.default_rng(3)
+        alea = lambda T: mx.array(rng.standard_normal((1, 2, T, 256)).astype(np.float16))   # noqa: E731
+        for p0, T in ((0, 10), (10, 1), (11, 19)):                               # sous, au bord, au-delà du seuil
+            c._reserver(T)
+            c._ecrire_kv(alea(T), alea(T), p0, p0 + T)
+            c.k_brut[p0 : p0 + T] = mx.array(rng.standard_normal((T, 128)).astype(np.float32))
+            c.longueur = p0 + T
+        n = c.longueur
+        self.assertEqual((c.K.shape[2], c.Kq.shape[2] >= n - 16, c.Kq.dtype), (16, True, mx.uint32))
+        tableaux = {}
+        M._exporter_qsa(c, "3.", tableaux)
+        self.assertEqual(tableaux["3.Kq"].shape[2], n - 16)
+        with tempfile.TemporaryDirectory() as d:
+            disque = CD.CacheDisque(d, journal=lambda *a: None)
+            e = disque.ecrire("conversation", "sig", "mod", list(range(n)), {k: np.array(v) for k, v in tableaux.items()},
+                              {"longueur": n})
+            lu, _ = disque.lire(e)
+        r = M._importer_qsa({"longueur": n, "n_blocs": c.n_blocs, "seuil": 16}, "3.", lu)
+        for a, b in zip(c.cles(n), r.cles(n)):
+            self.assertTrue(np.array_equal(np.array(a), np.array(b)))
+        r._reserver(3)
+        r._ecrire_kv(alea(3), alea(3), n, n + 3)
+        r.longueur = n + 3
+        self.assertEqual(r.cles(n + 3)[0].shape, (1, 2, n + 3, 256))
+        self.assertTrue(np.array_equal(np.array(r.cles(n)[0]), np.array(c.cles(n)[0])))
 
 
 # ---------------------------------------------------------------------------------------------------------------------

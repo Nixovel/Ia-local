@@ -41,8 +41,9 @@ séquence (modele.Etat.rope, remplie avant la passe ; architectures/qwen35.posit
     dans transformers) ; d'où la table complète, car ces clés sont calculées paresseusement, longtemps après.
 rope=None (texte seul depuis le début de la séquence) : le calcul d'avant, inchangé.
 
-K et V sur 8 bits aux longs contextes (décembre 2026, branche opti-ecriture ; docs/mlx-et-ssd.md § 15) : les positions
-≥ SEUIL_KV8 (réglé par modele.py, LUMEN_KV8 ; None : tout en float16) sont gardées quantifiées par mx.quantize (8 bits,
+K et V sur 8 bits aux longs contextes (décembre 2026, branche opti-ecriture ; docs/mlx-et-ssd.md § 15 ; en option,
+coupé par défaut : CacheQSA(seuil), seuil donné par modele.seuil_kv8 d'après LUMEN_KV8) : les positions ≥ seuil sont
+gardées quantifiées par mx.quantize (8 bits,
 groupes de GROUPE_KV8 valeurs le long des 256 d'une tête, échelle et décalage float16 : 544 o au lieu de 1 024 par tête et
 par position). La règle tient à la POSITION, pas à la longueur atteinte : une ligne est quantifiée seule, au moment où elle
 est écrite (même résultat ligne par ligne ou d'un coup, vérifié), donc le même état quel que soit le découpage de la

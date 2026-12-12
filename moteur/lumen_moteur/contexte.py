@@ -32,9 +32,9 @@ Ce que coûte un jeton (mesuré sur le code, docs/attention.md et l'en-tête de 
                          par jeton, plus la couche MTP (4 Kio) : 68 Kio. États GDN fixes : 48 × 3,1 Mo ≈ 150 Mo.
   autres                 pas de calcul ici : 32 768 comme avant (Architecture.contexte_extensible faux ; gemma4
                          pré-alloue ses caches d'après Plan.contexte).
-  Flash-Next garde K et V sur 8 bits au-delà de modele.SEUIL_KV8 (décembre 2026, blocs/qsa.py : 960 o de moins par
-  position et par couche QSA) : le contexte retenu reste calculé en float16 (prudent, et le même qu'avant pour Lumen) ;
-  l'arène élastique, elle, compte la vraie place (modele.Modele.preparer_contexte, octets_kv8).
+  Flash-Next peut garder K et V sur 8 bits au-delà de modele.SEUIL_KV8 (décembre 2026, blocs/qsa.py, LUMEN_KV8 ; coupé
+  par défaut : 960 o de moins par position et par couche QSA) : le contexte retenu reste alors calculé en float16
+  (prudent, le même qu'avant pour Lumen) ; l'arène élastique compte la vraie place (Modele.preparer_contexte, octets_kv8).
 
 Règle : un long contexte doit tenir DEUX fois (l'état de la conversation en cours, et l'instantané qui permet de la
 reprendre au tour suivant sans tout relire : generateur.py, budget Architecture.octets_instantanes), plus LECTURE

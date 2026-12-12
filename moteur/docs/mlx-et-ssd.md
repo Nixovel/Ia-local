@@ -1553,3 +1553,244 @@ plus de différence entre econome et rapide.
 - **Fin de réponse** : utile seulement si Lumen renvoie la réflexion telle quelle (notes de moins de 400 jetons pour une
   étape, 1 500 pour une réponse : `lib/brouillon.ts`) ; une réflexion condensée change le rendu dès « <think> ».
 - Le chemin PC (ggml) n'exporte pas ses états : pas de cache sur le disque (désactivé proprement, comme avant).
+
+## 15. Décembre 2026 : vitesse d'écriture (mode « auto », K/V sur 8 bits, copie du contexte, banc ; branche opti-ecriture)
+
+Constat (§ 13.3, § 14.3, econome, IQ3_XXS, tête MTP) : 11,3 à 11,5 jetons/s à 2 000 jetons de contexte, 10,7 à 11,2 à
+11 400, 9,7 à 11,0 à 16 400 (arène réduite à 5 Gio, acceptation du MTP 57 à 65 %) ; environ 12 pour une question courte
+en econome, 15,4 en rapide. Le Mac échangeait déjà 11 à 14 Go sur le disque (autres applications).
+
+### 15.1 Où part le temps d'un jeton (mesuré dans le processus, econome, cache remis à son état du démarrage)
+
+Contextes rejoués à partir d'états gardés : un document de 2 010 jetons à résumer, la conversation d'agent de § 13.3 à
+11 392 et 16 392 jetons (consignes et outils de Lumen, résultats web_fetch, « résume »), un fichier de code à réécrire
+(562 jetons), un appel edit_file après read_file (4 166), une question d'histoire (81). 260 à 700 jetons écrits, mode
+déterministe.
+
+| | 2k | 11k | 16k | code | edit_file | prose |
+|---|---|---|---|---|---|---|
+| jetons/s (MTP) | 12,13 | 11,55 | 11,36 | 13,78 | 12,47 | 12,10 |
+| acceptation du brouillon | 69 % | 73 % | 74 % | 99 % | 93 % | 65 % |
+| experts lus sur le SSD par jeton | 134 | 152 | 161 | 152 | 174 | 117 |
+| sans MTP (jetons/s) | 10,00 | — | 9,29 | — | — | — |
+| arène réduite à 5,0 Gio | 11,19 (−7,7 %) | — | 10,69 (−5,9 %) | — | — | — |
+
+- **Le SSD borne l'écriture en econome**, pas l'attention : une couche QSA coûte 0,94 ms par jeton à 2 000, 11 000 et
+  16 000 jetons (au-delà de 2 050, l'indexeur ne rassemble que 2 051 positions) ; une vérification de 4 lignes 0,96 →
+  1,73 ms (lignes une à une). Ce qui change d'un contexte à l'autre, ce sont les experts lus (117 à 174 par jeton : le
+  contenu, pas la longueur) et l'acceptation du MTP (le contenu aussi : 74 % à 16 000 jetons ici, contre 57 à 65 % dans
+  § 13.3 pour un autre texte).
+- **Une vérification de T jetons** (position fixe, cache chaud : calcul seul) : 65 / 78 / 85 / 99 / 117 / 134 / 154 / 172 ms
+  pour T = 1 à 8 ; cache neuf : 189 / 263 / 298 / 348 / 434 / 534 / 586 / 621 ms, 243 → 1 348 experts lus. Chaque jeton
+  vérifié de plus lit ≈ 150 experts (≈ 60 ms) : en econome, un brouillon plus long ne paie presque plus.
+- **L'arène est le levier** : 0,67 Gio de moins = −6 à −8 % ; 2 Gio de plus (§ 15.2) = +14 à +15 % ; rapide (+7,5 Gio)
+  ≈ +28 %.
+
+### 15.2 Mode « auto » (piste 5 : `lumen_moteur/pression.py`, `GenerateurLumen.demarrer_auto`, `Modele.regler_bonus`)
+
+`--memoire auto` (ou `LUMEN_MEMOIRE=auto`, ou `POST /lumen/memoire {"memoire": "auto"}` à chaud) : le moteur part en
+econome (contexte, instantanés, réserve de tampons d'econome) ; un fil « memoire-auto » relève la mémoire du Mac toutes
+les 5 s (2 s avec un bonus), sans lancer de processus (`sysctl` et `host_statistics64` par ctypes) :
+- niveau de pression du noyau (`kern.memorystatus_vm_pressure_level` : 1 normal, 2 avertissement, 4 critique) ;
+- mémoire **récupérable sans compresser ni échanger** : pages libres, spéculatives, purgeables, et inactives adossées à
+  des fichiers (au plus les pages de fichiers) ; pas la mémoire « libre » de l'Activité, qui compte aussi ce qu'il
+  faudrait compresser ;
+- croissance des pages échangées (`swapouts`) et compressées (`compressions`) d'un relevé à l'autre : l'échange déjà
+  fait par d'autres applications (11 à 14 Go ici) ne compte pas, seul celui qui grimpe.
+
+Décision (`pression.Arbitre`, sans effet de bord, testée) : **monter** seulement si TOUS les relevés de la dernière
+minute (`LUMEN_AUTO_MONTEE_S`, 60 s) le permettent (niveau normal, rien qui grimpe, et assez de mémoire récupérable pour
+le bonus plus `MARGE_HAUTE` = 6 Gio laissés au système), par paliers de 1 Gio, au calme (3 s sans requête), jusqu'à
+l'arène du mode rapide (bonus de 7,5 Gio pour Flash-Next) ; **descendre** dès qu'un relevé montre une pression
+(niveau ≥ 2, plus de 4 Mio échangés ou de 256 Mio compressés entre deux relevés : tout le bonus), ou quand la mémoire
+récupérable passe sous `MARGE_BASSE` = 3 Gio (le bonus rendu jusqu'à revenir à 6 Gio) ; la descente se fait tout de
+suite si aucune réponse n'est en cours, sinon **entre deux jetons** de la réponse. Après une descente forcée, pas de
+montée avant 5 min, doublées à chaque nouvelle descente (30 min au plus). La mémoire des experts est câblée
+(`mx.set_wired_limit`) : macOS ne pourrait que faire échanger les AUTRES applications ; d'où des marges larges.
+`Modele.regler_bonus` agrandit l'arène (une réduction due à un long contexte est gardée) et relève d'autant le plafond
+de l'arène élastique (`contexte.arene_cible`) ; un réglage manuel (rapide, econome) annule le bonus. `/props` →
+`lumen_memoire` = « auto », `lumen_memoire_auto` (bonus, maximum, raison, attente, dernier relevé). Sur PC (pas de
+relevé) ou sans arène réglable, « auto » vaut econome.
+
+Côté Lumen (agent/moteurs.ts, agent/strata.ts, vue Modèles, application mobile) : troisième choix « Auto » ; il compte
+comme econome pour les budgets et les plans de placement ; « econome » est passé à un moteur qui ne connaît pas auto.
+**Défaut** quand rien n'est enregistré : « auto » sous macOS (même vitesse que rapide quand la mémoire est libre, jamais
+d'échange imposé aux autres applications ; contexte d'econome, 49 152 jetons, au-delà de ce que Lumen laisse grandir
+avant de résumer), « rapide » ailleurs (sur PC, « auto » vaudrait econome : un recul). Un choix enregistré reste tel
+quel (Lumen écrit déjà le mode dans `moteurs.json` : une installation existante garde « rapide » ou « econome »).
+
+### 15.3 K et V sur 8 bits aux longs contextes (piste 7 : `blocs/qsa.py`, `modele.SEUIL_KV8`) : en option, coupé par défaut
+
+**Coupé par défaut** (`LUMEN_KV8=1` l'active au seuil de 4 096, `LUMEN_KV8=N` à un autre seuil) : la qualité n'est
+mesurée que sur une conversation, à deux longueurs (ci-dessous) ; à confirmer sur des contenus variés (code, autres
+langues, longs documents) avant d'en faire le défaut. Activé, les positions ≥ `SEUIL_KV8` = 4 096 des caches QSA (12 couches et la tête MTP) gardent K et V quantifiés par
+`mx.quantize` (8 bits, groupes de 64 le long des 256 d'une tête, échelle et décalage float16) : 544 o au lieu de 1 024
+par tête et par position, soit 960 o de moins par position et par cache (34 944 → 22 464 o par jeton au-delà du seuil,
+clés de l'indexeur comprises, qui restent en float32). La règle tient à la position : chaque ligne est quantifiée seule,
+quand elle est écrite (vérifié : même résultat ligne par ligne ou d'un coup), donc l'état ne dépend que des jetons et du
+découpage, comme en float16 ; sous le seuil, rien ne change (mêmes tableaux, mêmes noyaux, textes identiques au bit
+près, et le contexte de 4 096 jetons dépasse les 2 050 de l'attention dense). Lecture : `CacheQSA.cles(n)` (tout en
+float16 : la partie 8 bits déquantifiée à la suite) pour la lecture d'un prompt ; `CacheQSA.rassembler(pos, n)` pour les
+2 051 positions d'un jeton (les deux parties rassemblées, la partie 8 bits déquantifiée, dans l'ordre de `pos`) ; la
+vérification d'un brouillon MTP passe par les mêmes fonctions, ligne par ligne : **au bit près** comme jeton par jeton
+(test `test_kv8_verification_exacte`). Les noyaux quantifiés de MLX (`quantized_matmul` sur K et V) ne servent pas :
+au-delà de 2 050 jetons, un jeton ne lit que 2 051 positions rassemblées, et la déquantification de ces lignes ne coûte
+rien de mesurable (16 000 jetons, arène égale : 11,06 à 11,30 jetons/s en 8 bits, 10,6 à 11,4 en float16).
+
+- **Qualité** (`mesures/ecriture-kv8-qualite-20261211.json`) : UNE conversation (la conversation d'agent de § 13.3 :
+  consignes et outils de Lumen, la doc du moteur en résultats web_fetch, puis « résume en détail »), lecture forcée des
+  260 jetons de sa réponse float16 (réflexion comprise) à 11 392 et 16 392 jetons de contexte : pour chaque position,
+  accord du jeton le plus probable, divergence KL(float16 ‖ 8 bits) sur tout le vocabulaire, écart de log-probabilité du
+  jeton de la réponse ; puis une écriture déterministe de 260 jetons. Plancher de comparaison : la même mesure entre deux
+  états float16 du MÊME prompt lus en morceaux différents (ce que le moteur fait déjà selon les reprises : « découpage »),
+  relevée à 11 392 jetons seulement :
+
+| | accord du 1er choix | KL moyenne | KL max | écart moyen de log-prob du jeton |
+|---|---|---|---|---|
+| float16, deux découpages (11k) | 97,3 % | 0,0051 | 0,095 | 0,028 |
+| 8 bits ≥ 4 096 (11k) | 97,7 % | 0,0034 | 0,053 | 0,025 |
+| 8 bits ≥ 4 096 (16k) | 98,5 % | 0,0045 | 0,229 | 0,025 |
+| 8 bits ≥ 8 192 (11k / 16k) | 97,3 / 98,1 % | 0,0051 / 0,0036 | 0,18 / 0,12 | 0,032 / 0,023 |
+
+  Sur cette conversation, l'écart dû au 8 bits est celui de deux découpages du même prompt en float16 : dans le bruit.
+  Les textes déterministes s'écartent du float16 au fil d'une quasi-égalité (après 11 à 119 jetons), comme entre deux
+  découpages (§ 9.3). Pas mesuré : d'autres contenus, des contextes plus longs que 16 392 jetons, verifier (ses prompts
+  font moins de 4 096 jetons : le 8 bits n'y change rien).
+- **Place** : `Modele.preparer_contexte` compte la vraie place d'un jeton (`octets_kv8`) ; le contexte annoncé reste
+  calculé en float16 (prudent : 49 152 en econome, comme avant). Selon le modèle de l'arène élastique (§ 12 : socles,
+  deux instantanés, la conversation et un bloc de réponse), l'arène d'econome ne rétrécit plus qu'à ≈ 25 000 jetons
+  (≈ 20 500 avec un seuil de 8 192) au lieu de ≈ 16 500 ; or 0,67 Gio d'arène = 6 à 8 % de vitesse (§ 15.1). Sur le
+  disque, un état de conversation de 16 000 jetons pèse ≈ 0,15 Gio de moins.
+- Signature des états (`signature_etat` : `kv8>=4096`) : les états float16 d'avant ne sont pas relus avec ce code
+  (et le format sur le disque accepte les codes uint32) ; `LUMEN_KV8=1` l'active (4 096), `LUMEN_KV8=N` change le
+  seuil (palier de 1 024, au moins 4 096). Toujours coupé sans indexeur (CYBER-FROST : attention dense à toute longueur) ;
+  le chemin PC (qwen4exp_f, ggml) n'est pas touché.
+
+### 15.4 Copie du contexte (piste 3, `lumen_moteur/copie.py`) : abandonnée (coupée par défaut)
+
+Brouillon par recherche de n-grammes (« prompt lookup ») : les 2 derniers jetons écrits retrouvés plus tôt dans la
+conversation, la suite de l'occurrence au plus long accord (jusqu'à 32 jetons en remontant) proposée telle quelle,
+jusqu'à 7 jetons (8 lignes vérifiées : `lignes_exactes.NT_EXACT`), sans étape de brouillon ; acceptation suivie par
+classe d'accord (2-3, 4-7, 8-15, 16 et plus) et choisie seulement si son espérance de jetons par seconde bat celle de la
+tête MTP et du jeton seul (temps de vérification mesurés, `speculation.Reglage.debit`). Le texte ne change jamais
+(même vérification, même choix des jetons ; vérifié sur toutes les mesures).
+
+- Simulation hors ligne sur les réponses réelles : code recopié, accord ≥ 16 sur 375 positions, 96 % des jetons
+  acceptés ; edit_file ≈ 70 % ; prose et résumés : accords de 2 à 3 jetons, 4 à 14 %.
+- Mesuré (texte identique dans tous les cas) :
+
+| jetons/s | code recopié | edit_file | prose | résumé 2k | 16k |
+|---|---|---|---|---|---|
+| econome, MTP seul | 13,05 | 11,40 | 12,27 | 11,67 | 11,08 |
+| econome, copie + MTP | 13,39 | 11,32 | 12,13 | 11,53 | 11,29 |
+| arène 7,7 Gio, MTP seul (2 séries) | 15,68 / 15,66 | 14,32 / 13,16 | 14,39 / 13,84 | | |
+| arène 7,7 Gio, copie + MTP | 15,63 / 15,34 | 13,36 / 10,95 | 13,40 / 13,34 | | |
+
+  La tête MTP accepte déjà 92 à 99 % des jetons recopiés ; une copie plus longue fait vérifier plus de jetons, et chaque
+  jeton vérifié de plus lit ses experts sur le SSD (§ 15.1). Jamais plus rapide en moyenne : **coupée par défaut**
+  (`LUMEN_COPIE=1` l'active ; code et tests gardés, `/props` → `lumen_mtp.copie`). À remesurer si la vérification
+  devenait bon marché (arène bien plus grande, autre machine).
+
+### 15.5 Banc de vitesse automatique (piste 11 : `outils/banc_vitesse.py`)
+
+`cd moteur && .venv/bin/python -m outils.banc_vitesse` (≈ 5 min 10 s en econome) : le serveur lancé comme Lumen le lance
+(`--memoire econome --contexte auto`, tête MTP, vision ; port 18082, dossier d'état temporaire effacé à la fin ; le
+moteur de l'utilisateur sur 8081, ou tout autre « lumen_moteur », annule la séance), puis une séance Agent : nouvelle
+conversation (consignes et outils de Lumen, 3 561 jetons lus) et question courte ; résumé d'un document de 1 968 jetons ;
+un fichier de code réécrit avec une modification (réflexion coupée) ; un appel edit_file après read_file ; étapes de
+l'agent de 100, 500 et 800 jetons ; la conversation grossie par des résultats web_fetch jusqu'à ≈ 11 400 puis 16 400
+jetons, le préchauffage de Lumen (message vide, `max_tokens` 1) et une écriture à chaque palier ; arrêt (SIGTERM) et
+relance, et la même requête (reprise par le cache sur le disque). Comparaison avec `mesures/banc-vitesse-econome.json`
+(`--enregistrer` la refait) : moyenne pondérée des écritures plus lente de plus de 6 %, une écriture de plus de 12 % (le
+bruit d'une séance à l'autre atteint ±8 à 10 % : même code, Mac qui échange déjà), une lecture plus longue de plus de
+15 % + 0,5 s, empreinte maximale en hausse de plus de 1 Gio : « RÉGRESSION », code de sortie 1 ; textes (réponse,
+réflexion, appels d'outils) différents : signalés « à vérifier ». `--moteur DOSSIER` mesure une autre version
+(`git archive`), `--memoire`, `--marge-vitesse`, `--marge-lecture`, `--json`.
+
+Séances (11 et 12/12/2026, econome, sur secteur, Mac qui échangeait 11 à 15 Go) : le code d'origine (`git archive`
+de 6e6f5a0 : `mesures/banc-vitesse-econome-avant-20261211.json`) ; le nouveau code avec le défaut final, K/V 8 bits
+coupés (`mesures/banc-vitesse-econome-sans-kv8-20261211.json`, devenue la RÉFÉRENCE du banc :
+`mesures/banc-vitesse-econome.json`) ; le nouveau code avec K/V 8 bits activés (`…-apres-20261211.json`) :
+
+| Étape (jetons/s, ou lecture en s) | origine | nouveau (défaut) | nouveau, 8 bits activés |
+|---|---|---|---|
+| question courte (Agent) | 11,0 | 11,0 | 12,1 |
+| résumé à 2 000 jetons | 11,5 | 12,1 | 12,6 |
+| code recopié | 11,9 | 12,8 | 13,1 |
+| appel edit_file | 11,1 | 12,1 | 11,5 |
+| écriture à 11 400 jetons | 10,5 | 11,4 | 10,8 |
+| écriture à 16 400 jetons | 11,9 | 11,7 | 11,0 |
+| moyenne pondérée des écritures | 11,40 | 12,02 | 12,04 |
+| prompt neuf (3 561 jetons) | 20,5 s | 18,3 s | 18,6 s |
+| étapes de l'agent 100 / 500 / 800 jetons | 2,8 / 5,1 / 7,9 s | 2,9 / 4,9 / 5,9 s | 2,9 / 4,9 / 6,0 s |
+| reprise après redémarrage (16 351 jetons) | 0,6 s | 0,7 s | 0,6 s |
+| empreinte maximale relevée | 17,83 Gio | 17,51 Gio | 16,98 Gio |
+| textes identiques à l'origine | — | 17/17 | 13/17 (au-delà de 4 096 jetons) |
+
+Le nouveau code avec le défaut final donne les MÊMES textes que l'origine à toutes les étapes (appels d'outils compris) :
+ni le mode auto (inactif en econome), ni la copie (coupée), ni le reste ne changent un calcul. Les écarts de vitesse entre
+séances, pour les mêmes calculs (question, résumé, code : +0 à +10 %), sont le bruit du Mac. Dans cette séance, l'arène
+ne rétrécit pas à 16 400 jetons, même avec le code d'origine (moins d'instantanés que dans § 13.3).
+
+Deux dernières séances du défaut final (12/12/2026, `mesures/banc-vitesse-econome-final-20261212.json` pour la
+seconde), comparées à la référence : textes identiques à l'origine partout ; la première a signalé une vraie régression,
+**la reprise après redémarrage relue entière (86,9 s au lieu de 0,6 s)** : une source qui calcule les états
+(`blocs/qsa.py`, sa seule docstring) avait été modifiée PENDANT la séance, la signature des états du disque avait donc
+changé entre les deux processus ; c'était la mesure, pas le moteur (séance refaite sans y toucher : 0,6 s). La seconde a
+signalé l'écriture à 11 400 jetons à 7,7 jetons/s (−27 %) : mêmes calculs et même texte que l'origine (10,5) et que la
+référence (11,4), lecture de 42 jetons en 3,3 s au lieu de 1,3 : le Mac occupé à ce moment-là (bruit, pas une
+régression du code). Pic de mémoire de MLX relevé par `/props` (`lumen_mlx_octets`, nouveau) : **16,63 Gio** sur cette
+séance (lectures de 3 650 jetons au-dessus de 15 000, instantanés et socles en mémoire), 15,77 après la relance ;
+l'empreinte physique maximale, elle, reste celle de l'origine (17,61-17,74 contre 17,83 Gio). Ce pic n'avait été mesuré
+avant (§ 13.3 : 12,4 Gio) qu'à ≈ 5 000 jetons de contexte : le plafond de ≈ 13 Gio de MLX en econome n'est donc pas
+tenu à 16 000 jetons, avec ou sans ces changements (à traiter : LECTURE réservé plus tôt, § 12.4) ; les K/V sur 8 bits
+le baissent (empreinte 16,98 Gio).
+
+### 15.6 Mesures avant / après (Flash-Next IQ3_XXS, econome, tête MTP, serveur lancé comme Lumen ; 11-12/12/2026)
+
+`outils/mesure_opti.py ajouts` (la séance de § 13.3 : avant = `mesures/ajouts-flashnext-apres{,2}-econome-20261211.json`,
+après = `mesures/ajouts-flashnext-ecriture-econome-20261211.json`) et le banc (§ 15.5). Les colonnes « après » ont été
+mesurées K/V 8 bits ACTIVÉS (seuil 4 096, défaut d'alors) ; avec le défaut final (8 bits coupés), le code donne les
+MÊMES calculs et les mêmes textes que l'origine (banc « nouveau sans 8 bits », § 15.5), et l'arène d'econome rétrécit
+comme avant vers 16 500 jetons quand la séance garde beaucoup d'instantanés :
+
+| | avant | après |
+|---|---|---|
+| Écriture à 2 000 jetons (jetons/s) | 11,3-11,5 (banc 11,5) | 10,9 (banc 12,6) : mêmes calculs, bruit |
+| Écriture à 11 400 jetons | 10,7-11,2 (banc 10,5) | 9,0 (texte différent : 8 bits ; MTP 50 %) ; banc 10,8 |
+| Écriture à 16 400 jetons | 9,7-11,0, arène réduite à 5,0 Gio | 10,9, **arène gardée à 5,67 Gio** (8 bits) ; banc 11,0 |
+| Question courte (Agent) | ≈ 12 (banc 11,0) | banc 12,1 |
+| Code recopié | 13,05-13,78 (banc 11,9) | banc 13,1 |
+| Appel edit_file | 11,40-12,47 (banc 11,1) | banc 11,5 |
+| Avec 2 Gio d'arène de plus (« auto », mémoire libre) : code / edit_file / prose | 13,05-13,78 / 11,4-12,5 / 12,1-12,3 | **15,7 / 13,2-14,3 / 13,8-14,4** (+14 à +15 %) |
+| Empreinte maximale relevée (toutes les 2 s) | 17,05-17,97 Gio (banc 17,83) | **16,56 Gio** (banc 16,98) |
+| Échange du système pendant la séance | + 0,8 Go / + 0 | − 0 (ajouts) ; + 0,9 Go (une séance du banc, Mac occupé par ailleurs) |
+| Textes | — | identiques jusqu'à 4 096 jetons de contexte (16/19 réponses de la séance « ajouts ») |
+
+`outils/verifier.py` (IQ3_XXS, contre `mesures/strata-iq3xxs-20261126-185737.json`, code final, econome) : **95/96**
+(31 + 32 + 32 mots), la même quasi-égalité « brû » / « aspir » qu'avant ; écarts moyens de log-probabilité 0,0087 /
+0,0269 / 0,0016.
+
+**Le mode « auto » sur ce Mac** (serveur lancé avec `--memoire auto`, marges abaissées à 3,5 / 2 Gio pour l'essai) :
+Flash-Next chargé en econome, il restait 3,5 à 5 Gio récupérables et le noyau signalait un niveau de pression 2
+(avertissement : applications ouvertes, échange de 11 à 12 Go déjà fait) ; le moteur n'a pas grandi en 3 min (raison
+annoncée : « démarrage », aucun relevé favorable), ce qui est le comportement voulu. La séance a été arrêtée quand Lumen
+a lancé son propre Flash-Next sur 8081 (le gardien de la mesure coupe la sienne : jamais deux gros modèles). La montée,
+la descente entre deux jetons, la sortie du réglage et le serveur sont vérifiés par `tests/test_ecriture.py` (relevés
+simulés) ; l'effet d'un bonus de 2 Gio sur le vrai modèle, dans le processus (`Modele.regler_bonus`, tableau
+ci-dessus). Avec la machine virtuelle Windows en veille et moins d'applications ouvertes (Flash-Next seul : 13,5 à
+18,8 Gio récupérables relevés avant son chargement), le bonus serait de 1 à 7,5 Gio.
+
+### 15.7 Ce qui reste
+
+- **Le SSD borne l'écriture en econome** (≈ 45 ms de lectures par jeton) : ni un brouillon plus long (MTP, copie) ni
+  l'attention n'y changent rien ; seule une arène plus grande (« auto », rapide) ou des experts plus petits sur le disque.
+- **Mode « auto »** : marges prudentes (6 / 3 Gio) choisies sans mesure longue sur ce Mac ; à affiner avec le journal de
+  Lumen (raison et bonus dans `/props` → `lumen_memoire_auto`). Une montée relit les experts gardés (≈ 1 à 1,5 s, au
+  calme) puis remplit le reste en fond ; une descente pendant une réponse coûte ≈ 1 s entre deux jetons.
+- **8 bits** (coupé par défaut) : mesurer la qualité sur d'autres contenus (code recopié en contexte long, autres
+  langues, documents de 30 000 jetons et plus) avant de l'activer par défaut ; il ne change la vitesse qu'au-delà de
+  ≈ 16 500 jetons (l'arène ne rétrécit plus), pour les longues conversations d'agent ; un seuil plus bas que 4 096
+  n'apporterait rien (l'attention ne lit que 2 051 positions).
+- **Bruit des mesures** : ±8 à 10 % d'une séance à l'autre pour les mêmes calculs (Mac qui échange déjà, autres
+  applications) ; le banc juge donc la moyenne à 6 % et une écriture seule à 12 %.

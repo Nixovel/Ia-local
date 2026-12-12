@@ -1,0 +1,68 @@
+{
+ "test": "ecriture-kv8-qualite",
+ "heure": "2026-12-11T23:23",
+ "modele": "Flash-Next IQ3_XXS",
+ "memoire": "econome",
+ "methode": "lecture forcée des 260 jetons de la réponse float16 (mode déterministe, MTP) à 11 392 et 16 392 jetons ; états float16 convertis (CacheQSA.convertir) au seuil donné ; KL(p16 || p8) par position",
+ "plancher_float16_deux_decoupages_11k": {
+  "top1_accord": 0.9731,
+  "kl_moyen": 0.00506,
+  "kl_max": 0.0954,
+  "dlogp_moyen": 0.0283,
+  "dlogp_max": 0.4071
+ },
+ "resultats": {
+  "c11k/8192": {
+   "top1_accord": 0.9731,
+   "kl_moyen": 0.0050526558434393735,
+   "kl_max": 0.1794138696950817,
+   "dlogp_moyen": 0.03165695952211168,
+   "dlogp_max": 0.6209727313739858,
+   "texte_identique": false,
+   "prefixe_commun": 51,
+   "jetons_s": 10.74,
+   "acceptation": 0.6119
+  },
+  "c11k/4096": {
+   "top1_accord": 0.9769,
+   "kl_moyen": 0.003442933052933162,
+   "kl_max": 0.0529441119149309,
+   "dlogp_moyen": 0.025440699683428734,
+   "dlogp_max": 0.4772408128350982,
+   "texte_identique": false,
+   "prefixe_commun": 11,
+   "jetons_s": 11.84,
+   "acceptation": 0.8345
+  },
+  "c11k/f16": {
+   "jetons_s": 11.5,
+   "identique_diag1": true
+  },
+  "c16k/8192": {
+   "top1_accord": 0.9808,
+   "kl_moyen": 0.0035895814973302626,
+   "kl_max": 0.11683077785972043,
+   "dlogp_moyen": 0.022736988872625177,
+   "dlogp_max": 0.5807471503505435,
+   "texte_identique": false,
+   "prefixe_commun": 69,
+   "jetons_s": 11.3,
+   "acceptation": 0.6942
+  },
+  "c16k/4096": {
+   "top1_accord": 0.9846,
+   "kl_moyen": 0.004511758032567523,
+   "kl_max": 0.2290246182331601,
+   "dlogp_moyen": 0.02476958343197683,
+   "dlogp_max": 0.5953260197538655,
+   "texte_identique": false,
+   "prefixe_commun": 119,
+   "jetons_s": 11.06,
+   "acceptation": 0.6816
+  },
+  "c16k/f16": {
+   "jetons_s": 10.6,
+   "identique_diag1": true
+  }
+ }
+}

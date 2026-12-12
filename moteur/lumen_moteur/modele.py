@@ -93,11 +93,12 @@ SEUIL_TOUT = 2048              # à partir de ce nombre de jetons, l'union d'une
 GROUPE_MOE = 4096              # experts autres que Q2_0 : jetons calculés ensemble par le MoE d'une couche
 ADOPTES = 8                    # derniers jetons du prompt dont on garde les experts en cache
 DENSE = 1 << 40                # budget de l'indexeur « illimité » : attention dense quelle que soit la longueur
-SEUIL_KV8 = 4096               # K et V des couches QSA sur 8 bits au-delà de cette position (blocs/qsa.py ; LUMEN_KV8 :
-                               # un autre seuil, 0 : jamais) ; seulement avec l'indexeur (Flash-Next : au-delà de 2 050
-                               # jetons, un jeton n'en lit que 2 051). Mesuré (docs/mlx-et-ssd.md § 15) : écarts de
-                               # logits à 11 000 et 16 000 jetons au niveau de ceux de deux découpages du même prompt en
-                               # float16 ; l'arène d'econome ne rétrécit plus qu'à ≈ 25 000 jetons au lieu de ≈ 16 500
+SEUIL_KV8 = 4096               # K et V des couches QSA sur 8 bits au-delà de cette position (blocs/qsa.py), quand
+                               # LUMEN_KV8 le demande : COUPÉ PAR DÉFAUT (qualité mesurée sur une seule conversation, à
+                               # 11 000 et 16 000 jetons : écarts de logits au niveau de ceux de deux découpages du même
+                               # prompt en float16 ; pas encore sur des contenus variés, docs/mlx-et-ssd.md § 15) ;
+                               # seulement avec l'indexeur (Flash-Next : au-delà de 2 050 jetons, un jeton n'en lit que
+                               # 2 051) ; l'arène d'econome ne rétrécit plus qu'à ≈ 25 000 jetons au lieu de ≈ 16 500
 ECONOMIE_KV8 = 2 * 2 * (256 * 2 - (256 + 2 * (256 // 64) * 2))
                                # = 960 o épargnés par position et par cache QSA : K et V, 2 têtes de 256, chacune 512 o en
                                # float16 → 256 o de codes et 4 groupes × (échelle, décalage) float16 = 272 o
@@ -847,18 +848,22 @@ class Modele:
 
 
 def seuil_kv8(budgets: list, env=None, types: list | None = None) -> int | None:
-    """Seuil des K et V sur 8 bits (SEUIL_KV8, LUMEN_KV8 : un nombre de jetons, 0 ou « non » : jamais), ou None : jamais
-    sans indexeur (une couche dense lirait tout le cache à chaque jeton : CYBER-FROST) ou sans mx.quantize. Arrondi au
-    palier du cache (blocs/qsa.PAS), au moins 4 096 (l'attention dense, jusqu'à 2 050 jetons, ne voit que du float16)."""
+    """Seuil des K et V sur 8 bits, ou None (float16 partout, le défaut). LUMEN_KV8 : « 1 » / « oui » → SEUIL_KV8 (4 096),
+    un nombre de jetons → ce seuil, absent, « 0 » ou « non » → None. Toujours None sans indexeur (une couche dense lirait
+    tout le cache à chaque jeton : CYBER-FROST) ou sans mx.quantize. Arrondi au palier du cache (blocs/qsa.PAS), au moins
+    4 096 (l'attention dense, jusqu'à 2 050 jetons, ne voit que du float16)."""
     import os
     from .blocs import qsa as _qsa
     v = str((os.environ if env is None else env).get("LUMEN_KV8", "") or "").strip().lower()
-    if v in ("0", "non", "false", "off"):
+    if v in ("", "0", "non", "false", "off"):
         return None
-    try:
-        seuil = int(v) if v else SEUIL_KV8
-    except ValueError:
+    if v in ("1", "oui", "true", "on"):
         seuil = SEUIL_KV8
+    else:
+        try:
+            seuil = int(v)
+        except ValueError:
+            return None
     qsa = [b for b, t in zip(budgets, types or ["qsa"] * len(budgets)) if t == "qsa"]   # (les GDN n'ont pas de K, V)
     if not qsa or any(b == DENSE for b in qsa) or not hasattr(mx, "quantize"):
         return None

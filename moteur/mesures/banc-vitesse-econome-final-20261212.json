@@ -1,0 +1,362 @@
+{
+ "test": "banc-vitesse",
+ "heure": "2026-12-12T01:18:25",
+ "memoire": "econome",
+ "modele": "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS-00001-of-00002.gguf",
+ "duree_s": 331,
+ "mesures": {
+  "_demarrage": {
+   "ligne": "Prêt en 5 s : http://127.0.0.1:18082/v1 (modèle « lumen-mesure », mémoire econome : 5.672 Gio d'experts, contexte 49152 jetons (plafond econome 15.2 Gio (ce que prenait déjà l'ancien moteur à 32768 jetons)), vision : mmproj-Qwen3.8-Flash-Next-BF16.gguf (1024 jetons par image au plus), MTP actif (brouillon automatique de 1 à 4 jetons))"
+  },
+  "question": {
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 3561,
+   "repris": 0,
+   "lecture_s": 17.6,
+   "reponse": 231,
+   "jetons_s": 11.3,
+   "mtp": [
+    107,
+    187
+   ],
+   "premier_mot_s": 17.63,
+   "total_s": 37.73,
+   "texte": "**Processus** = programme en cours d'exécution, isolé par le système d'exploitation : il possède son propre espace mémoire (code, données, tas), ses descripteurs de fichiers et son identifiant (PID). Deux processus ne partagent rien par défaut et doivent communiquer explicitement (pipes, sockets, mémoire partagée…).\n\n**Fil d'exécution (thread)** = unité d'exécution *à l'intérieur* d'un processus : plusieurs threads d'un même processus partagent le même espace mémoire et les mêmes ressources, mais ont chacun leur propre pile et leur propre compteur programme.\n\nConséquences pratiques :\n- **Création/commutation** : les threads sont beaucoup plus légers et rapides à créer que les processus.\n- **Communication** : entre threads, il suffit de lire/écrire des variables partagées (mais il faut des mutex/condiciones pour éviter les conditions de course) ; entre processus, il faut de la communication inter-processus.\n- **Robustesse** : un",
+   "reflexion": "This is a general question, so I'll answer directly.",
+   "appels": [],
+   "coupee": true,
+   "jetons_prompt": null,
+   "jetons_repris": null,
+   "jetons_sortie": null,
+   "copie": null,
+   "neufs": 3561
+  },
+  "ecriture-2k": {
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 1968,
+   "repris": 0,
+   "lecture_s": 10.3,
+   "reponse": 236,
+   "jetons_s": 12.1,
+   "mtp": [
+    111,
+    129
+   ],
+   "premier_mot_s": 10.31,
+   "total_s": 29.42,
+   "texte": "# Résumé détaillé — Blocs d'attention de Qwen3.8-Flash-Next (GGUF `qwen4exp`)\n\n## Contexte général\n\nCe document (daté du 2026-11-26) spécifie les deux **mélangeurs de jetons** du modèle Qwen3.8-Flash-Next, quantifié en Q2_0 par ISTA-DASLab, pour l'implémentation dans un moteur MLX. Il s'app",
+   "reflexion": "The user wants me to summarize this detailed technical document about Qwen3.8-Flash-Next attention blocks for a MLX engine. Let me carefully read through the document and provide a detailed summary in French (since the document is in French and the user's request is in French).\n\nThe document covers:\n1. Two token mixers: Gated DeltaNet (GDN, 36 layers) and QSA (Qwen Sparse Attention, 12 layers)\n2. Architecture details, hyperparameters, implementation specifics\n3. Sources and references\n\nLet me organize a comprehensive summary.",
+   "appels": [],
+   "coupee": true,
+   "jetons_prompt": null,
+   "jetons_repris": null,
+   "jetons_sortie": null,
+   "copie": null,
+   "neufs": 1968
+  },
+  "code": {
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 562,
+   "repris": 0,
+   "lecture_s": 4.8,
+   "reponse": 508,
+   "jetons_s": 13.1,
+   "mtp": [
+    356,
+    356
+   ],
+   "premier_mot_s": 4.78,
+   "total_s": 43.44,
+   "texte": "```python\n\"\"\"Petites statistiques sur des listes de nombres (module d'exemple).\"\"\"\nfrom __future__ import annotations\n\nimport math\nfrom dataclasses import dataclass\n\n\n@dataclass\nclass Resume:\n    nombre: int\n    moyenne: float\n    mediane: float\n    ecart_type: float\n    minimum: float\n    maximum: float\n\n\ndef moyenne_arithmetique(valeurs: list[float]) -> float:\n    total = 0.0\n    for v in valeurs:\n        total += v\n    return total / len(valeurs)\n\n\ndef mediane(valeurs: list[float]) -> float:\n    tries = sorted(valeurs)\n    n = len(tries)\n    milieu = n // 2\n    if n % 2 == 1:\n        return tries[milieu]\n    return (tries[milieu - 1] + tries[milieu]) / 2\n\n\ndef ecart_type(valeurs: list[float]) -> float:\n    m = moyenne_arithmetique(valeurs)\n    somme = 0.0\n    for v in valeurs:\n        somme += (v - m) ** 2\n    return math.sqrt(somme / len(valeurs))\n\n\ndef resumer(valeurs: list[float]) -> Resume:\n    return Resume(\n        nombre=len(valeurs),\n        moyenne=moyenne_arithmetique(valeurs),\n        mediane=mediane(valeurs),\n        ecart_type=ecart_type(valeurs),\n        minimum=min(valeurs),\n        maximum=max(valeurs),\n    )\n\n\ndef lire_fichier(chemin: str) -> list[float]:\n    valeurs = []\n    with open(chemin, encoding=\"utf-8\") as f:\n        for ligne in f:\n            ligne = ligne.strip()\n            if not ligne or ligne.startswith(\"#\"):\n                continue\n            valeurs.append(float(ligne.replace(\",\", \".\")))\n    return valeurs\n\n\nif __name__ == \"__main__\":\n    import sys\n    r = resumer(lire_fichier(sys.argv[1]))\n    print(f\"{r.nombre} valeurs : moyenne {r.moyenne:.3f}, médiane {r.mediane:.3f}, écart-type {r.ecart_type:.3f}\")\n```",
+   "reflexion": "",
+   "appels": [],
+   "coupee": false,
+   "jetons_prompt": 562,
+   "jetons_repris": 0,
+   "jetons_sortie": 508,
+   "copie": null,
+   "neufs": 562
+  },
+  "edit_file": {
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 4128,
+   "repris": 0,
+   "lecture_s": 24.0,
+   "reponse": 340,
+   "jetons_s": 11.9,
+   "mtp": [
+    256,
+    284
+   ],
+   "premier_mot_s": 24.03,
+   "total_s": 52.53,
+   "texte": "Je vais ajouter une protection « liste vide → 0.0 » dans `moyenne` et `ecart_type` :",
+   "reflexion": "I need to add empty checks to moyenne and ecart_type. mediane and resumer also break on empty lists, but the user is only asking about ecart_type and moyenne. I'll fix these two.",
+   "appels": [
+    {
+     "index": 0,
+     "id": "aa1b99239",
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "arguments": "{\"path\": \"/Users/lumen/projet/stats.py\", \"old_string\": \"def moyenne(valeurs: list[float]) -> float:\\n    total = 0.0\\n    for v in valeurs:\\n        total += v\\n    return total / len(valeurs)\", \"new_string\": \"def moyenne(valeurs: list[float]) -> float:\\n    if not valeurs:\\n        return 0.0\\n    total = 0.0\\n    for v in valeurs:\\n        total += v\\n    return total / len(valeurs)\"}"
+     }
+    },
+    {
+     "index": 1,
+     "id": "7934598a8",
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "arguments": "{\"path\": \"/Users/lumen/projet/stats.py\", \"old_string\": \"def ecart_type(valeurs: list[float]) -> float:\\n    m = moyenne(valeurs)\", \"new_string\": \"def ecart_type(valeurs: list[float]) -> float:\\n    if not valeurs:\\n        return 0.0\\n    m = moyenne(valeurs)\"}"
+     }
+    }
+   ],
+   "coupee": false,
+   "jetons_prompt": 4128,
+   "jetons_repris": 0,
+   "jetons_sortie": 340,
+   "copie": null,
+   "neufs": 4128
+  },
+  "agent-4k": {
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 4411,
+   "repris": 3485,
+   "lecture_s": 7.2,
+   "reponse": 3,
+   "jetons_s": 5.5,
+   "mtp": [
+    0,
+    1
+   ],
+   "premier_mot_s": 7.2,
+   "total_s": 7.2,
+   "texte": "",
+   "reflexion": "The",
+   "appels": [],
+   "coupee": true,
+   "jetons_prompt": null,
+   "jetons_repris": null,
+   "jetons_sortie": null,
+   "copie": null,
+   "neufs": 926
+  },
+  "ajout-100": {
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 4510,
+   "repris": 4406,
+   "lecture_s": 2.9,
+   "reponse": 3,
+   "jetons_s": 6.4,
+   "mtp": [
+    0,
+    1
+   ],
+   "premier_mot_s": 2.87,
+   "total_s": 2.87,
+   "texte": "",
+   "reflexion": "I",
+   "appels": [],
+   "coupee": true,
+   "jetons_prompt": null,
+   "jetons_repris": null,
+   "jetons_sortie": null,
+   "copie": null,
+   "neufs": 104
+  },
+  "ajout-500": {
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 5009,
+   "repris": 4505,
+   "lecture_s": 5.1,
+   "reponse": 3,
+   "jetons_s": 5.6,
+   "mtp": [
+    0,
+    1
+   ],
+   "premier_mot_s": 5.15,
+   "total_s": 5.15,
+   "texte": "",
+   "reflexion": "The",
+   "appels": [],
+   "coupee": true,
+   "jetons_prompt": null,
+   "jetons_repris": null,
+   "jetons_sortie": null,
+   "copie": null,
+   "neufs": 504
+  },
+  "ajout-800": {
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 5808,
+   "repris": 5004,
+   "lecture_s": 6.6,
+   "reponse": 3,
+   "jetons_s": 6.2,
+   "mtp": [
+    0,
+    1
+   ],
+   "premier_mot_s": 6.61,
+   "total_s": 6.61,
+   "texte": "",
+   "reflexion": "The",
+   "appels": [],
+   "coupee": true,
+   "jetons_prompt": null,
+   "jetons_repris": null,
+   "jetons_sortie": null,
+   "copie": null,
+   "neufs": 804
+  },
+  "croissance": {
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 16314,
+   "repris": 14957,
+   "lecture_s": 10.8,
+   "reponse": 3,
+   "jetons_s": 6.4,
+   "mtp": [
+    0,
+    1
+   ],
+   "premier_mot_s": 10.77,
+   "total_s": 10.77,
+   "texte": "",
+   "reflexion": "The",
+   "appels": [],
+   "coupee": true,
+   "jetons_prompt": null,
+   "jetons_repris": null,
+   "jetons_sortie": null,
+   "copie": null,
+   "neufs": 1357
+  },
+  "prechauffage-11k": {
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 11319,
+   "repris": 11309,
+   "lecture_s": 0.5,
+   "total_s": 0.49,
+   "jetons_prompt": 11319,
+   "jetons_repris": 11309
+  },
+  "ecriture-11k": {
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 11351,
+   "repris": 11309,
+   "lecture_s": 3.3,
+   "reponse": 226,
+   "jetons_s": 7.7,
+   "mtp": [
+    121,
+    203
+   ],
+   "premier_mot_s": 3.37,
+   "total_s": 32.27,
+   "texte": "Voici le résumé détaillé de ce que j'ai lu sur ces pages (une documentation d'",
+   "reflexion": "The user is asking for a detailed summary of what I've learned from the pages, point by point, without any more tool calls. The original question was \"explique-moi comment le moteur lit un long prompt (explain to me how the engine reads a long prompt),\" but now they're asking for a detailed point-by-point summary of everything I've learned. I should summarize the documentation I retrieved: it's documentation about the engine (a custom engine, probably MLX-based) that reads the GGUF of the Qwen4Exp-family model. Points to cover: sources consulted, conventions, layer types, GDN blocks, tensors, constants, pitfalls of V-head ordering, generation passes, prompt reading (sequential vs. chunked), state sizes, pitfalls, QSA blocks (partial). Also, since that was the original question, I should answer \"how the engine reads a long prompt\" as well. Write it in French, in detail, point by point. No tools needed.",
+   "appels": [],
+   "coupee": true,
+   "jetons_prompt": null,
+   "jetons_repris": null,
+   "jetons_sortie": null,
+   "copie": null,
+   "neufs": 42
+  },
+  "prechauffage-16k": {
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 16319,
+   "repris": 16309,
+   "lecture_s": 0.5,
+   "total_s": 0.54,
+   "jetons_prompt": 16319,
+   "jetons_repris": 16309
+  },
+  "ecriture-16k": {
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 16351,
+   "repris": 16309,
+   "lecture_s": 1.4,
+   "reponse": 224,
+   "jetons_s": 10.9,
+   "mtp": [
+    127,
+    192
+   ],
+   "premier_mot_s": 1.38,
+   "total_s": 21.41,
+   "texte": "",
+   "reflexion": "The user is asking for a detailed point-by-point summary of what I've learned from the pages, without using any more tools. The original question was \"explique-moi comment le moteur lit un long prompt\" (explain to me how the engine reads a long prompt), but now they're asking for a detailed point-by-point summary of everything I've learned. I should summarize the documentation: this is about the engine (a custom engine, probably MLX-based on Mac) that reads the GGUF of the \"qwen4_exp\" model (Qwen-family hybrid: GDN recurrent layers + QSA sparse attention). I should cover the following: sources, conventions, layer types, GDN blocks (tensors, constants, V-head ordering pitfalls, generation step, prompt reading: sequential vs chunked recurrence, convolution, state), QSA blocks (tensors, constants, generation, RoPE, indexer, compress_ratios, short-context threshold 2051, prefill, cache, pitfalls), and prompt-reading details in particular (prefill of long prompts: chunking",
+   "appels": [],
+   "coupee": true,
+   "jetons_prompt": null,
+   "jetons_repris": null,
+   "jetons_sortie": null,
+   "copie": null,
+   "neufs": 42
+  },
+  "_mlx_avant_arret": {
+   "active": 14.92,
+   "pic": 16.63,
+   "tampons": 0.49
+  },
+  "arret": {
+   "arret_s": 1.04,
+   "ecrits_a_l_arret": 5,
+   "ecriture_a_l_arret_s": 0.3,
+   "ligne": "arrêt : 5 état(s) écrit(s) sur le disque en 0.3 s (5 en attente)"
+  },
+  "reprise": {
+   "arene": [],
+   "socle_disque": null,
+   "prompt": 16351,
+   "repris": 16346,
+   "lecture_s": 0.6,
+   "reponse": 29,
+   "jetons_s": 10.3,
+   "mtp": [
+    15,
+    29
+   ],
+   "premier_mot_s": 0.67,
+   "total_s": 2.95,
+   "texte": "",
+   "reflexion": "The user is asking for a detailed point-by-point summary of what I've learned from the pages, without using any more",
+   "appels": [],
+   "coupee": true,
+   "jetons_prompt": null,
+   "jetons_repris": null,
+   "jetons_sortie": null,
+   "copie": null,
+   "neufs": 5
+  },
+  "_mlx_fin": {
+   "active": 12.14,
+   "pic": 12.29,
+   "tampons": 0.5
+  }
+ },
+ "resume": {
+  "empreinte_fin_gio": 13.47,
+  "empreinte_max_relevee_gio": 17.61,
+  "empreinte_max_depuis_lancement_gio": 13.57,
+  "echange_debut_mio": 13402,
+  "echange_max_mio": 13402
+ }
+}

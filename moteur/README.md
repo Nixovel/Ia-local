@@ -173,6 +173,26 @@ sans brouillon, experts lus sur le SSD) :
       `LUMEN_CACHE_SOCLES_GIO` (2), `LUMEN_CACHE_JALONS` (2), `LUMEN_CACHE_ESPACEMENT` (2048), `LUMEN_CACHE_PREPARER`
       (4), `LUMEN_CACHE_DISQUE=0` (rien sur le disque). verifier 95/96.
 
+12. **Vitesse d'écriture** — décembre 2026, branche opti-ecriture (détails : `docs/mlx-et-ssd.md` § 15 ; outils
+    `outils/banc_vitesse.py`, `outils/mesure_opti.py ajouts` ; tests `tests/test_ecriture.py`, `tests/test_qsa.py`).
+    - Diagnostic : en econome, le SSD borne l'écriture (≈ 150 experts lus par jeton, ≈ 60 ms par jeton vérifié de
+      plus), pas l'attention (0,94 ms par couche QSA à 2 000 comme à 16 000 jetons) ; l'arène est le levier
+      (0,67 Gio de moins : −6 à −8 % ; 2 Gio de plus : +14 à +15 %).
+    - **Réglage « auto »** (`lumen_moteur/pression.py`) : econome au départ, l'arène des experts grandit par paliers de
+      1 Gio jusqu'à celle de rapide quand le Mac a de la mémoire vraiment libre (une minute de relevés favorables :
+      niveau de pression normal, rien d'échangé ni de compressé en plus, 6 Gio récupérables laissés au système), et la
+      rend dès que la pression monte (entre deux jetons d'une réponse). Lumen : troisième choix « Auto » (défaut sous
+      macOS quand rien n'est choisi). Réglages : `LUMEN_AUTO_MARGE_HAUTE` (6), `LUMEN_AUTO_MARGE_BASSE` (3),
+      `LUMEN_AUTO_MONTEE_S` (60), `LUMEN_AUTO_ATTENTE_S` (300).
+    - **K et V sur 8 bits au-delà de 4 096 positions**, en option, **coupé par défaut** (`blocs/qsa.py` ;
+      `LUMEN_KV8=1` l'active) : 960 o de moins par position et par couche QSA ; sur une conversation à 11 000 et
+      16 000 jetons, écarts de logits au niveau de ceux de deux découpages du même prompt en float16 (à confirmer sur
+      d'autres contenus) ; activé, l'arène d'econome ne rétrécit plus à 16 400 jetons (≈ 25 000 au lieu de
+      ≈ 16 500) et l'empreinte maximale relevée passe de 17,1-18,0 à 16,6-17,0 Gio. Vérification MTP au bit près.
+    - **Copie du contexte** (`lumen_moteur/copie.py`, « prompt lookup ») : jamais plus rapide que la tête MTP (qui
+      accepte déjà 92 à 99 % du code recopié) ; coupée par défaut, `LUMEN_COPIE=1` l'active.
+    - **Banc de vitesse automatique** (voir plus bas) ; verifier 95/96.
+
 ## Lancer le moteur
 
 ```bash
@@ -185,11 +205,34 @@ Avec CYBER-FROST : `--modele ~/modeles-ia/cyber-frost-3.8/CYBER-FROST-3.8-Q2_K_S
 Contexte : `--contexte auto` (défaut : voir l'étape 8) ou un nombre de jetons ; Lumen le règle par `LUMEN_CONTEXTE`.
 Réglage de mémoire : `--memoire rapide` (défaut, ≈ 20 Go, cache d'experts de 14 Gio pour Flash-Next) ou
 `--memoire econome` (≈ 11 à 14 Go : cache de 6,5 Gio, 2 instantanés de conversation ; Flash-Next 12,3 jetons/s au lieu
-de 15, empreinte 11,5 Gio, pic 12,9 Gio), ou variable `LUMEN_MEMOIRE` ; changeable à chaud, moteur lancé
+de 15, empreinte 11,5 Gio, pic 12,9 Gio), ou `--memoire auto` (econome au départ ; l'arène des experts grandit
+jusqu'à celle de rapide quand la mémoire du Mac est vraiment libre et la rend dès que la pression monte : étape 12 ;
+défaut de Lumen sous macOS quand rien n'est choisi), ou variable `LUMEN_MEMOIRE` ; changeable à chaud, moteur lancé
 (`POST /lumen/memoire`). Lumen le règle (`GET`/`POST /lumen/api/reglages`, appliqué tout de suite). Lister les
 modèles lisibles : `.venv/bin/python -m lumen_moteur --lister ~/modeles-geants ~/modeles-ia` (ces dossiers plus
 `~/.lumen/modeles` ; JSON, en-têtes seulement, ~0,3 s, sans MLX) ; un modèle illisible est refusé au chargement avec
 la raison en français.
+
+**Banc de vitesse** (à lancer après tout changement du moteur, ≈ 5 min, aucun autre modèle chargé ; le moteur de
+l'utilisateur sur 8081 l'annule) :
+
+```bash
+cd moteur
+.venv/bin/python -m outils.banc_vitesse                  # compare à mesures/banc-vitesse-econome.json
+.venv/bin/python -m outils.banc_vitesse --enregistrer    # nouvelle référence (après un changement voulu)
+```
+
+Il lance le serveur comme Lumen (`--memoire econome --contexte auto`, tête MTP, vision ; port 18082, dossier d'état
+temporaire effacé à la fin) et rejoue une séance Agent : nouvelle conversation et question courte, résumé d'un document
+de 2 000 jetons, fichier de code réécrit, appel `edit_file`, étapes de l'agent de 100 / 500 / 800 jetons, écritures à
+≈ 11 000 et 16 000 jetons (avec le préchauffage de Lumen), reprise après un redémarrage (cache sur le disque). Il
+signale en français une moyenne des écritures plus lente de plus de 6 % (une écriture seule : 12 %, le bruit d'une
+séance à l'autre atteint ±8 à 10 %), toute lecture plus longue de plus de 15 % (+ 0,5 s), l'empreinte maximale en
+hausse de plus de 1 Gio, le pic de mémoire de MLX de plus de 0,5 Gio (code de sortie 1), et les textes qui diffèrent de
+la référence. Ne pas modifier les sources du moteur pendant une séance : la signature des états du disque change, et la
+reprise après redémarrage relit tout (le banc le signale).
+Options : `--memoire`, `--moteur` (le dossier d'une autre version, pour comparer), `--marge-vitesse`,
+`--marge-lecture`, `--reference`, `--json`.
 
 Vérifier les réponses contre Strata : `.venv/bin/python outils/verifier.py` (contre llama.cpp pour CYBER-FROST :
 `--modele … --reference mesures/cyberfrost-llama-….json`). Mesurer un serveur (Strata ou le
@@ -217,7 +260,8 @@ cache froid et chaud, prompt de 2 300 jetons, mémoire) : `.venv/bin/python outi
 - `outils/` : `banc.py` (vitesse et réponses d'un serveur), `verifier.py` (mêmes mots que Strata, ou qu'un relevé de
   llama.cpp avec `--llamacpp`), `profil.py` (vitesse du moteur seul, et profil d'usage des experts), `mesure_opti.py`
   (long prompt et « aiguille », premier mot sur de vraies requêtes de Lumen, coût d'une vérification MTP, `vitesse` :
-  avant / MTP / lecture d'avance / les deux, `exactitude` : vérification au bit près).
+  avant / MTP / lecture d'avance / les deux, `exactitude` : vérification au bit près), `banc_vitesse.py` (banc de
+  vitesse automatique : une séance Agent rejouée, comparée à la référence de `mesures/`, voir plus bas).
 - `profils/` : usage des experts par modèle (préchauffage du cache au chargement) : Flash-Next et CYBER-FROST.
 - `mesures/` : résultats du banc (dont la référence de Strata).
 - `docs/` : la carte du modèle et les spécifications (formats de poids, attention, blocs, MLX et SSD).

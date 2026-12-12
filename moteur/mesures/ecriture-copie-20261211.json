@@ -1,0 +1,779 @@
+{
+ "test": "ecriture-copie",
+ "heure": "2026-12-11T23:32",
+ "modele": "Flash-Next IQ3_XXS",
+ "econome": [
+  {
+   "nom": "code/copie",
+   "prompt": 562,
+   "jetons": 508,
+   "jetons_s": 13.39,
+   "acceptation": 1.0,
+   "proposes": 68,
+   "acceptes": 68,
+   "tours": 28,
+   "sans_brouillon": 0,
+   "ms_brouillon": 6.63,
+   "ms_verif": {
+    "1": 117.69,
+    "2": 176.12,
+    "3": 249.31,
+    "4": 301.21,
+    "5": 389.53
+   },
+   "alpha_pos": [
+    0.9568,
+    0.9479,
+    0.9447,
+    0.8325
+   ],
+   "lus_par_jeton": 153.4,
+   "taux": 0.586,
+   "arene": 5.672,
+   "empreinte": 13.48,
+   "pic_mlx": 12.52,
+   "journal": [
+    "prompt : 562 jetons dont 561 repris, lu en 0.1 s",
+    "réponse : 508 jetons, 13.4 jetons/s (MTP : 68/68 jetons de brouillon acceptés, 100 %) (copie : 303/316 jetons acceptés)"
+   ],
+   "identique_diag1": true
+  },
+  {
+   "nom": "code/mtp",
+   "prompt": 562,
+   "jetons": 508,
+   "jetons_s": 13.05,
+   "acceptation": 0.9898,
+   "proposes": 393,
+   "acceptes": 389,
+   "tours": 116,
+   "sans_brouillon": 0,
+   "ms_brouillon": 7.63,
+   "ms_verif": {
+    "1": 106.88,
+    "2": 206.82,
+    "3": 246.32,
+    "4": 392.36,
+    "5": 449.81
+   },
+   "alpha_pos": [
+    0.9725,
+    0.9724,
+    0.9709,
+    0.9301
+   ],
+   "lus_par_jeton": 151.2,
+   "taux": 0.573,
+   "arene": 5.672,
+   "empreinte": 13.43,
+   "pic_mlx": 12.52,
+   "journal": [
+    "prompt : 562 jetons dont 561 repris, lu en 0.1 s",
+    "réponse : 508 jetons, 13.0 jetons/s (MTP : 389/393 jetons de brouillon acceptés, 99 %)"
+   ],
+   "identique_diag1": true
+  },
+  {
+   "nom": "edit/copie",
+   "prompt": 4166,
+   "jetons": 321,
+   "jetons_s": 11.32,
+   "acceptation": 0.9303,
+   "proposes": 201,
+   "acceptes": 187,
+   "tours": 85,
+   "sans_brouillon": 0,
+   "ms_brouillon": 7.83,
+   "ms_verif": {
+    "1": 117.46,
+    "2": 195.37,
+    "3": 275.27,
+    "4": 369.89,
+    "5": 433.04
+   },
+   "alpha_pos": [
+    0.9683,
+    0.9587,
+    0.9034,
+    0.8722
+   ],
+   "lus_par_jeton": 179.2,
+   "taux": 0.556,
+   "arene": 5.672,
+   "empreinte": 13.88,
+   "pic_mlx": 12.74,
+   "journal": [
+    "prompt : 4166 jetons dont 4165 repris, lu en 0.1 s",
+    "réponse : 321 jetons, 11.3 jetons/s (MTP : 187/201 jetons de brouillon acceptés, 93 %) (copie : 32/42 jetons acceptés)"
+   ],
+   "identique_diag1": true
+  },
+  {
+   "nom": "edit/mtp",
+   "prompt": 4166,
+   "jetons": 321,
+   "jetons_s": 11.4,
+   "acceptation": 0.9353,
+   "proposes": 232,
+   "acceptes": 217,
+   "tours": 101,
+   "sans_brouillon": 0,
+   "ms_brouillon": 6.91,
+   "ms_verif": {
+    "1": 115.09,
+    "2": 202.22,
+    "3": 229.67,
+    "4": 391.45,
+    "5": 441.37
+   },
+   "alpha_pos": [
+    0.9703,
+    0.9558,
+    0.8908,
+    0.8955
+   ],
+   "lus_par_jeton": 173.4,
+   "taux": 0.56,
+   "arene": 5.672,
+   "empreinte": 13.87,
+   "pic_mlx": 12.81,
+   "journal": [
+    "prompt : 4166 jetons dont 4165 repris, lu en 0.1 s",
+    "réponse : 321 jetons, 11.4 jetons/s (MTP : 217/232 jetons de brouillon acceptés, 94 %)"
+   ],
+   "identique_diag1": true
+  },
+  {
+   "nom": "prose/copie",
+   "prompt": 81,
+   "jetons": 300,
+   "jetons_s": 12.13,
+   "acceptation": 0.6338,
+   "proposes": 213,
+   "acceptes": 135,
+   "tours": 137,
+   "sans_brouillon": 4,
+   "ms_brouillon": 7.32,
+   "ms_verif": {
+    "1": 103.3,
+    "2": 129.28,
+    "3": 219.53,
+    "4": 267.75,
+    "5": 317.77
+   },
+   "alpha_pos": [
+    0.746,
+    0.671,
+    0.8722,
+    0.5025
+   ],
+   "lus_par_jeton": 117.3,
+   "taux": 0.732,
+   "arene": 5.672,
+   "empreinte": 13.55,
+   "pic_mlx": 12.81,
+   "journal": [
+    "prompt : 81 jetons dont 80 repris, lu en 0.1 s",
+    "réponse : 300 jetons, 12.1 jetons/s (MTP : 135/213 jetons de brouillon acceptés, 63 %) (copie : 12/14 jetons acceptés)"
+   ],
+   "identique_diag1": true
+  },
+  {
+   "nom": "prose/mtp",
+   "prompt": 81,
+   "jetons": 300,
+   "jetons_s": 12.27,
+   "acceptation": 0.6349,
+   "proposes": 252,
+   "acceptes": 160,
+   "tours": 126,
+   "sans_brouillon": 10,
+   "ms_brouillon": 7.12,
+   "ms_verif": {
+    "1": 104.84,
+    "2": 174.91,
+    "3": 159.83,
+    "4": 264.99,
+    "5": 289.67
+   },
+   "alpha_pos": [
+    0.806,
+    0.616,
+    0.8955,
+    0.7444
+   ],
+   "lus_par_jeton": 118.5,
+   "taux": 0.726,
+   "arene": 5.672,
+   "empreinte": 13.35,
+   "pic_mlx": 12.81,
+   "journal": [
+    "prompt : 81 jetons dont 80 repris, lu en 0.1 s",
+    "réponse : 300 jetons, 12.3 jetons/s (MTP : 160/252 jetons de brouillon acceptés, 63 %)"
+   ],
+   "identique_diag1": true
+  },
+  {
+   "nom": "c2k/copie",
+   "prompt": 2010,
+   "jetons": 260,
+   "jetons_s": 11.53,
+   "acceptation": 0.6337,
+   "proposes": 202,
+   "acceptes": 128,
+   "tours": 107,
+   "sans_brouillon": 9,
+   "ms_brouillon": 7.64,
+   "ms_verif": {
+    "1": 100.35,
+    "2": 145.05,
+    "3": 198.64,
+    "4": 236.27,
+    "5": 269.16
+   },
+   "alpha_pos": [
+    0.7092,
+    0.7697,
+    0.6499,
+    0.8001
+   ],
+   "lus_par_jeton": 137.8,
+   "taux": 0.697,
+   "arene": 5.672,
+   "empreinte": 13.69,
+   "pic_mlx": 12.81,
+   "journal": [
+    "prompt : 2010 jetons dont 2009 repris, lu en 0.1 s",
+    "réponse : 260 jetons, 11.5 jetons/s (MTP : 128/202 jetons de brouillon acceptés, 63 %) (copie : 7/11 jetons acceptés)"
+   ],
+   "identique_diag1": true
+  },
+  {
+   "nom": "c2k/mtp",
+   "prompt": 2010,
+   "jetons": 260,
+   "jetons_s": 11.67,
+   "acceptation": 0.6402,
+   "proposes": 214,
+   "acceptes": 137,
+   "tours": 118,
+   "sans_brouillon": 0,
+   "ms_brouillon": 7.47,
+   "ms_verif": {
+    "1": 102.58,
+    "2": 143.16,
+    "3": 204.22,
+    "4": 223.99,
+    "5": 268.22
+   },
+   "alpha_pos": [
+    0.7002,
+    0.6659,
+    0.8057,
+    0.8553
+   ],
+   "lus_par_jeton": 137.5,
+   "taux": 0.699,
+   "arene": 5.672,
+   "empreinte": 13.61,
+   "pic_mlx": 12.81,
+   "journal": [
+    "prompt : 2010 jetons dont 2009 repris, lu en 0.1 s",
+    "réponse : 260 jetons, 11.7 jetons/s (MTP : 137/214 jetons de brouillon acceptés, 64 %)"
+   ],
+   "identique_diag1": true
+  },
+  {
+   "nom": "c16k/copie",
+   "prompt": 16392,
+   "jetons": 260,
+   "jetons_s": 11.29,
+   "acceptation": 0.7421,
+   "proposes": 190,
+   "acceptes": 141,
+   "tours": 114,
+   "sans_brouillon": 0,
+   "ms_brouillon": 7.33,
+   "ms_verif": {
+    "1": 111.73,
+    "2": 166.58,
+    "3": 253.13,
+    "4": 258.13,
+    "5": 329.61
+   },
+   "alpha_pos": [
+    0.8814,
+    0.7204,
+    0.6422,
+    0.8325
+   ],
+   "lus_par_jeton": 160.8,
+   "taux": 0.64,
+   "arene": 5.672,
+   "empreinte": 14.68,
+   "pic_mlx": 13.57,
+   "journal": [
+    "prompt : 16392 jetons dont 16391 repris, lu en 0.1 s",
+    "réponse : 260 jetons, 11.3 jetons/s (MTP : 141/190 jetons de brouillon acceptés, 74 %)"
+   ],
+   "identique_diag1": true
+  },
+  {
+   "nom": "c16k/mtp",
+   "prompt": 16392,
+   "jetons": 260,
+   "jetons_s": 11.08,
+   "acceptation": 0.7208,
+   "proposes": 197,
+   "acceptes": 142,
+   "tours": 113,
+   "sans_brouillon": 0,
+   "ms_brouillon": 7.2,
+   "ms_verif": {
+    "1": 110.29,
+    "2": 168.03,
+    "3": 244.71,
+    "4": 272.22,
+    "5": 317.91
+   },
+   "alpha_pos": [
+    0.8826,
+    0.7497,
+    0.5239,
+    0.8325
+   ],
+   "lus_par_jeton": 163.1,
+   "taux": 0.64,
+   "arene": 5.672,
+   "empreinte": 14.68,
+   "pic_mlx": 14.04,
+   "journal": [
+    "prompt : 16392 jetons dont 16391 repris, lu en 0.2 s",
+    "réponse : 260 jetons, 11.1 jetons/s (MTP : 142/197 jetons de brouillon acceptés, 72 %)"
+   ],
+   "identique_diag1": true
+  }
+ ],
+ "arene_7_7_gio": [
+  {
+   "nom": "code/copie/0",
+   "prompt": 562,
+   "jetons": 508,
+   "jetons_s": 15.63,
+   "acceptation": 1.0,
+   "proposes": 63,
+   "acceptes": 63,
+   "tours": 27,
+   "sans_brouillon": 0,
+   "ms_brouillon": 6.3,
+   "ms_verif": {
+    "1": 102.83,
+    "2": 143.09,
+    "3": 220.99,
+    "4": 262.69,
+    "5": 349.99
+   },
+   "alpha_pos": [
+    0.9559,
+    0.9447,
+    0.9407,
+    0.8325
+   ],
+   "lus_par_jeton": 111.0,
+   "taux": 0.705,
+   "arene": 7.672,
+   "empreinte": 14.0,
+   "pic_mlx": 13.19,
+   "journal": [
+    "prompt : 562 jetons dont 561 repris, lu en 0.1 s",
+    "réponse : 508 jetons, 15.6 jetons/s (MTP : 63/63 jetons de brouillon acceptés, 100 %) (copie : 292/301 jetons acceptés)"
+   ],
+   "identique_diag1": true
+  },
+  {
+   "nom": "code/mtp/0",
+   "prompt": 562,
+   "jetons": 508,
+   "jetons_s": 15.68,
+   "acceptation": 0.9872,
+   "proposes": 390,
+   "acceptes": 385,
+   "tours": 123,
+   "sans_brouillon": 0,
+   "ms_brouillon": 6.13,
+   "ms_verif": {
+    "1": 101.94,
+    "2": 169.01,
+    "3": 256.64,
+    "4": 258.53,
+    "5": 315.77
+   },
+   "alpha_pos": [
+    0.9726,
+    0.9726,
+    0.9458,
+    0.9541
+   ],
+   "lus_par_jeton": 111.4,
+   "taux": 0.693,
+   "arene": 7.672,
+   "empreinte": 13.94,
+   "pic_mlx": 13.19,
+   "journal": [
+    "prompt : 562 jetons dont 561 repris, lu en 0.1 s",
+    "réponse : 508 jetons, 15.7 jetons/s (MTP : 385/390 jetons de brouillon acceptés, 99 %)"
+   ],
+   "identique_diag1": true
+  },
+  {
+   "nom": "edit/copie/0",
+   "prompt": 4166,
+   "jetons": 321,
+   "jetons_s": 13.36,
+   "acceptation": 0.8962,
+   "proposes": 183,
+   "acceptes": 164,
+   "tours": 59,
+   "sans_brouillon": 0,
+   "ms_brouillon": 6.76,
+   "ms_verif": {
+    "1": 125.28,
+    "2": 192.82,
+    "3": 253.32,
+    "4": 259.06,
+    "5": 332.32
+   },
+   "alpha_pos": [
+    0.9613,
+    0.939,
+    0.9508,
+    0.8955
+   ],
+   "lus_par_jeton": 144.0,
+   "taux": 0.638,
+   "arene": 7.672,
+   "empreinte": 14.35,
+   "pic_mlx": 13.53,
+   "journal": [
+    "prompt : 4166 jetons dont 4165 repris, lu en 0.1 s",
+    "réponse : 321 jetons, 13.4 jetons/s (MTP : 164/183 jetons de brouillon acceptés, 90 %) (copie : 68/84 jetons acceptés)"
+   ],
+   "identique_diag1": true
+  },
+  {
+   "nom": "edit/mtp/0",
+   "prompt": 4166,
+   "jetons": 321,
+   "jetons_s": 14.32,
+   "acceptation": 0.9189,
+   "proposes": 259,
+   "acceptes": 238,
+   "tours": 82,
+   "sans_brouillon": 0,
+   "ms_brouillon": 6.67,
+   "ms_verif": {
+    "1": 110.57,
+    "2": 160.32,
+    "3": 207.83,
+    "4": 244.31,
+    "5": 311.53
+   },
+   "alpha_pos": [
+    0.9678,
+    0.9453,
+    0.963,
+    0.9329
+   ],
+   "lus_par_jeton": 138.6,
+   "taux": 0.638,
+   "arene": 7.672,
+   "empreinte": 14.34,
+   "pic_mlx": 13.6,
+   "journal": [
+    "prompt : 4166 jetons dont 4165 repris, lu en 0.1 s",
+    "réponse : 321 jetons, 14.3 jetons/s (MTP : 238/259 jetons de brouillon acceptés, 92 %)"
+   ],
+   "identique_diag1": true
+  },
+  {
+   "nom": "prose/copie/0",
+   "prompt": 81,
+   "jetons": 300,
+   "jetons_s": 13.4,
+   "acceptation": 0.6286,
+   "proposes": 210,
+   "acceptes": 132,
+   "tours": 134,
+   "sans_brouillon": 10,
+   "ms_brouillon": 7.32,
+   "ms_verif": {
+    "1": 103.66,
+    "2": 142.39,
+    "3": 191.69,
+    "4": 237.4,
+    "5": 287.51
+   },
+   "alpha_pos": [
+    0.7517,
+    0.5898,
+    0.8722,
+    0.5025
+   ],
+   "lus_par_jeton": 91.0,
+   "taux": 0.793,
+   "arene": 7.672,
+   "empreinte": 13.88,
+   "pic_mlx": 13.6,
+   "journal": [
+    "prompt : 81 jetons dont 80 repris, lu en 0.1 s",
+    "réponse : 300 jetons, 13.4 jetons/s (MTP : 132/210 jetons de brouillon acceptés, 63 %) (copie : 12/14 jetons acceptés)"
+   ],
+   "identique_diag1": true
+  },
+  {
+   "nom": "prose/mtp/0",
+   "prompt": 81,
+   "jetons": 300,
+   "jetons_s": 14.39,
+   "acceptation": 0.6594,
+   "proposes": 229,
+   "acceptes": 151,
+   "tours": 144,
+   "sans_brouillon": 0,
+   "ms_brouillon": 6.8,
+   "ms_verif": {
+    "1": 99.49,
+    "2": 135.93,
+    "3": 141.36,
+    "4": 236.08,
+    "5": 225.05
+   },
+   "alpha_pos": [
+    0.8161,
+    0.6552,
+    0.7144,
+    0.8553
+   ],
+   "lus_par_jeton": 89.7,
+   "taux": 0.794,
+   "arene": 7.672,
+   "empreinte": 13.68,
+   "pic_mlx": 13.6,
+   "journal": [
+    "prompt : 81 jetons dont 80 repris, lu en 0.2 s",
+    "réponse : 300 jetons, 14.4 jetons/s (MTP : 151/229 jetons de brouillon acceptés, 66 %)"
+   ],
+   "identique_diag1": true
+  },
+  {
+   "nom": "code/copie/1",
+   "prompt": 562,
+   "jetons": 508,
+   "jetons_s": 15.34,
+   "acceptation": 1.0,
+   "proposes": 74,
+   "acceptes": 74,
+   "tours": 28,
+   "sans_brouillon": 0,
+   "ms_brouillon": 6.39,
+   "ms_verif": {
+    "1": 93.23,
+    "2": 173.36,
+    "3": 256.05,
+    "4": 250.59,
+    "5": 393.78
+   },
+   "alpha_pos": [
+    0.9568,
+    0.955,
+    0.9447,
+    0.8325
+   ],
+   "lus_par_jeton": 111.0,
+   "taux": 0.703,
+   "arene": 7.672,
+   "empreinte": 13.86,
+   "pic_mlx": 13.6,
+   "journal": [
+    "prompt : 562 jetons dont 561 repris, lu en 0.1 s",
+    "réponse : 508 jetons, 15.3 jetons/s (MTP : 74/74 jetons de brouillon acceptés, 100 %) (copie : 290/300 jetons acceptés)"
+   ],
+   "identique_diag1": true
+  },
+  {
+   "nom": "code/mtp/1",
+   "prompt": 562,
+   "jetons": 508,
+   "jetons_s": 15.66,
+   "acceptation": 0.9923,
+   "proposes": 388,
+   "acceptes": 385,
+   "tours": 119,
+   "sans_brouillon": 0,
+   "ms_brouillon": 6.46,
+   "ms_verif": {
+    "1": 92.4,
+    "2": 162.38,
+    "3": 232.65,
+    "4": 260.96,
+    "5": 308.69
+   },
+   "alpha_pos": [
+    0.9726,
+    0.9725,
+    0.9715,
+    0.9319
+   ],
+   "lus_par_jeton": 109.3,
+   "taux": 0.692,
+   "arene": 7.672,
+   "empreinte": 13.78,
+   "pic_mlx": 13.6,
+   "journal": [
+    "prompt : 562 jetons dont 561 repris, lu en 0.1 s",
+    "réponse : 508 jetons, 15.7 jetons/s (MTP : 385/388 jetons de brouillon acceptés, 99 %)"
+   ],
+   "identique_diag1": true
+  },
+  {
+   "nom": "edit/copie/1",
+   "prompt": 4166,
+   "jetons": 321,
+   "jetons_s": 10.95,
+   "acceptation": 0.8758,
+   "proposes": 153,
+   "acceptes": 134,
+   "tours": 63,
+   "sans_brouillon": 0,
+   "ms_brouillon": 7.48,
+   "ms_verif": {
+    "1": 132.0,
+    "2": 233.77,
+    "3": 342.64,
+    "4": 268.32,
+    "5": 491.81
+   },
+   "alpha_pos": [
+    0.9629,
+    0.939,
+    0.8805,
+    0.8553
+   ],
+   "lus_par_jeton": 142.1,
+   "taux": 0.652,
+   "arene": 7.672,
+   "empreinte": 14.35,
+   "pic_mlx": 13.6,
+   "journal": [
+    "prompt : 4166 jetons dont 4165 repris, lu en 0.1 s",
+    "réponse : 321 jetons, 10.9 jetons/s (MTP : 134/153 jetons de brouillon acceptés, 88 %) (copie : 82/94 jetons acceptés)"
+   ],
+   "identique_diag1": true
+  },
+  {
+   "nom": "edit/mtp/1",
+   "prompt": 4166,
+   "jetons": 321,
+   "jetons_s": 13.16,
+   "acceptation": 0.9218,
+   "proposes": 243,
+   "acceptes": 224,
+   "tours": 94,
+   "sans_brouillon": 0,
+   "ms_brouillon": 6.8,
+   "ms_verif": {
+    "1": 104.65,
+    "2": 198.76,
+    "3": 203.22,
+    "4": 315.23,
+    "5": 372.14
+   },
+   "alpha_pos": [
+    0.9695,
+    0.9624,
+    0.9339,
+    0.9259
+   ],
+   "lus_par_jeton": 138.1,
+   "taux": 0.647,
+   "arene": 7.672,
+   "empreinte": 14.34,
+   "pic_mlx": 13.6,
+   "journal": [
+    "prompt : 4166 jetons dont 4165 repris, lu en 0.1 s",
+    "réponse : 321 jetons, 13.2 jetons/s (MTP : 224/243 jetons de brouillon acceptés, 92 %)"
+   ],
+   "identique_diag1": true
+  },
+  {
+   "nom": "prose/copie/1",
+   "prompt": 81,
+   "jetons": 300,
+   "jetons_s": 13.34,
+   "acceptation": 0.6057,
+   "proposes": 246,
+   "acceptes": 149,
+   "tours": 125,
+   "sans_brouillon": 2,
+   "ms_brouillon": 6.84,
+   "ms_verif": {
+    "1": 97.87,
+    "2": 169.23,
+    "3": 143.96,
+    "4": 234.3,
+    "5": 403.99
+   },
+   "alpha_pos": [
+    0.7804,
+    0.6406,
+    0.8722,
+    0.5025
+   ],
+   "lus_par_jeton": 95.3,
+   "taux": 0.783,
+   "arene": 7.672,
+   "empreinte": 13.89,
+   "pic_mlx": 13.6,
+   "journal": [
+    "prompt : 81 jetons dont 80 repris, lu en 0.1 s",
+    "réponse : 300 jetons, 13.3 jetons/s (MTP : 149/246 jetons de brouillon acceptés, 61 %) (copie : 12/16 jetons acceptés)"
+   ],
+   "identique_diag1": true
+  },
+  {
+   "nom": "prose/mtp/1",
+   "prompt": 81,
+   "jetons": 300,
+   "jetons_s": 13.84,
+   "acceptation": 0.6758,
+   "proposes": 219,
+   "acceptes": 148,
+   "tours": 142,
+   "sans_brouillon": 6,
+   "ms_brouillon": 6.83,
+   "ms_verif": {
+    "1": 98.18,
+    "2": 157.02,
+    "3": 141.61,
+    "4": 237.82,
+    "5": 244.34
+   },
+   "alpha_pos": [
+    0.796,
+    0.6666,
+    0.791,
+    0.8553
+   ],
+   "lus_par_jeton": 89.7,
+   "taux": 0.792,
+   "arene": 7.672,
+   "empreinte": 13.69,
+   "pic_mlx": 13.6,
+   "journal": [
+    "prompt : 81 jetons dont 80 repris, lu en 0.1 s",
+    "réponse : 300 jetons, 13.8 jetons/s (MTP : 148/219 jetons de brouillon acceptés, 68 %)"
+   ],
+   "identique_diag1": true
+  }
+ ]
+}
