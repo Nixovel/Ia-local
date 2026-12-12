@@ -28,6 +28,24 @@ export const OUTILS_LECTURE = new Set([
   'read_file', 'list_dir', 'lab_read_file', 'web_search', 'web_fetch', 'web_view', 'weather', 'system_info', 'list_tools',
 ])
 
+const LECTURES_WEB = new Set(['web_search', 'web_fetch', 'web_view'])
+/** Nombre de recherches et de pages lues dans ces appels. */
+export const lecturesWeb = (appels: { name: string }[]) => appels.filter((a) => LECTURES_WEB.has(a.name)).length
+
+/** Tous les combien de lectures web, dans une même demande, le modèle est invité à conclure. */
+export const RAPPEL_LECTURES = 12
+/**
+ * Rappel ajouté au résultat qui franchit 12, 24, 36… lectures web pour une même demande, '' sinon. Un rappel, pas un
+ * arrêt : chaque page en propose d'autres (liens, « Suite »), et Flash-Next lisait tout sans jamais écrire sa réponse.
+ */
+export function rappelLectures(avant: number, apres: number): string {
+  if (Math.floor(apres / RAPPEL_LECTURES) <= Math.floor(avant / RAPPEL_LECTURES)) return ''
+  return (
+    `\n\n(Note de Lumen : ${apres} lectures web déjà faites pour cette demande. Si elles suffisent pour répondre, écris maintenant ta réponse finale. ` +
+    "Sinon, une lecture seulement pour chaque point précis qui manque encore, sans relire une page déjà lue ; ce qui reste inconnu, dis-le dans la réponse.)"
+  )
+}
+
 /**
  * Ce qu'on fait d'un appel, décidé quand on y arrive : null s'il est déjà réglé (outil inconnu, mode coupé…), sinon
  * `parallele` (lecture sans validation) et `lancer`, qui l'exécute et enregistre son résultat. `vivant()` devient faux

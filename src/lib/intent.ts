@@ -27,14 +27,34 @@ const TOOLMAKE =
 const HOST =
   /(?:^|[^\p{L}])(?:(?:mon|ce|le)\s+(?:mac|macbook|imac|ordi|ordinateur|pc)|macos|finder|sur\s+le\s+mac)(?=$|[^\p{L}])/iu
 
-export const wantsAction = (text: string) => ACTION.test(text) || VPN.test(text) || TOOLMAKE.test(text)
+// Ce qu'on lui interdit n'est pas une demande : « n'exécute plus de commande », « lance pas le VPN », « sans rien installer »
+// allumaient le mode Agent (2026-12-12), avec « Tout autoriser » resté actif. Seulement un ordre adressé à l'IA (début de
+// phrase, après une ponctuation, « et », « tu »…) : « Safari ne démarre pas » reste un problème à régler sur l'ordinateur.
+const DEBUT_ORDRE = String.raw`(^|[.,;:!?()«»"\n–—]\s*|(?:^|[^\p{L}])(?:et|mais|puis|surtout|alors|donc|stp|svp|tu|vous)\s+)`
+const PRONOMS = String.raw`(?:(?:me|te|se|le|la|les|lui|leur|y|en)\s+|[mtsl]['’]\s*)*`
+const ET_LE_VPN = String.raw`(?:\s+(?:le|la|mon|ton|de|du)?\s*vpn)?(?=$|[^\p{L}])`
+const INTERDITS = [
+  // D'abord les infinitifs : « ne pas lancer », « sans ouvrir », « sans rien installer »
+  new RegExp(`(^|[^\\p{L}])(?:ne\\s+(?:pas|plus|jamais|rien)|sans(?:\\s+rien)?)\\s+${PRONOMS}\\p{L}+(?:er|ir|re)${ET_LE_VPN}`, 'giu'),
+  // « n'exécute plus », « ne le lance surtout pas », et à l'oral « lance pas », « ouvre rien »
+  new RegExp(`${DEBUT_ORDRE}(?:ne\\s+|n['’]\\s*)${PRONOMS}\\p{L}+\\s+(?:surtout\\s+)?(?:pas|plus|jamais|rien|aucune?)${ET_LE_VPN}`, 'giu'),
+  new RegExp(`${DEBUT_ORDRE}${PRONOMS}\\p{L}+\\s+(?:surtout\\s+)?(?:pas|jamais|rien)${ET_LE_VPN}`, 'giu'),
+]
+/** Le texte sans les ordres négatifs (« n'oublie pas de lancer… » : seul « n'oublie pas » part, l'ordre reste). */
+const sansInterdits = (text: string) => INTERDITS.reduce((t, re) => t.replace(re, '$1 '), text)
+
+const veutAction = (t: string) => ACTION.test(t) || VPN.test(t) || TOOLMAKE.test(t)
+export const wantsAction = (text: string) => veutAction(sansInterdits(text))
 
 /**
  * Mode Agent (ordinateur de l'utilisateur) voulu ? Quand il regarde l'écran d'un labo avec le Labo activé, « ouvre /
  * lance… » vise ce labo (sauf s'il parle de son Mac) ; le VPN et la boîte à outils restent sur l'ordinateur.
  */
-export const wantsHostAction = (text: string, watchingLab: boolean) =>
-  watchingLab ? VPN.test(text) || TOOLMAKE.test(text) || (ACTION.test(text) && HOST.test(text)) : wantsAction(text)
+export const wantsHostAction = (text: string, watchingLab: boolean) => {
+  if (!watchingLab) return wantsAction(text)
+  const t = sansInterdits(text)
+  return VPN.test(t) || TOOLMAKE.test(t) || (ACTION.test(t) && HOST.test(t))
+}
 export const wantsWeb = (text: string) => WEB.test(text)
 export const wantsLab = (text: string) => LAB.test(text)
 

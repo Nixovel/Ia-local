@@ -42,7 +42,7 @@
  *
  * Routes du pont (routeWeb ; agent/bridge.ts vérifie le jeton avant l'appel) :
  *   POST /agent/web/search   {"query", "max_results"?, "ville"?}   → {ok, output, resultats, notes, sources, intentions…}
- *   POST /agent/web/fetch    {"url", "start"?}                     → {ok, output, complet?, suite, url, titre, texte, liens…}
+ *   POST /agent/web/fetch    {"url", "start"?, "vue"?}             → {ok, output, complet?, suite, url, titre, texte, liens…}
  *                                                                     ou {ok: false, raison, output}
  *   GET  /agent/web/reglages                                       → {cles: {brave, marginalia, mwmbl: booléens}, mwmbl: {mois, utilisees, limite}}
  *   POST /agent/web/reglages {"cles": {"brave": "…" | null, …}}    → idem ; les clés restent dans ~/.lumen/web.json (lu et
@@ -65,6 +65,7 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
+import { enteteSource, ficheTechnique } from './technique'
 
 type Obj = Record<string, unknown>
 
@@ -1142,7 +1143,14 @@ export type OptionsPage = {
    * 0, la page lue il y a moins de 10 min est reprise de la mémoire (pas retéléchargée).
    */
   start?: number
+  /**
+   * « texte » (défaut) : le texte principal, nettoyé. « technique » : comment la page ou le script est fait (en-têtes,
+   * scripts, appels, adresses : agent/technique.ts). « source » : le code tel que le serveur l'envoie.
+   */
+  vue?: VuePage
 }
+export type VuePage = 'texte' | 'technique' | 'source'
+export const vueDe = (v: unknown): VuePage => (v === 'technique' || v === 'source' ? v : 'texte')
 
 /**
  * zone : où était le lien. « contenu » = dans le texte principal, « menu » = dans un menu, un en-tête, un pied de page, une
@@ -1162,6 +1170,12 @@ export type Page = {
   type: string
   octets: number
   tronquee: boolean
+  /** Autre chose que le texte de la page (voir OptionsPage.vue) : redit dans « la suite », sinon le modèle la perdrait. */
+  vue?: 'technique' | 'source'
+  /** Longueur du texte avant d'être coupé (pages de plus de 200 000 caractères). */
+  longueur?: number
+  /** Dit avant le premier passage seulement (les appels d'un script, en vue « source ») : ne décale pas les start. */
+  entete?: string
   /**
    * Le texte que lit le modèle : titre, adresse, un passage du texte principal (≈ 6 000 caractères, coupé entre deux
    * blocs, blocs de code entiers), les liens de ce passage, et la façon de lire la suite (start, sections suivantes).
@@ -1316,7 +1330,7 @@ const genreDe = (type: string): 'html' | 'texte' | 'inconnu' | null =>
     ? 'inconnu'
     : type === 'text/html' || type === 'application/xhtml+xml'
       ? 'html'
-      : type.startsWith('text/') || /^application\/([\w.-]+\+)?(json|xml)$/.test(type)
+      : type.startsWith('text/') || /^application\/(?:([\w.-]+\+)?(json|xml)|(x-)?(javascript|ecmascript|typescript|yaml|sh|sql|toml|graphql)|json5)$/.test(type)
         ? 'texte'
         : null
 
@@ -1360,10 +1374,14 @@ export async function lirePage(adresse: string, options: OptionsPage = {}): Prom
   const demandee = u.href
   const start = options.start === undefined ? undefined : Math.max(0, Math.floor(Number(options.start)) || 0)
   // La suite d'une page lue il y a peu : reprise de la mémoire (les tests, avec leur faux transport, la contournent)
-  const enMemoire = start && !options.transport ? pagesLues.get(demandee) : undefined
+  const vue = vueDe(options.vue)
+  const cle = vue === 'texte' ? demandee : `${vue} ${demandee}`
+  const enMemoire = start && !options.transport ? pagesLues.get(cle) : undefined
   if (enMemoire && Date.now() - enMemoire.a < GARDE_CACHE_MS) return pageLue(enMemoire.page, start)
-  const lue = (p: PageBrute): Page => {
-    if (!options.transport) retenirPage(demandee, p)
+  const lue = (page: PageBrute): Page => {
+    // Au-delà, le texte est coupé, et on le dit : le modèle prenait sinon le début d'un plan de site pour le tout
+    const p = page.texte.length > TEXTE_GARDE ? { ...page, texte: page.texte.slice(0, TEXTE_GARDE), longueur: page.texte.length } : page
+    if (!options.transport) retenirPage(cle, p)
     return pageLue(p, start)
   }
   try {
@@ -1408,6 +1426,16 @@ export async function lirePage(adresse: string, options: OptionsPage = {}): Prom
       if (genre !== 'html' && !utf16 && corps.subarray(0, 2048).includes(0)) return echec('type', 'Contenu binaire : seules les pages HTML et le texte sont lus.')
       const brut = decoder(corps, typeComplet)
       const html = genre === 'html' || (genre === 'inconnu' && /^\s*(<!doctype html|<html|<head|<body|<meta|<title)/i.test(brut.slice(0, 1000)))
+      if (vue !== 'texte') {
+        const fiche = vue === 'technique' ? ficheTechnique({ url: u.href, statut: r.statut, entetes: r.entetes, type, corps: brut, octets: corps.length, tronquee }) : null
+        // Le défi anti-robots se lit dans la page (titre) : refusé dans ces vues aussi
+        const titreDefi = html && /<title[^>]*>([^<]{0,200})/i.exec(brut)?.[1]?.trim()
+        if (titreDefi && TITRE_DEFI.test(titreDefi) && brut.length < 60_000) return echec('robots', 'Ce site affiche une vérification anti-robots : Lumen ne la contourne pas. Ouvrez la page dans votre navigateur, ou cherchez une autre source.')
+        // Ni page ni script (robots.txt, JSON, CSS) : pas de fiche, le contenu lui-même
+        const dite = fiche ? 'technique' : 'source'
+        const entete = fiche ? null : enteteSource({ url: u.href, type, corps: brut })
+        return lue({ url: u.href, demandee, titre: fiche ? 'Fiche technique' : 'Code source', description: '', langue: '', texte: fiche ?? brut.trim(), liens: [], type: type || 'text/plain', octets: corps.length, tronquee: fiche ? false : tronquee, vue: dite, ...(entete ? { entete } : {}) })
+      }
       if (!html) return lue({ url: u.href, demandee, titre: '', description: '', langue: '', texte: brut.trim(), liens: [], type: type || 'text/plain', octets: corps.length, tronquee })
       const x = extraire(brut, u.href)
       // <meta http-equiv="refresh" content="0; url=…"> sur une page vide : une redirection de plus, revérifiée
@@ -1433,10 +1461,11 @@ export async function lirePage(adresse: string, options: OptionsPage = {}): Prom
 /** La page telle qu'extraite, avant le choix d'un passage (gardée 10 min pour en lire la suite). */
 export type PageBrute = Omit<Page, 'ok' | 'output' | 'complet' | 'suite'>
 
+const TEXTE_GARDE = 200_000
 const pagesLues = new Map<string, { page: PageBrute; a: number }>()
 function retenirPage(cle: string, page: PageBrute) {
   pagesLues.delete(cle)
-  pagesLues.set(cle, { page: { ...page, texte: page.texte.slice(0, 200_000) }, a: Date.now() })
+  pagesLues.set(cle, { page: { ...page, texte: page.texte.slice(0, TEXTE_GARDE) }, a: Date.now() })
   // 20 pages au plus, aucune de plus de 10 min (les plus anciennes d'abord)
   for (const [k, v] of pagesLues) {
     if (pagesLues.size > 20 || Date.now() - v.a > GARDE_CACHE_MS) pagesLues.delete(k)
@@ -1445,7 +1474,7 @@ function retenirPage(cle: string, page: PageBrute) {
 }
 
 function pageLue(p: PageBrute, start?: number): Page {
-  const brute = { ...p, texte: p.texte.slice(0, 200_000) }
+  const brute = { ...p, texte: p.texte.slice(0, TEXTE_GARDE) }
   const { output, complet, suite } = pageEnTexte(brute, start)
   return { ok: true, ...brute, output, ...(complet !== output ? { complet } : {}), suite }
 }
@@ -1566,7 +1595,7 @@ function liensDuPassage(p: PageBrute, lu: string, premier: boolean): Lien[] {
   const vus = new Set<string>()
   const choisis: Lien[] = []
   const prendre = (l: Lien) => {
-    if (l.url.length > URL_MAX_MODELE || vus.has(l.url) || !l.texte.trim()) return
+    if (l.url.length > URL_MAX_MODELE || vus.has(l.url) || !l.texte.trim() || lu.includes(` : ${l.url}`)) return
     vus.add(l.url)
     choisis.push(l)
   }
@@ -1617,7 +1646,7 @@ export function pageEnTexte(p: PageBrute, start?: number): { output: string; com
   })()
   const tete = [`${p.titre || hote}\n${p.url}`]
   if (p.description && p.texte.length < 400) tete.push(p.description)
-  const coupee = p.tronquee ? `(Page coupée à ${LIMITES.octets / 1048576} Mo.)` : ''
+  const coupee = p.tronquee ? `(Page coupée à ${LIMITES.octets / 1048576} Mo.)` : p.longueur ? `(Page trop longue : seuls les ${nombre(TEXTE_GARDE)} premiers caractères sur ${nombre(p.longueur)} sont lisibles ici. Ne compte rien d'après ce début.)` : ''
   if (!p.texte) {
     const vide = "(Aucun texte lisible : la page est peut-être construite par JavaScript, que Lumen n'exécute pas.)"
     const liens = liensDuPassage(p, '', true)
@@ -1631,14 +1660,16 @@ export function pageEnTexte(p: PageBrute, start?: number): { output: string; com
     return { output, complet: output, suite: null }
   }
   const lu = p.texte.slice(x.debut, x.fin)
-  const reprise = x.debut > 0 ? [`[Suite de la page, à partir du caractère ${x.debut} sur ${total}.]`] : []
+  const reprise = x.debut > 0 ? [`[Suite de la page, à partir du caractère ${x.debut} sur ${total}.]`] : p.entete ? [p.entete] : []
   const liens = liensDuPassage(p, lu, x.debut === 0)
   const note =
     x.suite === null
       ? x.debut > 0 ? '[Fin de la page.]' : ''
       : !parPassages
         ? `(Texte coupé ici : ${total - x.fin} caractères de plus.)`
-        : `[Passage lu : caractères ${x.debut} à ${x.fin} sur ${total}. Suite : web_fetch avec la même adresse et start=${x.suite}.${sectionsSuivantes(x.blocs, x.suite)}]`
+        : p.vue === 'source'
+          ? `[Code lu : caractères ${x.debut} à ${x.fin} sur ${total}. Le reste n'est utile que pour un point précis qui te manque : web_fetch avec la même adresse, vue=source et start=${x.suite} (ou un autre endroit).]`
+          : `[Passage lu : caractères ${x.debut} à ${x.fin} sur ${total}. Suite : web_fetch avec la même adresse${p.vue ? `, vue=${p.vue}` : ''} et start=${x.suite}.${sectionsSuivantes(x.blocs, x.suite)}]`
   const output = [
     ...tete,
     ...reprise,
@@ -2120,6 +2151,26 @@ function rendre(noeuds: Noeud[], ecartes: Set<Noeud>, stats: Map<Noeud, Stats>):
     .trim()
 }
 
+/**
+ * Page d'accueil, catalogue, planning, sommaire : presque tout le texte est dans des liens, que l'extracteur laisse de côté
+ * (une boîte de liens ressemble à un menu). Il ne restait qu'un bloc au hasard : 331 caractères sur 27 000 pour l'accueil
+ * du Monde, 57 pour un planning de 199 sorties. Mesuré : ces pages gardent moins de 12 % de leur texte visible, les
+ * articles plus de 70 %. On ajoute alors les liens eux-mêmes, à la suite du texte (donc lus par passages, comme lui).
+ */
+function avecListe(texte: string, visible: number, liens: Lien[]): string {
+  if (visible < 1200 || texte.length >= visible * 0.25) return texte
+  const utiles = liens.filter((l) => l.zone !== 'menu' && l.texte.trim().length >= 3 && l.url.length <= URL_MAX_MODELE)
+  if (utiles.length < 15) return texte
+  return [
+    texte,
+    `## Liens de la page (${utiles.length})`,
+    "(Page d'accueil ou de liste : l'essentiel est dans ces liens, le texte au-dessus n'en est qu'un bloc.)",
+    // Par groupes de 10 (une ligne vide entre deux) : un passage s'arrête entre deux blocs, une liste d'un seul tenant
+    // serait renvoyée en entier au passage suivant
+    ...Array.from({ length: Math.ceil(utiles.length / 10) }, (_, k) => utiles.slice(k * 10, k * 10 + 10).map((l) => `- ${l.texte.trim()} : ${l.url}`).join('\n')),
+  ].filter(Boolean).join('\n\n')
+}
+
 export type Extraction = { titre: string; description: string; langue: string; texte: string; liens: Lien[]; rafraichir: string | null }
 
 /** Titre, description, texte principal et liens d'une page HTML (adresses des liens rendues absolues). */
@@ -2168,6 +2219,7 @@ export function extraire(html: string, url: string): Extraction {
   let contenu: Noeud[] = []
   let ecartesContenu = new Set<Noeud>()
   let ecartesStricts = new Set<Noeud>()
+  let visible = 0 // tout le texte de la page hors menus et bandeaux, liens compris
   const garder = (t: string, c: Noeud[], e: Set<Noeud>) => {
     if (!texte || t.length > texte.length * 1.5 + 100) {
       texte = t
@@ -2179,6 +2231,7 @@ export function extraire(html: string, url: string): Extraction {
     const ecartes = marquerEcartes(racine, strict)
     if (strict) ecartesStricts = ecartes
     const stats = calculerStats(racine, ecartes)
+    if (strict) visible = stats.get(racine)?.long ?? 0
     const c = contenuPrincipal(racine, ecartes, stats)
     garder(rendre(c, ecartes, stats), c, ecartes)
     if (texte.length >= 250) break
@@ -2227,6 +2280,7 @@ export function extraire(html: string, url: string): Extraction {
     liens.push({ url: cible.href, texte: couper(texteDe(nd) || nd.attrs.title || nd.attrs['aria-label'] || '', 120), zone: zone(nd) })
     if (liens.length >= 200) break
   }
+  texte = avecListe(texte, visible, liens)
   const choisi = espaces(meta['og:title'] || titre || h1)
   return {
     titre: choisi.length < 3 && h1 ? espaces(h1) : choisi,
@@ -2264,7 +2318,7 @@ export async function routeWeb(req: IncomingMessage, res: ServerResponse, send: 
     }
     if (u.pathname === '/agent/web/fetch' && req.method === 'POST') {
       const b = objet(await readBody(req))
-      return send(res, 200, await lirePage(String(b.url ?? ''), { signal: ctl.signal, start: Number(b.start) || 0 }))
+      return send(res, 200, await lirePage(String(b.url ?? ''), { signal: ctl.signal, start: Number(b.start) || 0, vue: vueDe(b.vue) }))
     }
     if (u.pathname === '/agent/web/reglages') {
       if (req.method === 'GET') return send(res, 200, await reglagesWeb())

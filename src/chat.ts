@@ -4,7 +4,7 @@ import { draftOptions, isApiModel, isPcModel, isRemoteModel, ollama, type ApiMes
 import { notifier } from './lib/notifications'
 import { formatCtx, isChatModel, prettyName, sameModel, supportsThinking, supportsTools, supportsVision } from './lib/models'
 import {
-  agentInfo, CALC_TOOL_NAMES, calculInfo, callTool, CLIENT_TOOLS, LAB_TOOL_NAMES, needsApproval, parseTextToolCalls, TOOL_NAMES, WEB_TOOL_NAMES,
+  agentInfo, CALC_TOOL_NAMES, calculInfo, callTool, CLIENT_TOOLS, corrigerChoix, LAB_TOOL_NAMES, needsApproval, parseTextToolCalls, TOOL_NAMES, WEB_TOOL_NAMES,
   type ToolResult,
 } from './lib/agent'
 import { weather, webFetch, webSearch, webView } from './lib/web'
@@ -29,7 +29,7 @@ import {
 } from './lib/requete'
 import { useLabScreen } from './lib/labScreen'
 import { enqueue, takeQueue, type Queued } from './lib/queue'
-import { executerAppels, OUTILS_LECTURE, type Prepare } from './lib/executionOutils'
+import { executerAppels, lecturesWeb, OUTILS_LECTURE, rappelLectures, type Prepare } from './lib/executionOutils'
 import { tokensOf } from './lib/jetons'
 import {
   appliquerCorrections, blocsAVerifier, contientDuCode, demandeDeCode, echantillonnagePour, erreursDe, etatFinal, fichiersVerifies,
@@ -456,7 +456,7 @@ async function runClientTool(name: string, args: Record<string, unknown>): Promi
     return { ok: true, output: lines.join('\n') }
   }
   if (name === 'web_search') return webSearch(String(args.query ?? ''), Number(args.max_results) || 5)
-  if (name === 'web_fetch') return webFetch(String(args.url ?? ''), Number(args.start) || 0)
+  if (name === 'web_fetch') return webFetch(String(args.url ?? ''), Number(args.start) || 0, String(args.vue ?? ''))
   if (name === 'web_view') return webView(String(args.url ?? ''), Number(args.defiler) || 0)
   if (name === 'weather') return weather(String(args.location ?? '').trim() || useStore.getState().userCity, Number(args.days) || 3)
   if (name === 'install_model') {
@@ -531,6 +531,7 @@ async function generate(convId: string, opts?: { think?: boolean; etapeSeule?: b
     // jusqu'à sa réponse finale. Entre deux étapes, il reçoit les messages écrits pendant ce temps (comme dans Claude Code).
     let lastStep = ''
     let repeats = 1
+    let lectures = 0 // recherches et pages web lues pour cette demande (rappelLectures)
     let relances = 0 // relances après une annonce sans action, ce tour-ci (RELANCES_MAX au plus)
     // Mémoire de l'utilisateur figée pour tout le tour (étapes de l'agent et messages écrits pendant le travail compris) :
     // un souvenir corrigé ou oublié en pleine tâche ne change le début du prompt qu'au prochain message de l'utilisateur
@@ -558,10 +559,17 @@ async function generate(convId: string, opts?: { think?: boolean; etapeSeule?: b
           const last = useStore.getState().conversations[convId]?.messages.find((m) => m.id === msgId)?.toolCalls?.at(-1)
           if (repeats >= LOOP_AFTER && last)
             useStore.getState().patchToolCall(convId, msgId, last.id, { output: (last.output ?? '') + loopNote(repeats) })
+          else if (last) {
+            const avant = lectures
+            lectures += lecturesWeb(calls)
+            const rappel = rappelLectures(avant, lectures)
+            if (rappel) useStore.getState().patchToolCall(convId, msgId, last.id, { output: (last.output ?? '') + rappel })
+          }
         }
       }
       if (deliverQueued(convId)) {
         lastStep = ''
+        lectures = 0
         opts = undefined // « sans réflexion » valait pour l'étape relancée, pas pour la suite
         continue
       }
@@ -1233,7 +1241,7 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
     suitePrecoce = suitePrecoce.then(async () => {
       for (let k = debut; k < native.length; k++) {
         if (t !== tentative || signal.aborted || precoces.size !== k) return
-        const call = { name: native[k].function.name, args: native[k].function.arguments ?? {} }
+        const call = { name: native[k].function.name, args: corrigerChoix(native[k].function.name, native[k].function.arguments ?? {}) }
         if (MEMOIRE_TOOL_NAMES.has(call.name)) return
         const pont = await agentInfo().catch(() => null)
         if (!pont) return
@@ -1433,7 +1441,7 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
     let calls: ToolCall[] = native.map((tc) => ({
       id: tc.id || uid(),
       name: tc.function.name,
-      args: tc.function.arguments ?? {},
+      args: corrigerChoix(tc.function.name, tc.function.arguments ?? {}),
       status: 'pending' as const,
     }))
     if (tools.length && !calls.length) {
@@ -1442,7 +1450,7 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
       const autres = tools.some((t) => !MEMOIRE_TOOL_NAMES.has(t.function.name))
       const parsed = parseTextToolCalls(content, (n) => (MEMOIRE_TOOL_NAMES.has(n) ? offerts.has(n) : autres && (TOOL_NAMES.has(n) || isDynamicTool(n))))
       if (parsed.calls.length) {
-        calls = parsed.calls.map((c) => ({ id: uid(), name: c.name, args: c.args, status: 'pending' as const }))
+        calls = parsed.calls.map((c) => ({ id: uid(), name: c.name, args: corrigerChoix(c.name, c.args), status: 'pending' as const }))
         content = parsed.cleaned
       }
     }

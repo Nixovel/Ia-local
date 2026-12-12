@@ -17,7 +17,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const RACINE = fileURLToPath(new URL('..', import.meta.url))
-const { executerAppels, OUTILS_LECTURE } = await import(pathToFileURL(path.join(RACINE, 'src', 'lib', 'executionOutils.ts')).href)
+const { executerAppels, lecturesWeb, OUTILS_LECTURE, rappelLectures } = await import(pathToFileURL(path.join(RACINE, 'src', 'lib', 'executionOutils.ts')).href)
 const { objetJsonComplet } = await import(pathToFileURL(path.join(RACINE, 'agent', 'strata.ts')).href)
 
 let ok = 0
@@ -172,6 +172,11 @@ titre('Arrêt par l’utilisateur')
   await e.fin
   verifier('déjà arrêté : rien ne part, tout est marqué arrêté', e.arretes.join(',') === 'a,b' && !e.journal.length)
 }
+
+// ======================================================================================================================
+titre('Rappel de conclure après beaucoup de lectures web')
+verifier('seules les lectures web comptent', lecturesWeb([{ name: 'web_fetch' }, { name: 'read_file' }, { name: 'web_search' }, { name: 'web_view' }]) === 3)
+verifier('rien avant 12, une fois à 12, puis à 24 (même en sautant le nombre exact)', rappelLectures(9, 11) === '' && rappelLectures(11, 13).includes('13 lectures web') && rappelLectures(13, 15) === '' && rappelLectures(22, 24) !== '' && rappelLectures(3, 3) === '')
 
 // ======================================================================================================================
 titre('Pont : appel envoyé en avance seulement quand il est complet')

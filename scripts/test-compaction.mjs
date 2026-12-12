@@ -59,6 +59,12 @@ titre('Lignes courtes')
   verifier('labo : son nom et son code de sortie', L(appel('lab_run', { lab: 'linux', command: 'make' }, `${LONG}\nok fini\n[labo Linux · code de sortie : 0]`)) === '[sortie de `make` dans le labo linux : réussi, 82 lignes omises ; fin : « ok fini »]')
   verifier('recherche', L(appel('web_search', { query: 'discord.py intents' }, LONG)) === '[résultats de la recherche « discord.py intents » : 80 lignes omises ; relance-la si besoin]')
   verifier('page lue', L(appel('web_fetch', { url: 'https://exemple.fr/doc' }, LONG)) === '[page lue : https://exemple.fr/doc, 80 lignes ; relis-la si besoin]')
+  const fiche = appel('web_fetch', { url: 'https://exemple.fr', vue: 'technique' }, 'Fiche\n'.repeat(400))
+  const clip = (s, max) => `${s.slice(0, max)}…`
+  const rien = { resolues: new Set(), remplacees: new Set() }
+  verifier('fiche technique : gardée entière (niveau 1), raccourcie au niveau 2', c.sortieCompactee(fiche, fiche.output, 1, rien, clip) === fiche.output && c.sortieCompactee(fiche, fiche.output, 2, rien, clip) === clip(fiche.output, 1500))
+  const code = appel('web_fetch', { url: 'https://exemple.fr/a.js', vue: 'source' }, LONG)
+  verifier('code source d’une page : toujours allégé', c.sortieCompactee(code, code.output, 1, rien, clip) === '[code source lu : https://exemple.fr/a.js, 80 lignes ; relis-la si besoin]', c.sortieCompactee(code, code.output, 1, rien, clip))
   verifier('page vue', L(appel('web_view', { url: 'https://exemple.fr' }, LONG)).startsWith('[page vue : https://exemple.fr, 80 lignes de texte omises'))
   verifier('calcul : son résultat reste', L(appel('run_python', { code: 'print(1)' }, `${LONG}\n351.0`)).endsWith('; fin : « 351.0 »]'))
   verifier('outil inconnu (boîte à outils) : ligne générique', L(appel('mon_outil', {}, LONG)) === "[résultat de mon_outil : réussi, 80 lignes omises ; relance l'outil si besoin]")

@@ -34,7 +34,8 @@
  * CE QUI RESTE ENTIER : les messages de l'utilisateur et les textes de l'assistant (ses décisions) ne passent jamais
  * par ici ; le dernier palier (tout ce qui suit le dernier palier fixe, notes de réflexion comprises) n'est pas
  * compacté ; ni les fichiers écrits par l'agent (contenu et résultat, sauf une version remplacée plus loin par une
- * nouvelle écriture du même fichier : seul le contenu final compte), ni les erreurs encore non résolues.
+ * nouvelle écriture du même fichier : seul le contenu final compte), ni les erreurs encore non résolues, ni les fiches
+ * techniques de sites (raccourcies au niveau 2 seulement).
  *
  * STABILITÉ : tout ce qui est décidé ici ne dépend que des messages d'avant le palier (`analyser` les reçoit seuls) :
  * d'une étape à l'autre, tant que le palier ne bouge pas, la partie compactée se réécrit à l'identique.
@@ -54,6 +55,8 @@ const ECRITURE_ENTIERE = new Set(['write_file', 'lab_write_file'])
  * en quelques lignes et c'est souvent le résultat lui-même (« Bonjour », « Créé : … », un calcul).
  */
 export const seuilSortie = (niveau: number) => (niveau >= 2 ? 600 : 1500)
+/** Une fiche technique (agent/technique.ts) tient en 300 à 3 000 caractères : gardée entière jusque-là. */
+const FICHE_GARDEE = 4000
 
 /** Ce que l'analyse des messages d'avant le palier décide pour leurs appels d'outils. */
 export type Garde = {
@@ -79,7 +82,7 @@ function cible(t: ToolCall): string {
     case 'lab_read_file': case 'lab_write_file':
       return `${norm(a.lab)}|${norm(a.path)}`
     case 'web_fetch': case 'web_view':
-      return norm(a.url)
+      return a.vue && a.vue !== 'texte' ? `${norm(a.url)}|${norm(a.vue)}` : norm(a.url)
     case 'web_search':
       return norm(a.query)
     default:
@@ -167,7 +170,7 @@ export function ligneCompacte(t: ToolCall, sortie: string): string {
     case 'web_search':
       return `[résultats de la recherche « ${enLigne(a.query)} » : ${omises} ; relance-la si besoin]`
     case 'web_fetch':
-      return `[page lue : ${enLigne(a.url, 100)}, ${n} lignes ; relis-la si besoin]`
+      return `[${a.vue === 'technique' ? 'fiche technique lue' : a.vue === 'source' ? 'code source lu' : 'page lue'} : ${enLigne(a.url, 100)}, ${n} lignes ; relis-la si besoin]`
     case 'web_view':
       return `[page vue : ${enLigne(a.url, 100)}, ${n} lignes de texte omises ; revois-la si besoin]`
     case 'system_info':
@@ -193,5 +196,8 @@ export function sortieCompactee(t: ToolCall, sortie: string, niveau: number, g: 
   const seuil = seuilSortie(niveau)
   if (protege(t, g)) return niveau >= 2 ? clip(sortie, seuil) : sortie
   if (sortie.length <= seuil) return sortie
+  // Fiche technique d'un site (web_fetch, vue « technique ») : déjà un résumé, et le résultat même de l'enquête. Jetée,
+  // le modèle la redemandait, puis la reperdait (Flash-Next, 2026-12-12 : 25 étapes sans jamais conclure)
+  if (t.name === 'web_fetch' && t.status === 'done' && t.args?.vue === 'technique' && sortie.length <= FICHE_GARDEE) return niveau >= 2 ? clip(sortie, 1500) : sortie
   return ligneCompacte(t, sortie)
 }

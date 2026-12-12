@@ -39,10 +39,11 @@ export function webSearch(query: string, maxResults = 5, ville = ''): Promise<To
 // ---------- Lecture d'une page ----------
 /**
  * Le modèle lit un passage de la page (≈ 6 000 caractères) ; `start` : où commence le passage suivant (donné à la fin
- * du précédent, avec les sections suivantes). L'interface reçoit la page entière (`complet`).
+ * du précédent, avec les sections suivantes). L'interface reçoit la page entière (`complet`). `vue` : « technique »
+ * (comment la page est faite) ou « source » (son code) au lieu du texte.
  */
-export function webFetch(url: string, start = 0): Promise<ToolResult> {
-  return enOutil(pont('fetch', { url: url.trim(), start: Math.max(0, Math.floor(Number(start)) || 0) }))
+export function webFetch(url: string, start = 0, vue = ''): Promise<ToolResult> {
+  return enOutil(pont('fetch', { url: url.trim(), start: Math.max(0, Math.floor(Number(start)) || 0), ...(vue ? { vue } : {}) }))
 }
 
 // ---------- Voir une page (agent/navigateur.ts : navigateur sans interface, derrière le mandataire filtrant) ----------

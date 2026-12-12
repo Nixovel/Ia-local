@@ -75,6 +75,7 @@ export const WEB_TOOLS: OutilApi[] = [
   fn('web_fetch', "Lit le contenu texte d'une page web (par exemple un résultat de web_search) pour obtenir le détail. Une page longue se lit par passages : la fin du passage donne le start de la suite et des sections suivantes.", {
     url: { type: 'string', description: 'Adresse complète de la page (https://…)' },
     start: { type: 'number', description: 'Où commencer, pour lire la suite ou aller à une section (le start donné à la fin du passage précédent ; 0 par défaut)' },
+    vue: { type: 'string', description: '« texte » (défaut) ; « technique » : comment la page ou le script .js est fait (en-têtes, cookies, scripts, adresses, sécurité ; pour un .js : chaque appel au serveur, sa ligne et son start) ; « source » : son code tel quel', enum: ['texte', 'technique', 'source'] },
   }, ['url']),
   // agent/navigateur.ts : vrai navigateur sans interface, derrière le mandataire filtrant (adresses publiques seulement)
   fn('web_view', "Ouvre une page web dans un vrai navigateur (JavaScript exécuté) et la regarde comme une personne : renvoie une capture de l'écran (1280 × 800), le titre, l'adresse finale, le texte visible à l'écran, le texte de la suite et les liens. Pour les pages construites par JavaScript, la mise en page, les images, graphiques ou cartes, ou quand web_fetch ne renvoie presque rien.", {
@@ -309,6 +310,7 @@ export function webSystemPrompt(city: string, vision = false): string {
     vision
       ? "- Pour VOIR une page comme une personne (page construite par JavaScript, mise en page, image, graphique, carte, ou quand web_fetch ne renvoie presque rien, ou si l'utilisateur te demande de regarder un site) : appelle web_view. Tu reçois une capture de l'écran : regarde-la vraiment et décris ce qu'elle montre, sans rien inventer. defiler=1, 2… pour voir la suite de la page. web_fetch reste plus rapide pour lire un simple article."
       : "- Page construite par JavaScript, ou web_fetch qui ne renvoie presque rien : appelle web_view (navigateur réel). Tu ne lis pas les images : tu n'en reçois que le texte visible et les liens ; ne prétends pas voir la page. defiler=1, 2… pour la suite.",
+    "- Analyser comment un site est fait (technologies, scripts, API, publicités, sécurité) : web_fetch avec vue=technique sur l'accueil, sur /sitemap.xml (adresses comptées), puis sur ses scripts .js (chaque appel au serveur y est donné avec sa ligne), puis sur une page de chaque sorte et ses scripts à elle. vue=source seulement pour lire un endroit précis (start), pas un script entier. Prends les adresses dans les pages ou le plan du site, n'en devine pas (ni page, ni API, ni connexion), et respecte robots.txt. Cinq à dix lectures suffisent : écris ensuite le rapport, en séparant ce qui est vérifié de ce qui n'est qu'un indice.",
     "- Une page refusée (adresse locale ou privée, vérification anti-robots, téléchargement) : dis-le simplement, n'essaie pas de contourner, cherche une autre source.",
     '- Réponds à partir des résultats, sans rien inventer, et cite tes sources en liens Markdown [titre](url).',
     "- Pour une question générale que tu connais bien, réponds directement, sans outil.",
@@ -368,6 +370,32 @@ export function labSystemPrompt(arch?: string): string {
     "- Une commande qui attend une saisie au clavier bloque : donne l'entrée (« echo 5 | ./prog ») ou des arguments.",
     "- Le premier usage d'un labo peut prendre quelques minutes (préparation). Teste vraiment : exécute, lis les erreurs, corrige et relance jusqu'à ce que ça marche, puis résume ce que tu as testé et le résultat.",
   ].join('\n')
+}
+
+// ---------- Valeurs à choisir dans une liste, mal recopiées ----------
+/** Outil → paramètre → valeurs permises (« lab » : linux, windows-vm, android…). */
+const CHOIX = new Map(
+  [...TOOLS, ...WEB_TOOLS, ...LAB_TOOLS].map((t) => [
+    t.function.name,
+    Object.entries((t.function.parameters as { properties: Record<string, Param> }).properties).flatMap(([cle, p]) => (p.enum ? [[cle, p.enum] as const] : [])),
+  ]),
+)
+
+/**
+ * Un modèle compressé laisse parfois un signe de trop autour d'une valeur à choisir : lab = « linux> » (vu avec Flash-Next,
+ * 2026-12-12), et l'appel entier était refusé. On retire la ponctuation autour et on ignore la casse ; rien d'autre :
+ * une valeur qui n'est toujours pas dans la liste part telle quelle, et l'outil la refuse en donnant les bonnes.
+ */
+export function corrigerChoix(nom: string, args: Record<string, unknown>): Record<string, unknown> {
+  let propres = args
+  for (const [cle, permises] of CHOIX.get(nom) ?? []) {
+    const v = args[cle]
+    if (typeof v !== 'string' || permises.includes(v)) continue
+    const nu = v.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
+    const bonne = permises.find((x) => x.toLowerCase() === nu)
+    if (bonne) propres = { ...propres, [cle]: bonne }
+  }
+  return propres
 }
 
 // ---------- Appels d'outils écrits en texte (modèles sans support natif) ----------

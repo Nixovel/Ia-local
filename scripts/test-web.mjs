@@ -36,6 +36,7 @@ const nouvelEtat = () => {
 nouvelEtat()
 for (const k of ['LUMEN_BRAVE_CLE', 'LUMEN_MARGINALIA_CLE', 'LUMEN_MWMBL_CLE']) delete process.env[k]
 
+await import('./ts-ext.mjs') // imports sans extension (agent/web.ts → ./technique)
 const w = await import('../agent/web.ts')
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -861,6 +862,61 @@ async function passages() {
     verifier('lirePage(start=suite) : le passage suivant', b.ok && b.output.includes(`[Suite de la page, à partir du caractère ${a.suite}`) && !b.output.includes('## Partie 1\n'), b.output?.slice(0, 300))
     const c = await w.lirePage('https://public.exemple.fr/doc', { transport: fauxTransport(() => ({ corps: docLongue({ sections: 30 }) })).transport, resoudre: fauxDns })
     verifier('lirePage sans start : un bloc de 12 000 caractères, comme avant', c.ok && !c.output.includes('web_fetch') && c.suite !== null)
+  }
+
+  console.log('\n20. Vues « technique » et « source », fichiers JavaScript, pages de liste')
+  {
+    const lire = (corps, options = {}, entetes = { 'content-type': 'text/html; charset=utf-8' }, adresse = 'https://public.exemple.fr/') =>
+      w.lirePage(adresse, { transport: fauxTransport(() => ({ corps, entetes })).transport, resoudre: fauxDns, start: 0, ...options })
+    const site = `<!doctype html><html><head><title>Site</title><link rel="stylesheet" href="/css/tailwind.css"><link rel="manifest" href="/manifest.json">
+<!-- <script src="/vieux.js"></script> --><script src="/js/jquery.min.js"></script><script defer src='/js/appli.js?v=2'></script><script async src="https://stats.exemple.com/t.js"></script>
+<script>fetch('/api/compte.php', { method: 'POST' }); fetch(adresse); var x = '<iframe src="/faux-cadre"></iframe>'</script></head>
+<body>${Array.from({ length: 8 }, (_, i) => `<a href="/oeuvre/titre-${i}/saison1">Titre ${i}</a>`).join('')}<a href="/aide">Aide</a><form method="post" action="/recherche"></form><iframe src="/pub/cadre.html"></iframe></body></html>`
+    const f = await lire(site, { vue: 'technique' }, { 'content-type': 'text/html', server: 'cloudflare', 'set-cookie': 'PHPSESSID=valeursecrete; Path=/; Secure; HttpOnly; SameSite=Lax, theme=sombre; Expires=Wed, 09 Jun 2027 10:18:14 GMT', 'x-frame-options': 'DENY' })
+    verifier('fiche : scripts du site et des autres, sans les commentés', f.ok && f.output.includes('/js/appli.js?v=2') && f.output.includes('https://stats.exemple.com/t.js') && !f.output.includes('vieux.js'), f.output)
+    verifier('fiche : cookies par leur nom et leurs protections, JAMAIS leur valeur', f.output.includes('PHPSESSID (Secure, HttpOnly, SameSite=Lax)') && f.output.includes('theme (sans Secure') && f.output.includes('Cookies posés (2)') && !f.output.includes('valeursecrete') && !f.output.includes('sombre'), f.output)
+    verifier('fiche : appel en toutes lettres avec sa méthode, adresse calculée non devinée', f.output.includes('POST /api/compte.php (fetch)') && f.output.includes('1 appel(s) des scripts intégrés ont une adresse calculée'), f.output)
+    verifier('fiche : cadre de la page, pas celui écrit dans un script', f.output.includes('/pub/cadre.html') && !f.output.includes('faux-cadre'))
+    verifier('fiche : adresses rangées par forme, rubriques une par une', f.output.includes('/oeuvre/*/saison1 × 8') && f.output.includes('- /aide'), f.output)
+    verifier('fiche : en-têtes de sécurité présents et absents', /présents x-frame-options ; absents content-security-policy/.test(f.output))
+    verifier('fiche : régies citées, et AdSense dit absent', f.output.includes('Régies publicitaires citées dans la page : aucune connue (pas de Google AdSense)') && (await lire('<html><body><div data-adcash-zone="1"></div><script>adsbygoogle</script></body></html>', { vue: 'technique' })).output.includes('Google AdSense, Adcash.'), f.output.slice(-600))
+    verifier('fiche : indices à part des faits', /INDICES[^\n]*PHP, Cloudflare, jQuery, Tailwind CSS/.test(f.output) && f.output.indexOf('VÉRIFIÉ') < f.output.indexOf('INDICES'), f.output.slice(-400))
+
+    const js = "/* Outils du site */\n$.ajax({ url: '/recherche.php', method: 'POST' });\nfetch('/api/lien.php?j=' + jeton);\nfetch(`/api/page/${n}`);\n$.get(url);\nnavigator.sendBeacon('/stats', x);\nlocalStorage.setItem('favoris', 1)"
+    const enJs = { 'content-type': 'application/javascript' }
+    const fj = await lire(js, { vue: 'technique' }, enJs, 'https://public.exemple.fr/a.js')
+    verifier('fiche d’un script : appels, méthodes, début des adresses composées', ['POST /recherche.php ($.ajax)', 'GET /api/lien.php?j=… (fetch)', 'GET /api/page/… (fetch)', 'POST /stats (sendBeacon)', 'localStorage : favoris', '1 autre(s) appel(s)'].every((x) => fj.output.includes(x)), fj.output)
+    const grand = `\n\n${'// remplissage du script, sans intérêt\n'.repeat(400)}function lien() {\n  fetch('/api/lien.php')\n}\n${'// suite\n'.repeat(900)}`
+    const fg = await lire(grand, { vue: 'technique' }, enJs, 'https://public.exemple.fr/g.js')
+    const ici = /GET \/api\/lien\.php \(fetch\), ligne (\d+), start=(\d+)/.exec(fg.output)
+    const sg = await lire(grand, { vue: 'source', start: Number(ici?.[2]) }, enJs, 'https://public.exemple.fr/g.js')
+    verifier('fiche d’un script : ligne de chaque appel, et le start qui ouvre le code juste à cet endroit', Number(ici?.[1]) === 404 && sg.output.includes("function lien() {\n  fetch('/api/lien.php')"), `${ici?.[0]} / ${sg.output?.slice(0, 200)}`)
+    const tj = await lire(js, {}, enJs, 'https://public.exemple.fr/a.js')
+    verifier('fichier JavaScript lu comme du texte (avant : refusé)', tj.ok && tj.output.includes("fetch('/api/lien.php"), tj.output)
+    const src = await lire(site + '\n<!-- fin -->'.repeat(900), { vue: 'source' })
+    verifier('vue source : le code tel quel, et la suite garde la vue', src.ok && src.output.includes('<script defer') && /vue=source et start=\d+/.test(src.output), src.output?.slice(-200))
+    const debutSource = await lire(grand, { vue: 'source' }, enJs, 'https://public.exemple.fr/g.js')
+    verifier('vue source d’un script : ses appels d’abord, au premier passage seulement', debutSource.output.includes('déjà relevés') && debutSource.output.includes('GET /api/lien.php (fetch), ligne 404') && !sg.output.includes('déjà relevés') && !src.output.includes('déjà relevés'), debutSource.output.slice(0, 500))
+    const robots = await lire('User-agent: *\nDisallow: /aide', { vue: 'technique' }, { 'content-type': 'text/plain' }, 'https://public.exemple.fr/robots.txt')
+    verifier('ni page ni script : le contenu lui-même', robots.ok && robots.output.includes('Disallow: /aide'))
+    const plan = `<?xml version="1.0"?><urlset>${Array.from({ length: 3000 }, (_, i) => `<url><loc>https://public.exemple.fr/oeuvre/titre-${i}/${i % 2 ? 'vf' : 'vostfr'}/</loc><lastmod>2026-12-1${i % 2}T11:00:00+00:00</lastmod></url>`).join('')}</urlset>`
+    const enXml = { 'content-type': 'text/xml' }
+    const fp = await lire(plan, { vue: 'technique' }, enXml, 'https://public.exemple.fr/sitemap.xml')
+    verifier('plan du site : toutes les adresses comptées et rangées par forme', fp.output.includes('3000 adresses au total') && fp.output.includes('/oeuvre/*/vf × 1500') && fp.output.includes('du 2026-12-10 au 2026-12-11'), fp.output)
+    const lp = await lire(plan, { vue: 'source' }, enXml, 'https://public.exemple.fr/sitemap.xml')
+    verifier(`texte de ${plan.length} caractères : la coupure à 200 000 est dite`, lp.output.includes('Page trop longue') && lp.output.includes('Ne compte rien'), lp.output.slice(-400))
+    for (const vue of ['technique', 'source']) {
+      const d = await lire('<html><head><title>Just a moment...</title></head><body>Vérification</body></html>', { vue })
+      verifier(`vue ${vue} : une vérification anti-robots reste refusée`, !d.ok && d.raison === 'robots', d.output)
+      const l = await w.lirePage('http://192.168.1.1/', { vue, resoudre: fauxDns, transport: fauxTransport(() => ({ corps: 'non' })).transport })
+      verifier(`vue ${vue} : adresse locale toujours refusée`, !l.ok && l.raison === 'adresse')
+    }
+
+    const accueil = `<html><body><main><div class="une"><p>Un seul résumé, assez long pour être pris pour l'article de la page, avec des virgules, et encore des mots.</p></div>${Array.from({ length: 40 }, (_, i) => `<div class="carte"><a href="/a/${i}">Le titre numéro ${i}, une actualité du jour à lire en entier</a></div>`).join('')}</main></body></html>`
+    const p = await lire(accueil)
+    verifier('page de liste : les liens dès le premier passage, annoncés comme tels', p.ok && p.output.includes('## Liens de la page (40)') && p.output.includes('- Le titre numéro 0, une actualité du jour à lire en entier : https://public.exemple.fr/a/0'), p.output?.slice(0, 600))
+    const article = await lire(docLongue({ sections: 6 }))
+    verifier('article : pas de liste ajoutée', article.ok && !article.texte.includes('## Liens de la page'))
   }
 }
 

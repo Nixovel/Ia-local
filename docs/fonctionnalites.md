@@ -116,6 +116,13 @@ appelle lui-même :
   montre, elle, le texte entier et tous les liens. Environ 38 % de jetons en moins au premier passage sur des pages
   types (presse, MDN, discord.py, GitHub, forum), et les longues pages se lisent enfin jusqu'au bout. Mesure :
   `node scripts/mesure-web.mjs --telecharger` ; tests : `node scripts/test-web.mjs` ;
+  - page d'accueil, catalogue, planning : le texte y est presque tout dans des liens, et il n'en restait qu'un bloc au
+    hasard (331 caractères pour l'accueil du Monde). La liste des liens est maintenant ajoutée à la suite du texte ;
+  - `vue=technique` : comment une page est faite (en-têtes, nom des cookies sans leur valeur, scripts, appels au
+    serveur, cadres, adresses par forme, en-têtes de sécurité, régies publicitaires), faits et indices séparés. Sur un
+    script `.js` : ses appels au serveur, avec leur ligne et le `start` qui ouvre le code à cet endroit ;
+  - `vue=source` : le code tel quel. Les fichiers JavaScript, refusés avant, se lisent aussi. Mêmes refus que pour le
+    texte (adresses locales, vérification anti-robots). Code : `agent/technique.ts` ;
 - `web_view` (« Voir la page ») : la page ouverte dans un vrai navigateur sans interface (Chrome, Edge ou Chromium déjà
   installé, JavaScript exécuté) ; le modèle reçoit une capture de l'écran (1280 × 800, regardée par les modèles
   « Vision », miniature cliquable dans le fil), le titre, l'adresse finale et le texte visible, et peut défiler

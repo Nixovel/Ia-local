@@ -19,7 +19,7 @@ const META: Record<string, { label: string; icon: LucideIcon; detail: (a: Record
   system_info: { label: 'Analyser la machine', icon: Cpu, detail: () => 'RAM, GPU, modèles adaptés' },
   install_model: { label: 'Installer un modèle', icon: Download, detail: (a) => String(a.name ?? '') },
   web_search: { label: 'Recherche web', icon: Search, detail: (a) => String(a.query ?? '') },
-  web_fetch: { label: 'Lire une page', icon: Globe, detail: (a) => String(a.url ?? '') },
+  web_fetch: { label: 'Lire une page', icon: Globe, detail: (a) => `${a.vue === 'technique' ? 'Fiche technique · ' : a.vue === 'source' ? 'Code source · ' : ''}${String(a.url ?? '')}` },
   web_view: { label: 'Voir la page', icon: ScanEye, detail: (a) => `${String(a.url ?? '')}${Number(a.defiler) > 0 ? ` · écran ${Math.round(Number(a.defiler)) + 1}` : ''}` },
   weather: { label: 'Météo', icon: CloudSun, detail: (a) => String(a.location ?? '') || useStore.getState().userCity || 'votre ville' },
   run_command: { label: 'Commande', icon: Terminal, detail: (a) => String(a.command ?? '') },

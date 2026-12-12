@@ -282,6 +282,15 @@ try {
     verifier('… mais pas en sortant de ce dossier (« .. »)', ag.needsApproval('read_file', { path: `${sorties}/../../etc/passwd` }, cwd, home, [], false, sorties))
     verifier('… ni pour un autre outil', ag.needsApproval('edit_file', { path: `${sorties}/sortie-1.txt` }, cwd, home, [], false, sorties))
     verifier('consigne : edit_file pour modifier, write_file pour créer', /edit_file/.test(ag.consigneAction(false)) && /edit_file \(seulement le passage/.test(ag.agentSystemPrompt({ token: '', home, platform: 'darwin', shell: '/bin/zsh' })))
+    const { wantsAction, wantsHostAction } = await imp('src', 'lib', 'intent.ts')
+    const interdits = ["Tu as assez d'éléments. N'essaie plus d'adresses au hasard et n'exécute plus de commande : écris maintenant le rapport final.", 'ne lance pas le serveur', 'lance pas le vpn', 'explique sans rien installer', 'Réponds sans ouvrir Safari', 'ne lance surtout pas le VPN', 'n’ouvre rien, explique juste', 'tu ne supprimes rien', 'ne pas exécuter', 'ne le lance pas']
+    const ordres = ['ouvre Safari', "n'oublie pas de lancer le serveur", 'ne ferme pas Safari et lance Firefox', 'Safari ne démarre pas', 'mon jeu ne se lance plus', 'ne me demande pas lance direct', "n'ouvre que le dossier photos", 'lance le VPN', 'mets-moi en Allemagne', 'supprime le fichier sans demander', "n'hésite pas à installer ce qu'il faut"]
+    verifier('mode Agent : un ordre négatif ne l’active pas (« n’exécute plus de commande »)', !interdits.some((t) => wantsAction(t)), interdits.filter((t) => wantsAction(t)).join(' ; '))
+    verifier('… écran du labo ouvert : pareil', !wantsHostAction('ne lance pas le VPN sur mon Mac', true) && wantsHostAction('ouvre Safari sur mon Mac', true))
+    verifier('… mais un ordre, ou un problème à régler, l’active toujours', ordres.every((t) => wantsAction(t)), ordres.filter((t) => !wantsAction(t)).join(' ; '))
+    const choix = (nom, args) => JSON.stringify(ag.corrigerChoix(nom, args))
+    verifier('valeur de liste avec un signe de trop : corrigée (« linux> », « Linux », « windows-vm" »)', choix('lab_run', { lab: 'linux>', command: 'ls >x' }) === '{"lab":"linux","command":"ls >x"}' && choix('lab_run', { lab: ' Linux ' }) === '{"lab":"linux"}' && choix('lab_read_file', { lab: 'windows-vm"' }) === '{"lab":"windows-vm"}')
+    verifier('… jamais devinée : une valeur inconnue part telle quelle, les autres arguments aussi', choix('lab_run', { lab: 'ubuntu' }) === '{"lab":"ubuntu"}' && choix('lab_run', { lab: '>' }) === '{"lab":">"}' && choix('run_command', { command: 'rm>' }) === '{"command":"rm>"}' && choix('outil_inconnu', { lab: 'linux>' }) === '{"lab":"linux>"}')
     verifier('lab_edit_file est un outil du labo', ag.LAB_TOOL_NAMES.has('lab_edit_file') && ag.TOOL_NAMES.has('edit_file'))
     const d = diff.diffEdition('a\nb\nc\nd\ne\nf', 'a\nb\nc\nX\ne\nf')
     verifier('aperçu de validation : avant / après avec contexte', JSON.stringify(d.map((l) => l.type + l.texte)) === JSON.stringify(['…1 ligne identique', ' b', ' c', '-d', '+X', ' e', ' f']), d)
