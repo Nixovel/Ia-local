@@ -29,6 +29,7 @@ import tempfile
 import unittest
 from dataclasses import dataclass, field
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -531,6 +532,20 @@ class TestSpeculation(unittest.TestCase):
         self.assertAlmostEqual(float(p.sum()), 1.0, places=12)
         tires = {choisir(z, ech, np.random.default_rng(g)) for g in range(300)}
         self.assertLessEqual(tires, set(c.tolist()))
+
+    def test_distribution_sans_tout_trier(self):
+        """Grand vocabulaire (speculation.meilleurs écarte d'abord presque tout) : le calcul complet, au bit près."""
+        r = np.random.default_rng(5)
+        for V, k, p in ((248_320, 20, 0.95), (248_320, 1, 1.0), (40_000, 64, 0.5), (3_000, 20, 0.9)):
+            z = (r.standard_normal(V) * 3).astype(np.float32)
+            if k == 20:
+                z[r.integers(0, V, 2_000)] = z.max()                # ex æquo
+            ech = Echantillonnage(temperature=0.7, top_k=k, top_p=p)
+            c, q = speculation.distribution(z, ech)
+            with mock.patch.object(speculation, "meilleurs", lambda logits, k: np.arange(logits.size)):
+                _, attendu = speculation.distribution(z, ech)
+            np.testing.assert_array_equal(q, attendu)
+            np.testing.assert_array_equal(z[c], np.sort(z)[::-1][:len(c)])
 
     def test_loi_exacte_avec_echantillonnage(self):
         """Échantillonnage spéculatif : les jetons 2 à 4 suivent la loi du tirage jeton par jeton (calculée exactement

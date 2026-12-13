@@ -949,7 +949,7 @@ class GenerateurLumen:
         capacite = min(self.contexte, int(getattr(self.modele, "capacite_max", 0) or self.contexte))
         fin_naturelle = False
         try:
-            z = np.array(logits[-1])
+            z = derniere_ligne(logits)
             while n < max_jetons:
                 if not np.isfinite(z).all():
                     # Calcul faux (NaN, infini) : on s'arrête plutôt que d'écrire « !!!! » (le jeton 0 répété)
@@ -1037,7 +1037,7 @@ class GenerateurLumen:
                     continue
                 if np.isfinite(z).all():                  # jeton par jeton (pas de tête, plus de place, ou n = 0)
                     td = time.perf_counter()
-                    z = np.array(self.modele.avancer([suivant], etat)[-1])
+                    z = derniere_ligne(self.modele.avancer([suivant], etat))
                     if tete is not None and not getattr(self.modele, "chauffe", False):
                         reg.noter_pas(time.perf_counter() - td)
         finally:
@@ -1058,6 +1058,14 @@ class GenerateurLumen:
                     p, a = rc.proposes - avant_copie[0], rc.acceptes - avant_copie[1]
                     mtp += f" (copie : {a}/{p} jetons acceptés)"
                 self.journal(f"réponse : {n} jetons, {(n - 1) / dt:.1f} jetons/s{mtp}")
+
+
+def derniere_ligne(logits) -> np.ndarray:
+    """La dernière ligne des logits, à nous : sans copie (1 Mo par jeton pour 248 320 jetons) si le tableau NumPy rendu
+    possède déjà sa mémoire."""
+    if isinstance(logits, np.ndarray) and logits.flags.owndata:
+        return logits[-1]
+    return np.array(logits[-1])
 
 
 def attendre_tableaux(tableaux: list) -> None:

@@ -3,7 +3,7 @@
 # ggml.h, ggml-backend.h, ggml-alloc.h, ggml-cpu.h. Ne pas le modifier à la main : relancer le générateur. Code à nous ; seules
 # les déclarations (noms, types, valeurs des énumérations) viennent des en-têtes de ggml (MIT, moteur/ggml/LICENSE).
 """
-Liaisons ctypes vers ggml (lot S3, docs/multiplateforme.md § 11) : 264 fonctions, les énumérations (ggml_type,
+Liaisons ctypes vers ggml (lot S3, docs/multiplateforme.md § 11) : 267 fonctions, les énumérations (ggml_type,
 ggml_op…), les structures (ggml_tensor, ggml_init_params, ggml_type_traits…) et les prototypes des rappels.
 
   charger(dossier=None) -> Ggml   la bibliothèque, une par processus et par dossier. Cherchée dans LUMEN_GGML_LIB
@@ -935,6 +935,9 @@ FONCTIONS = {
     "ggml_flash_attn_ext_add_sinks": (None, [c_void_p, c_void_p], "ggml.h"),
     "ggml_ssm_conv": (c_void_p, [c_void_p, c_void_p, c_void_p], "ggml.h"),
     "ggml_gated_delta_net_ext": (c_void_p, [c_void_p, c_void_p, c_void_p, c_void_p, c_void_p, c_void_p, c_void_p, c_void_p, c_void_p, c_void_p, c_void_p, c_bool], "ggml.h"),
+    "ggml_dsv4_hc_pre": (c_void_p, [c_void_p, c_void_p, c_void_p], "ggml.h"),
+    "ggml_dsv4_hc_pre_gated": (c_void_p, [c_void_p, c_void_p, c_void_p, c_float], "ggml.h"),
+    "ggml_dsv4_hc_post": (c_void_p, [c_void_p, c_void_p, c_void_p, c_void_p, c_void_p], "ggml.h"),
     "ggml_argsort": (c_void_p, [c_void_p, c_void_p, c_int], "ggml.h"),
     "ggml_top_k": (c_void_p, [c_void_p, c_void_p, c_int], "ggml.h"),
     "ggml_arange": (c_void_p, [c_void_p, c_float, c_float, c_float], "ggml.h"),

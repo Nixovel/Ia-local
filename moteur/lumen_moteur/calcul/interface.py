@@ -520,6 +520,11 @@ class InterfaceCalcul(abc.ABC):
         else:
             h = self.geglu(g, u, "tanh" if activation == "gelu" else "erf")
         y = self.lin_id(h, down, ids)                                     # (T, k, D)
+        return self.somme_ponderee(y, poids)
+
+    def somme_ponderee(self, y: Tenseur, poids: Tenseur) -> Tenseur:
+        """Σ_r poids[t, r] · y[t, r] : y (T, k, D), poids (T, k) → (T, D)."""
+        T, k, _ = self.forme(y)
         return self.sum(self.mul(y, self.reshape(poids, (T, k, 1))), axe=1)
 
     # ================================================================================================ synchronisation, mémoire
