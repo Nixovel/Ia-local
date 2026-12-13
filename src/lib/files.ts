@@ -116,6 +116,10 @@ export const isTextFile = (f: File) =>
   TEXT_NAMES.test(f.name) ||
   ['application/json', 'application/xml', 'application/javascript', 'application/x-sh', 'application/sql'].includes(f.type)
 
+/** Icône et couleur d'un fichier joint, d'après ce que le pont y a reconnu (agent/joints.ts). */
+export const tonFichier = (genre?: string) =>
+  genre === 'android' ? 'success' : genre === 'programme' ? 'violet' : genre === 'archive' ? 'accent' : 'info'
+
 /** Archive .zip (fflate, chargé seulement quand on télécharge une archive). */
 export async function zipFiles(files: { name: string; content: string }[]): Promise<Blob> {
   const { strToU8, zipSync } = await import('fflate')

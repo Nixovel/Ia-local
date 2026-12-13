@@ -147,7 +147,16 @@ function fichiersDuMessage(m: Message): FichiersMessage {
   const anonymes: FichiersMessage['anonymes'] = []
   if (m.role === 'user') {
     for (const a of m.attachments ?? []) {
-      if (a.kind !== 'file' || a.text == null) continue
+      if (a.kind !== 'file') continue
+      // .apk, .exe, PDF… : sa fiche, ce que le modèle a reçu (agent/joints.ts)
+      if (a.fiche != null) {
+        files.push({
+          key: `${m.id}:att:${a.id}`, msgId: m.id, index: -1, filename: `${a.name}.fiche.txt`, lang: 'text',
+          code: a.fiche, complete: true, named: true, source: 'upload', createdAt: m.createdAt,
+        })
+        continue
+      }
+      if (a.text == null) continue
       files.push({
         key: `${m.id}:att:${a.id}`, msgId: m.id, index: -1, filename: a.name, lang: langFromFilename(a.name),
         code: a.text, complete: true, named: true, source: 'upload', createdAt: m.createdAt,

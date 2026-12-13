@@ -12,7 +12,7 @@
 import type { Conversation, Message, Project } from '../store'
 import type { ApiMessage, OutilApi } from './ollama'
 import {
-  agentSystemPrompt, CALC_TOOLS, calcSystemPrompt, consigneAction, LAB_TOOLS, labSystemPrompt, TOOLS, turnContext, WEB_TOOLS, webSystemPrompt,
+  agentSystemPrompt, CALC_TOOLS, calcSystemPrompt, consigneAction, JOINT_TOOLS, LAB_TOOLS, labSystemPrompt, TOOLS, turnContext, WEB_TOOLS, webSystemPrompt,
   type AgentInfo,
 } from './agent'
 import { MEMOIRE_TOOLS } from './memoire'
@@ -20,8 +20,11 @@ import { CONSIGNE_CODE } from './verification'
 import { tokensOf } from './jetons'
 import { buildMessages, clip, type OptionsHistorique } from './historique'
 
-/** calc : outil « Calculer » (run_python) proposé : avec Agent ou Web, ou pour une conversation où un calcul a été demandé. */
-export type Modes = { agent: boolean; web: boolean; lab: boolean; calc: boolean }
+/**
+ * calc : outil « Calculer » (run_python) proposé : avec Agent ou Web, ou pour une conversation où un calcul a été demandé.
+ * joint : la conversation a un fichier joint à lire avec inspect_file (.apk, .exe, archive, PDF…).
+ */
+export type Modes = { agent: boolean; web: boolean; lab: boolean; calc: boolean; joint?: boolean }
 
 export const VOICE_PROMPT = [
   "Conversation vocale : tu t'appelles Lumen et ta réponse est lue à voix haute, comme un assistant vocal (à la manière de Jarvis).",
@@ -66,7 +69,7 @@ export type EntreesPrompt = {
  * ses outils se glissaient entre ceux de l'Agent et Calculer).
  */
 export function outilsDeLaRequete(e: EntreesPrompt): OutilApi[] {
-  const { agent, web, lab, calc } = e.modes
+  const { agent, web, lab, calc, joint } = e.modes
   // AppleScript n'existe que sur macOS : inutile de le proposer au modèle ailleurs
   const platform = agent ? e.pont?.platform : undefined
   const agentTools = TOOLS.filter((t) => t.function.name !== 'applescript' || platform === 'darwin')
@@ -80,6 +83,8 @@ export function outilsDeLaRequete(e: EntreesPrompt): OutilApi[] {
     ...(web ? WEB_TOOLS : []),
     ...(lab ? LAB_TOOLS : []),
     ...(boite ? e.boite.perso : []),
+    // En dernier : un fichier joint en cours de route ne change pas les outils d'avant
+    ...(joint ? JOINT_TOOLS : []),
   ]
 }
 
@@ -190,7 +195,7 @@ export function estimateTokens(msgs: Message[], summaryText?: string): number {
   let tokens = tokensOf(summaryText ?? '')
   for (const m of msgs) {
     tokens += tokensOf(m.content) + tokensOf(m.notesReflexion ?? '')
-    for (const a of m.attachments ?? []) tokens += a.kind === 'file' ? tokensOf(a.text ?? '') : 800
+    for (const a of m.attachments ?? []) tokens += a.kind === 'file' ? tokensOf(a.text ?? a.fiche ?? '') : 800
     for (const t of m.toolCalls ?? []) tokens += tokensOf(t.output ?? '') + tokensOf(JSON.stringify(t.args))
   }
   return tokens

@@ -1,7 +1,7 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { useEffect, useState } from 'react'
 import {
-  AppWindow, BookmarkCheck, BookmarkPlus, BookmarkX, Calculator, Camera, Check, ChevronDown, CloudSun, Code, Cpu, Download, Eye, FileDiff, FilePen, FileText, FlaskConical, FolderInput, FolderOpen, Globe, LoaderCircle, Package, ScanEye, Search, ShieldCheck, ShieldOff, Smartphone, Terminal, Trash2, Wrench, X,
+  AppWindow, BookmarkCheck, BookmarkPlus, BookmarkX, Calculator, Camera, Check, ChevronDown, CloudSun, Code, Cpu, Download, Eye, FileDiff, FilePen, FileSearch, FileText, FlaskConical, FolderInput, FolderOpen, Globe, LoaderCircle, Package, ScanEye, Search, ShieldCheck, ShieldOff, Smartphone, Terminal, Trash2, Wrench, X,
   type LucideIcon,
 } from 'lucide-react'
 import { useStore, type Attachment, type Message, type ToolCall } from '../store'
@@ -57,11 +57,19 @@ const META: Record<string, { label: string; icon: LucideIcon; detail: (a: Record
   install_tool: { label: 'Fabriquer un outil', icon: Wrench, detail: (a) => [String(a.name ?? ''), String(a.kind ?? '') === 'web' ? 'web' : a.kind ? 'terminal' : ''].filter(Boolean).join(' · ') },
   list_tools: { label: 'Boîte à outils', icon: Package, detail: () => 'outils installés' },
   remove_tool: { label: 'Retirer un outil', icon: Trash2, detail: (a) => String(a.name ?? '') },
+  inspect_file: {
+    label: 'Lire le fichier joint',
+    icon: FileSearch,
+    detail: (a) =>
+      [String(a.path ?? '').split(/[\\/]/).pop() ?? '', a.entree ? String(a.entree) : '', VUES_JOINT[String(a.vue ?? '')] ?? '', a.chercher ? `« ${String(a.chercher)} »` : ''].filter(Boolean).join(' · '),
+  },
   // Mémoire de l'utilisateur (carte dédiée : MemoireCarte.tsx ; libellés pour la vue d'ensemble)
   remember: { label: 'Retenir', icon: BookmarkPlus, detail: (a) => factAffichable(a) },
   forget: { label: 'Oublier', icon: BookmarkX, detail: (a) => String(a.match ?? (a.ref ? `[${String(a.ref)}]` : '')) },
   update_memory: { label: 'Corriger la mémoire', icon: BookmarkCheck, detail: (a) => factAffichable(a) },
 }
+
+const VUES_JOINT: Record<string, string> = { fiche: 'fiche', contenu: 'fichiers', texte: 'texte', classes: 'classes', chaines: 'textes du code', hex: 'octets' }
 
 /** Souvenir proposé par le modèle ; une donnée sensible refusée n'est pas réaffichée (vue d'ensemble). */
 const factAffichable = (a: Record<string, unknown>) => {

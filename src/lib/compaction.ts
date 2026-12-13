@@ -85,6 +85,8 @@ function cible(t: ToolCall): string {
       return a.vue && a.vue !== 'texte' ? `${norm(a.url)}|${norm(a.vue)}` : norm(a.url)
     case 'web_search':
       return norm(a.query)
+    case 'inspect_file':
+      return [a.path, a.vue, a.entree, a.chercher, a.debut].map(norm).join('|')
     default:
       return JSON.stringify(a)
   }
@@ -173,6 +175,8 @@ export function ligneCompacte(t: ToolCall, sortie: string): string {
       return `[${a.vue === 'technique' ? 'fiche technique lue' : a.vue === 'source' ? 'code source lu' : 'page lue'} : ${enLigne(a.url, 100)}, ${n} lignes ; relis-la si besoin]`
     case 'web_view':
       return `[page vue : ${enLigne(a.url, 100)}, ${n} lignes de texte omises ; revois-la si besoin]`
+    case 'inspect_file':
+      return `[lu dans ${enLigne(a.path)}${a.entree ? ` › ${enLigne(a.entree)}` : ''}${a.vue ? `, vue ${enLigne(a.vue, 20)}` : ''}${a.chercher ? `, « ${enLigne(a.chercher, 40)} »` : ''} : ${omises} ; relis-le si besoin]`
     case 'system_info':
       return `[analyse de l'ordinateur et catalogue des modèles : ${omises} ; relance system_info si besoin]`
     case 'build_exe':

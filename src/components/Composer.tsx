@@ -1,6 +1,6 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUp, AudioLines, BookmarkPlus, Bot, Brain, Check, ChevronDown, Clock, FileCode, FlaskConical, Folder, Globe, Lightbulb, Paperclip, ScanLine, ShieldCheck, ShieldOff, Square, TriangleExclamationPoint, X } from 'lucide-react'
+import { ArrowUp, AudioLines, BookmarkPlus, Bot, Brain, Check, ChevronDown, Clock, FlaskConical, Folder, Globe, Lightbulb, LoaderCircle, Paperclip, ScanLine, ShieldCheck, ShieldOff, Square, TriangleExclamationPoint, X } from 'lucide-react'
 import { agentInfo } from '../lib/agent'
 import { detectTask, strengthInfo, suggestModel } from '../lib/strengths'
 import { thinkModeOf, toast, useStore, type ThinkMode } from '../store'
@@ -10,9 +10,10 @@ import { wantsHostAction, wantsLab, wantsWeb } from '../lib/intent'
 import { useLabScreen } from '../lib/labScreen'
 import { startConversation } from '../voice/conversation'
 import { prettyName, supportsThinking, supportsTools, supportsVision } from '../lib/models'
+import { tonFichier } from '../lib/files'
 import { formatBytes } from '../lib/format'
 import { LIBELLE_NIVEAU, niveauSelonMode } from '../lib/reflexion'
-import { IconButton, StatusDot, useClickOutside } from './ui'
+import { IconButton, IconeFichier, StatusDot, useClickOutside } from './ui'
 import { ModelPicker } from './ModelPicker'
 
 const THINK_LABEL: Record<ThinkMode, string> = {
@@ -74,7 +75,7 @@ export const Composer = memo(function Composer({ placeholder, autoFocus }: { pla
   const isLoaded = running.some((r) => r.name === selected)
   const hasImages = draft.attachments.some((a) => a.kind === 'image')
   // Pendant le travail aussi : le message attend dans la file et l'IA le lit à sa prochaine étape, sans s'arrêter
-  const canSend = !!(draft.text.trim() || draft.attachments.length)
+  const canSend = !!(draft.text.trim() || draft.attachments.length) && !draft.attachments.some((a) => a.enCours)
   const queued = useQueue((s) => queuedFor(s.byConv, activeId))
   const takeBack = (id: string) => {
     const q = activeId ? unqueue(activeId, id) : undefined
@@ -161,14 +162,14 @@ export const Composer = memo(function Composer({ placeholder, autoFocus }: { pla
               {a.kind === 'image' ? (
                 <img src={a.dataUrl} alt="" className="att-thumb" />
               ) : (
-                <span className="att-icon tone-info">
-                  <FileCode size={15} strokeWidth={1.6} />
+                <span className={`att-icon tone-${tonFichier(a.genre)}`}>
+                  {a.enCours ? <LoaderCircle size={15} strokeWidth={1.8} className="verif-spin" /> : <IconeFichier genre={a.genre} size={15} />}
                 </span>
               )}
               <span className="att-text">
                 <span className="label-sm ellipsis">{a.name}</span>
                 <span className="caption muted">
-                  {a.kind === 'image' && a.width ? `${a.width}×${a.height} · ` : ''}
+                  {a.kind === 'image' && a.width ? `${a.width}×${a.height} · ` : a.enCours ? 'Lecture… · ' : a.etiquette ? `${a.etiquette} · ` : ''}
                   {formatBytes(a.size)}
                 </span>
               </span>

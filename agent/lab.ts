@@ -42,7 +42,8 @@ const noop: Emit = () => {}
 const isMac = process.platform === 'darwin'
 const isWin = process.platform === 'win32'
 const LAB_DIR = fileURLToPath(new URL('../lab', import.meta.url))
-export const WORK_ROOT = path.join(os.homedir(), 'Lumen Labo')
+// LUMEN_LABO_RACINE : un autre dossier parent pour les essais (scripts/test-joints.mjs) ; « ~/Lumen Labo » autrement.
+export const WORK_ROOT = path.join(process.env.LUMEN_LABO_RACINE || os.homedir(), 'Lumen Labo')
 const PREFS_FILE = path.join(WORK_ROOT, '.lumen-labs.json')
 const LABEL: Record<LabId, string> = { linux: 'Linux', android: 'Android', 'windows-vm': 'Windows (VM)' }
 /** Ports 8000 à 8004 du labo, publiés sur l'ordinateur (127.0.0.1 seulement). */

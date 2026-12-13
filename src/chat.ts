@@ -4,7 +4,7 @@ import { draftOptions, isApiModel, isPcModel, isRemoteModel, ollama, type ApiMes
 import { notifier } from './lib/notifications'
 import { formatCtx, isChatModel, prettyName, sameModel, supportsThinking, supportsTools, supportsVision } from './lib/models'
 import {
-  agentInfo, CALC_TOOL_NAMES, calculInfo, callTool, CLIENT_TOOLS, corrigerChoix, LAB_TOOL_NAMES, needsApproval, parseTextToolCalls, TOOL_NAMES, WEB_TOOL_NAMES,
+  agentInfo, CALC_TOOL_NAMES, calculInfo, callTool, CLIENT_TOOLS, corrigerChoix, envoyerFichier, JOINT_TOOL_NAMES, LAB_TOOL_NAMES, needsApproval, parseTextToolCalls, TOOL_NAMES, WEB_TOOL_NAMES,
   type ToolResult,
 } from './lib/agent'
 import { weather, webFetch, webSearch, webView } from './lib/web'
@@ -64,22 +64,25 @@ function niveauAEnvoyer(model: string, m: Pick<Message, 'content' | 'attachments
   return think === true ? plusHaut('moyenne', auto) : niveauSelonMode(thinkModeOf(useStore.getState().settingsFor(model).think), auto)
 }
 
-/** Convertit des fichiers déposés / collés / choisis en pièces jointes. */
+const estImage = (f: File) => f.type.startsWith('image/') && f.type !== 'image/svg+xml'
+const estTexte = (f: File) => isTextFile(f) || f.type === 'image/svg+xml'
+
+/** Images et petits textes en pièces jointes, lus ici même (les autres fichiers passent par le pont : voir addFiles). */
 export async function filesToAttachments(files: File[]): Promise<Attachment[]> {
   const out: Attachment[] = []
   for (const f of files) {
     try {
-      if (f.type.startsWith('image/') && f.type !== 'image/svg+xml') {
+      if (estImage(f)) {
         const img = await normalizeImage(await readAsDataUrl(f))
         out.push({ id: uid(), kind: 'image', name: f.name || `image-${formatTime(Date.now())}.png`, mime: img.mime, size: f.size, dataUrl: img.dataUrl, width: img.width, height: img.height })
-      } else if (isTextFile(f) || f.type === 'image/svg+xml') {
+      } else if (estTexte(f)) {
         if (f.size > MAX_TEXT_BYTES) {
           toast(`« ${f.name} » dépasse 512 Ko`, 'danger')
           continue
         }
         out.push({ id: uid(), kind: 'file', name: f.name, mime: f.type || 'text/plain', size: f.size, text: await f.text() })
       } else {
-        toast(`Type non pris en charge : ${f.name}`, 'danger')
+        toast(`« ${f.name} » n'est pas du texte : joignez-le plutôt à un message.`, 'danger')
       }
     } catch {
       toast(`Lecture impossible : ${f.name}`, 'danger')
@@ -88,10 +91,34 @@ export async function filesToAttachments(files: File[]): Promise<Attachment[]> {
   return out
 }
 
+/**
+ * Joint des fichiers au message en cours, quel que soit leur type. Images et textes de 512 Ko au plus : dans le message,
+ * comme avant. Tout le reste (.apk, .exe, archives, PDF, Word, gros journaux…) : copié dans le labo par le pont, qui en
+ * fait une fiche (agent/joints.ts) ; la puce apparaît tout de suite, le message part quand la copie est finie.
+ */
 export async function addFiles(files: File[]) {
-  const atts = await filesToAttachments(files)
-  if (atts.length) useStore.getState().addDraftAttachments(atts)
+  const ici = files.filter((f) => estImage(f) || (estTexte(f) && f.size <= MAX_TEXT_BYTES))
+  const autres = files.filter((f) => !ici.includes(f)).map((f) => ({ f, id: uid() }))
+  const { addDraftAttachments, majDraftAttachment, removeDraftAttachment } = useStore.getState()
+  if (autres.length)
+    addDraftAttachments(autres.map(({ f, id }) => ({ id, kind: 'file' as const, name: f.name, mime: f.type || 'application/octet-stream', size: f.size, enCours: true })))
+  const atts = await filesToAttachments(ici)
+  if (atts.length) addDraftAttachments(atts)
+  for (const { f, id } of autres) {
+    try {
+      const r = await envoyerFichier(f)
+      majDraftAttachment(id, {
+        size: r.taille, chemin: r.chemin, labo: r.labo, ...(r.android ? { android: true } : {}), etiquette: r.etiquette, genre: r.genre, fiche: r.fiche, enCours: undefined,
+      })
+    } catch (e) {
+      removeDraftAttachment(id)
+      toast(`« ${f.name} » n'a pas pu être joint : ${(e as Error).message}`, 'danger')
+    }
+  }
 }
+
+/** La conversation (ou le message en préparation) a un fichier à lire avec inspect_file. */
+const aUnJoint = (msgs?: Message[], atts?: Attachment[]) => !!atts?.some((a) => a.chemin) || !!msgs?.some((m) => m.attachments?.some((a) => a.chemin))
 
 export async function addScreenCapture() {
   try {
@@ -174,7 +201,7 @@ async function summarize(
     const text = m.content.length > 3000 ? `${m.content.slice(0, 3000)} […]` : m.content
     // Décisions prises en réfléchissant (lib/brouillon.ts) : elles ne doivent pas se perdre au résumé
     const notes = m.notesReflexion ? `\n(sa réflexion : ${m.notesReflexion.slice(0, 1500).replace(/\s+/g, ' ')})` : ''
-    const files = m.attachments?.map((a) => a.name).join(', ')
+    const files = m.attachments?.map((a) => (a.labo ? `${a.name} [${a.labo}]` : a.name)).join(', ')
     const tools = m.toolCalls
       ?.map((t) => `${t.name} ${JSON.stringify(t.args).slice(0, 140)} → ${t.status}${t.output ? ` : ${t.output.slice(0, 200).replace(/\s+/g, ' ')}` : ''}`)
       .join(' ; ')
@@ -259,6 +286,10 @@ export async function send(text_?: string, opts?: { think?: boolean }) {
   const text = (text_ ?? s.draft.text).trim()
   const attachments = text_ === undefined ? s.draft.attachments : []
   if (!text && !attachments.length) return
+  if (attachments.some((a) => a.enCours)) {
+    toast('Un fichier est encore en cours de copie : le message pourra partir dans un instant.')
+    return
+  }
   // « /retiens … » : rangé tout de suite dans la mémoire de l'utilisateur, sans passer par le modèle
   const commande = COMMANDE_RETIENS.exec(text)
   if (commande && !attachments.length) {
@@ -703,17 +734,20 @@ async function modeOutil(convId: string, call: Pick<ToolCall, 'name' | 'args'>, 
   // Un outil n'est utilisable que si son option est activée (mode Agent, Recherche Internet, ou Labo).
   // Les méta-outils ne touchent pas l'ordinateur (ils éditent la boîte) : toujours permis.
   const st = useStore.getState()
-  const kind: 'agent' | 'web' | 'lab' | 'calc' | 'meta' =
+  const kind: 'agent' | 'web' | 'lab' | 'calc' | 'joint' | 'meta' =
     dyn === 'command' ? 'agent'
     : dyn === 'web' ? 'web'
     : dyn === 'meta' ? 'meta'
     : WEB_TOOL_NAMES.has(call.name) ? 'web'
     : LAB_TOOL_NAMES.has(call.name) ? 'lab'
     : CALC_TOOL_NAMES.has(call.name) ? 'calc'
+    : JOINT_TOOL_NAMES.has(call.name) ? 'joint'
     : 'agent'
   // « Calculer » : proposé avec Agent ou Web, ou dans une conversation où un calcul a été demandé
   const calcOn = st.agentMode || st.webSearch || !!st.conversations[convId]?.calcul
-  if (kind !== 'meta' && (kind === 'web' ? !st.webSearch : kind === 'lab' ? !st.labMode : kind === 'calc' ? !calcOn : !st.agentMode)) {
+  // Lire dans un fichier joint : proposé dans les conversations qui en ont un, quels que soient les modes
+  if (kind === 'joint' && !aUnJoint(st.conversations[convId]?.messages)) return `Outil non activé : ${call.name}. Aucun fichier de ce genre n'est joint à cette conversation.`
+  if (kind !== 'meta' && kind !== 'joint' && (kind === 'web' ? !st.webSearch : kind === 'lab' ? !st.labMode : kind === 'calc' ? !calcOn : !st.agentMode)) {
     const why =
       kind === 'web' ? 'La recherche Internet est désactivée.' : kind === 'lab' ? 'Le labo est désactivé.' : kind === 'calc' ? "L'outil Calculer n'est pas proposé dans cette conversation." : 'Le mode Agent est désactivé.'
     return `Outil non activé : ${call.name}. ${why}`
@@ -874,7 +908,7 @@ async function promptSetup(
   // Mémoire de l'utilisateur (lib/memoire.ts) : figée pour tout le tour par generate
   const memoire = memoirePour(model, info)
   const entrees = {
-    modes: { agent, web, lab, calc },
+    modes: { agent, web, lab, calc, joint: !!want.joint && outils },
     pont,
     reflexion: supportsThinking(info),
     vision: supportsVision(info),
@@ -1022,7 +1056,7 @@ export async function prewarm(text: string, o: { ouverture?: boolean } = {}) {
   const lab = s.labMode || (auto && wantsLab(text))
   const agent = s.agentMode || (auto && wantsHostAction(text, s.labMode && useLabScreen.getState().open) && !wantsLab(text))
   const web = s.webSearch || (auto && wantsWeb(text))
-  const want = { agent, web, lab, calc: agent || web || !!conv?.calcul || wantsCalc(text, nomsFichiers(s.draft.attachments)) }
+  const want = { agent, web, lab, calc: agent || web || !!conv?.calcul || wantsCalc(text, nomsFichiers(s.draft.attachments)), joint: aUnJoint(conv?.messages, s.draft.attachments) }
   const setup = await promptSetup(model, info, want, conv)
   // Un nouveau message vide à la fin : le moteur garde un point de reprise juste avant lui, là où arrivera la question
   // Avec les repères de chaque message (setup.context) : le préchauffage lit exactement le début de la vraie requête
@@ -1116,7 +1150,7 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
   // Demande de calcul d'une conversation commencée avant l'outil « Calculer » (régénérée) : il y est proposé désormais
   if (task && !conv.calcul && wantsCalc(task.content, nomsFichiers(task.attachments))) s.updateConversation(convId, { calcul: true })
   const calc = s.agentMode || s.webSearch || !!useStore.getState().conversations[convId]?.calcul
-  const setup = await promptSetup(model, info, { agent: s.agentMode, web: s.webSearch, lab: s.labMode, calc }, conv, (e) =>
+  const setup = await promptSetup(model, info, { agent: s.agentMode, web: s.webSearch, lab: s.labMode, calc, joint: aUnJoint(conv.messages) }, conv, (e) =>
     toast(`Mode agent indisponible : ${e.message}`, 'danger'),
   memoireFigee)
   const { tools, context } = setup
