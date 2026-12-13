@@ -16,13 +16,13 @@
  */
 import './ts-ext.mjs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { unified } from 'unified'
 import remarkParse from 'remark-parse'
 import remarkGfm from 'remark-gfm'
 
 const RACINE = fileURLToPath(new URL('..', import.meta.url))
-const imp = (f) => import(path.join(RACINE, 'src', 'lib', f))
+const imp = (f) => import(pathToFileURL(path.join(RACINE, 'src', 'lib', f)).href)
 const { decouperBlocs } = await imp('blocs.ts')
 const cb = await imp('codeblocks.ts')
 const { stabiliserFlux } = await imp('flux.ts')

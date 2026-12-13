@@ -13,12 +13,12 @@
  */
 import './ts-ext.mjs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const RACINE = fileURLToPath(new URL('..', import.meta.url))
-const { latexVersMathML } = await import(path.join(RACINE, 'src', 'lib', 'latex.ts'))
-const { convertirMaths, sembleMaths } = await import(path.join(RACINE, 'src', 'lib', 'maths.ts'))
-const { stabiliserFlux } = await import(path.join(RACINE, 'src', 'lib', 'flux.ts'))
+const { latexVersMathML } = await import(pathToFileURL(path.join(RACINE, 'src', 'lib', 'latex.ts')).href)
+const { convertirMaths, sembleMaths } = await import(pathToFileURL(path.join(RACINE, 'src', 'lib', 'maths.ts')).href)
+const { stabiliserFlux } = await import(pathToFileURL(path.join(RACINE, 'src', 'lib', 'flux.ts')).href)
 const TOUT = process.argv.includes('--tout')
 
 let ok = 0

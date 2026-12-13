@@ -26,12 +26,12 @@ import { existsSync, readdirSync } from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const RACINE = fileURLToPath(new URL('..', import.meta.url))
 // Une variable « secrète » du serveur : elle ne doit pas arriver jusqu'au programme
 process.env.LUMEN_TEST_SECRET = 'fuite-de-variable'
-const c = await import(path.join(RACINE, 'agent', 'calcul.ts'))
+const c = await import(pathToFileURL(path.join(RACINE, 'agent', 'calcul.ts')).href)
 
 let ok = 0
 const echecs = []

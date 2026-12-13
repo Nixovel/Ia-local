@@ -18,11 +18,11 @@ import './ts-ext.mjs'
 import { existsSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const RACINE = fileURLToPath(new URL('..', import.meta.url))
-const vc = await import(path.join(RACINE, 'agent', 'verif-code.ts'))
-const v = await import(path.join(RACINE, 'src', 'lib', 'verification.ts'))
+const vc = await import(pathToFileURL(path.join(RACINE, 'agent', 'verif-code.ts')).href)
+const v = await import(pathToFileURL(path.join(RACINE, 'src', 'lib', 'verification.ts')).href)
 
 let ok = 0
 const echecs = []

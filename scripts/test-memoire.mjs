@@ -217,7 +217,7 @@ const fichiers = () => readdirSync(dossierSouvenirs).filter((n) => n.endsWith('.
 verifier('page 1 : les deux souvenirs écrits sur le disque', fichiers().length === 2 && fichiers().includes(`${s1.id}.json`), fichiers().join(', '))
 const lu = JSON.parse(readFileSync(path.join(dossierSouvenirs, `${s1.id}.json`), 'utf8'))
 verifier('fichier fidèle (texte, catégorie, source, dates)', lu.texte === s1.texte && lu.categorie === 'identite' && lu.source?.conversationId === 'c1' && lu.createdAt === s1.createdAt)
-verifier('fichier en 600, dossier en 700', (statSync(path.join(dossierSouvenirs, `${s1.id}.json`)).mode & 0o777) === 0o600 && (statSync(dossierSouvenirs).mode & 0o777) === 0o700)
+verifier('fichier en 600, dossier en 700', process.platform === 'win32' || (statSync(path.join(dossierSouvenirs, `${s1.id}.json`)).mode & 0o777) === 0o600 && (statSync(dossierSouvenirs).mode & 0o777) === 0o700)
 const index1 = JSON.parse(readFileSync(path.join(DONNEES, 'index.json'), 'utf8'))
 verifier('réglages de la mémoire copiés (memoireEnLigne coupé)', index1.reglages?.memoireActive === true && index1.reglages?.memoireEnLigne === false)
 

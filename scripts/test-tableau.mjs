@@ -7,10 +7,10 @@
  */
 import './ts-ext.mjs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const RACINE = fileURLToPath(new URL('..', import.meta.url))
-const t = await import(path.join(RACINE, 'src', 'lib', 'tableau.ts'))
+const t = await import(pathToFileURL(path.join(RACINE, 'src', 'lib', 'tableau.ts')).href)
 
 let ok = 0
 const echecs = []

@@ -12,11 +12,11 @@
  */
 import './ts-ext.mjs' // imports sans extension des modules TypeScript (reflexion.ts → ./intent)
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const RACINE = fileURLToPath(new URL('..', import.meta.url))
-const r = await import(path.join(RACINE, 'src', 'lib', 'reflexion.ts'))
-const intent = await import(path.join(RACINE, 'src', 'lib', 'intent.ts'))
+const r = await import(pathToFileURL(path.join(RACINE, 'src', 'lib', 'reflexion.ts')).href)
+const intent = await import(pathToFileURL(path.join(RACINE, 'src', 'lib', 'intent.ts')).href)
 const TOUT = process.argv.includes('--tout')
 
 const LONG =

@@ -29,7 +29,7 @@ import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const RACINE = fileURLToPath(new URL('..', import.meta.url))
 const NAVIGATEUR = path.join(RACINE, 'agent', 'navigateur.ts')
@@ -205,8 +205,8 @@ process.env.LUMEN_VOIR_PAGE_TEST_ORIGINE = ORIGINE
 process.env.LUMEN_NAVIGATEUR_INACTIF_S = '5'
 for (const k of ['LUMEN_CHROME']) delete process.env[k]
 
-const m = await import(MANDATAIRE)
-const n = await import(NAVIGATEUR)
+const m = await import(pathToFileURL(MANDATAIRE).href)
+const n = await import(pathToFileURL(NAVIGATEUR).href)
 
 // ---------- 1. le mandataire seul
 
@@ -465,7 +465,7 @@ async function arretAvecLumen() {
   if (!n.trouverNavigateur()) return
   console.log('\n4. Arrêt avec Lumen')
   const code = `
-    const n = await import(${JSON.stringify(NAVIGATEUR)})
+    const n = await import(${JSON.stringify(pathToFileURL(NAVIGATEUR).href)})
     const r = await n.voirPage(${JSON.stringify(`http://${ORIGINE}/donnees.json`)}, { resoudre: async () => { throw new Error('hors ligne') } })
     console.log(JSON.stringify({ ok: r.ok, ...n.etatNavigateur() }))
     if (process.argv.includes('--brutal')) setInterval(() => {}, 1000)
