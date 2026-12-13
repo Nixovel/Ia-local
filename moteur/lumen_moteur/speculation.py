@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import numpy as np
 
+BLOC_MAXIMA = 512              # valeurs par bloc, pour trouver les k plus grandes sans tout trier (meilleurs)
 N_MIN, N_MAX = 1, 4
 OUBLI = 0.97                   # poids des anciennes observations (moyennes glissantes) à chaque tour
 A_PRIORI = (3.0, 1.0)          # succès et échecs fictifs : α = 0,75 au départ
@@ -45,14 +46,28 @@ REFRAIS = 64                   # avec brouillon : un tour jeton par jeton tous l
                                # ne payait)
 
 
+def meilleurs(logits: np.ndarray, k: int) -> np.ndarray:
+    """Indices d'un petit sous-ensemble de `logits` (V,) qui contient ses k plus grandes valeurs, sans trier tout le
+    vocabulaire : k blocs ont un maximum d'au moins `seuil`, donc la k-ième plus grande valeur aussi. Pour 248 320
+    jetons et k = 20, distribution passe de 1,5 ms à ≈ 0,1 par jeton écrit (13/12/2026)."""
+    blocs = logits.size // BLOC_MAXIMA
+    if blocs < 2 * k:
+        return np.arange(logits.size)
+    maxima = logits[: blocs * BLOC_MAXIMA].reshape(blocs, BLOC_MAXIMA).max(axis=1)
+    seuil = np.partition(maxima, blocs - k)[blocs - k]
+    return np.flatnonzero(logits >= seuil)
+
+
 def distribution(logits: np.ndarray, ech) -> tuple[np.ndarray, np.ndarray]:
     """(candidats, probabilités) du tirage avec température, top-k et top-p (ech.temperature > 0) : le calcul de
     generateur.choisir, qui tire ensuite rng.choice(candidats, p=probabilités)."""
-    z = logits.astype(np.float64) / ech.temperature
-    k = min(ech.top_k, z.size) if ech.top_k and ech.top_k > 0 else z.size
-    candidats = np.argpartition(-z, k - 1)[:k]
-    candidats = candidats[np.argsort(-z[candidats])]
-    p = np.exp(z[candidats] - z[candidats[0]])
+    k = min(ech.top_k, logits.size) if ech.top_k and ech.top_k > 0 else logits.size
+    parmi = meilleurs(logits, k)
+    z = logits[parmi].astype(np.float64) / ech.temperature
+    ordre = np.argpartition(-z, k - 1)[:k]
+    ordre = ordre[np.argsort(-z[ordre])]
+    candidats = parmi[ordre]
+    p = np.exp(z[ordre] - z[ordre[0]])
     p /= p.sum()
     if 0 < ech.top_p < 1:
         garder = int(np.searchsorted(np.cumsum(p), ech.top_p) + 1)

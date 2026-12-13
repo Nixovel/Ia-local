@@ -14,7 +14,10 @@ jusqu'à changer le mot : cosinus 0,94 à 0,99 ; en F16 et F32, 1e-4 près, mesu
   - génération par l'arène des experts en RAM (rappel hôte dans le graphe, 3 places : remplacements et lectures
     d'avance) : exactement les logits du fichier projeté, rejouée ou non ; de même pour un prompt court lu par l'arène
     (90 places) ;
-  - choix des échanges de l'arène adaptative (sans carte : une ExpertsCarte factice).
+  - choix des échanges de l'arène adaptative (sans carte : une ExpertsCarte factice) ;
+  - experts directs (experts_directs.py : trois experts sur la carte, les autres en RAM épinglée qu'elle lit elle-même) :
+    les logits de ggml-cpu, y compris quand l'arène échange ses experts à chaque jeton et quand le prompt passe par le
+    relais ; opérations fusionnées de la carte (F.noyau, F.somme_ponderee, F.poids_joints) = leurs versions génériques.
 """
 from __future__ import annotations
 
@@ -32,6 +35,9 @@ import fabrique  # noqa: E402
 
 from lumen_moteur import architectures, calcul  # noqa: E402
 from lumen_moteur.gguf import ouvrir  # noqa: E402
+
+# Les experts partagés avec le processeur (ExpertsCarte, ExpertsRam), même quand la carte pourrait lire la RAM épinglée
+PARTAGES = {"LUMEN_GGML_EXPERTS_DIRECTS": "0"}
 
 PROMPT = [5, 17, 42, 8, 99, 3, 120, 61, 7, 33, 150, 2]
 
@@ -168,7 +174,7 @@ class TestQwen4ExpF(unittest.TestCase):
         """Arène de la carte révisée à CHAQUE jeton, sans seuil : des experts changent de place, les tables suivent, et
         les logits restent ceux de ggml-cpu."""
         from lumen_moteur.architectures import qwen4exp_f
-        with mock.patch.dict(os.environ, {"LUMEN_GGML_EXPERTS_CARTE": "0.004"}):
+        with mock.patch.dict(os.environ, {"LUMEN_GGML_EXPERTS_CARTE": "0.004", **PARTAGES}):
             carte = self.ouvrir("ggml-cuda")
         self.assertTrue(carte.adaptative and carte.ram is not None)
         with mock.patch.object(qwen4exp_f, "PERIODE_ADAPTATION", 1), mock.patch.object(qwen4exp_f, "SEUIL_ECHANGE",
@@ -182,7 +188,7 @@ class TestQwen4ExpF(unittest.TestCase):
 
     @unittest.skipUnless("ggml-cuda" in os.environ.get("LUMEN_PARITE", ""), "carte : LUMEN_PARITE=…,ggml-cuda")
     def test_carte(self):
-        with mock.patch.dict(os.environ, {"LUMEN_GGML_EXPERTS_CARTE": "0.004"}):   # une partie des experts
+        with mock.patch.dict(os.environ, {"LUMEN_GGML_EXPERTS_CARTE": "0.004", **PARTAGES}):   # une partie des experts
             carte = self.ouvrir("ggml-cuda")
         self.assertTrue(carte.experts.poids_carte, "aucun expert sur la carte")
         self.assertLess(sum(len(v) for v in carte.experts.choisis.values()), 2 * carte.experts.nombre)
@@ -198,7 +204,7 @@ class TestQwen4ExpF(unittest.TestCase):
         carte ; mêmes logits que ggml-cpu."""
         from lumen_moteur.architectures import qwen4exp_f
         prompt = (PROMPT * 3)[:30]
-        with mock.patch.dict(os.environ, {"LUMEN_GGML_EXPERTS_CARTE": "0.1"}):
+        with mock.patch.dict(os.environ, {"LUMEN_GGML_EXPERTS_CARTE": "0.1", **PARTAGES}):
             carte = self.ouvrir("ggml-cuda", morceau=8)
         self.assertIsNotNone(carte.experts.relais)
         with mock.patch.object(qwen4exp_f, "SEUIL_COUCHE", 4), mock.patch.object(qwen4exp_f, "SEUIL_RELAIS", 4):
@@ -207,6 +213,130 @@ class TestQwen4ExpF(unittest.TestCase):
         for i in range(len(cpu)):
             self.assertGreater(_cosinus(gpu[i], cpu[i]), 0.999, i)
             self.assertEqual(int(np.argmax(gpu[i])), int(np.argmax(cpu[i])), i)
+
+    def directs(self, **reglages):
+        """La carte avec trois experts sur huit dans sa mémoire (et le relais d'une couche, quatre experts)."""
+        with mock.patch.dict(os.environ, {"LUMEN_GGML_EXPERTS_CARTE": "0.028"}):
+            carte = self.ouvrir("ggml-cuda", **reglages)
+        self.assertTrue(carte.directs)
+        self.assertEqual(int(carte.experts.sur_carte().sum()), 3)
+        return carte
+
+    def comparer_au_processeur(self, gpu, prompt=PROMPT, n=6):
+        cpu = self.suite(self.ouvrir("ggml-cpu"), prompt, n=n)
+        for i in range(len(cpu)):
+            self.assertGreater(_cosinus(gpu[i], cpu[i]), 0.999, i)
+            self.assertEqual(int(np.argmax(gpu[i])), int(np.argmax(cpu[i])), i)
+
+    @unittest.skipUnless("ggml-cuda" in os.environ.get("LUMEN_PARITE", ""), "carte : LUMEN_PARITE=…,ggml-cuda")
+    def test_directs(self):
+        carte = self.directs()
+        self.comparer_au_processeur(self.suite(carte, n=6))
+        ordinaire = self.directs(rejouer=False)
+        self.comparer_au_processeur(self.suite(ordinaire, n=6))
+
+    @unittest.skipUnless("ggml-cuda" in os.environ.get("LUMEN_PARITE", ""), "carte : LUMEN_PARITE=…,ggml-cuda")
+    def test_directs_echanges(self):
+        """Des experts changent de côté à CHAQUE jeton : chacun reste rangé une seule fois, et les logits ne bougent
+        pas."""
+        from lumen_moteur.architectures import qwen4exp_f
+        carte = self.directs()
+        attendu = self.suite(carte, n=6)
+        with mock.patch.object(qwen4exp_f, "PERIODE_ADAPTATION", 1), mock.patch.object(qwen4exp_f, "SEUIL_DIRECTS",
+                                                                                      -1.0):
+            gpu = self.suite(carte, n=6)
+        self.assertGreater(carte.experts.echanges, 0)
+        for c in carte.experts.classes:
+            self.assertEqual(len({*c.place.tolist(), c.libre}), c.total + 1, "deux experts à la même place")
+            np.testing.assert_array_equal(c.place[c.occupants], np.arange(c.n_carte))
+        np.testing.assert_allclose(gpu, attendu, atol=1e-3)
+        self.comparer_au_processeur(gpu)
+
+    @unittest.skipUnless("ggml-cuda" in os.environ.get("LUMEN_PARITE", ""), "carte : LUMEN_PARITE=…,ggml-cuda")
+    def test_directs_relais(self):
+        from lumen_moteur.architectures import qwen4exp_f
+        prompt = (PROMPT * 3)[:30]
+        carte = self.directs(morceau=8)
+        with mock.patch.object(qwen4exp_f, "SEUIL_RELAIS_DIRECTS", 4), \
+                mock.patch.object(carte.experts, "charger_relais", wraps=carte.experts.charger_relais) as relais:
+            gpu = self.suite(carte, prompt, n=6)
+        self.assertEqual(relais.call_count, 2, "une fois par couche")
+        self.comparer_au_processeur(gpu, prompt)
+
+    @unittest.skipUnless("ggml-cuda" in os.environ.get("LUMEN_PARITE", ""), "carte : LUMEN_PARITE=…,ggml-cuda")
+    def test_directs_sans_ram(self):
+        """Pas assez de RAM pour la RAM épinglée : les experts sont partagés avec le processeur, comme avant."""
+        from lumen_moteur.architectures import qwen4exp_f
+        with mock.patch.object(qwen4exp_f, "MARGE_DIRECTS", 1e6), \
+                mock.patch.dict(os.environ, {"LUMEN_GGML_EXPERTS_CARTE": "0.028"}):
+            carte = self.ouvrir("ggml-cuda")
+        self.assertFalse(carte.directs)
+        self.comparer_au_processeur(self.suite(carte, n=6))
+
+    @unittest.skipUnless("ggml-cuda" in os.environ.get("LUMEN_PARITE", ""), "carte : LUMEN_PARITE=…,ggml-cuda")
+    def test_directs_ram_refusee(self):
+        """Le système refuse la RAM épinglée une fois (un autre programme de la carte la tient) : nouvel essai ; s'il la
+        refuse toujours, les experts sont partagés avec le processeur."""
+        from lumen_moteur.architectures import qwen4exp_f
+        from lumen_moteur.calcul.ggml.calcul import CalculGgml
+        vrai = CalculGgml._arene_epinglee
+        for refus, directs in ((1, True), (99, False)):
+            reste = [refus]
+
+            def epingler(F, octets):
+                reste[0] -= 1
+                if reste[0] >= 0:
+                    raise MemoryError("RAM épinglée : refus simulé")
+                return vrai(F, octets)
+
+            with mock.patch.object(CalculGgml, "_arene_epinglee", epingler), \
+                    mock.patch.object(qwen4exp_f, "PAUSE_DIRECTS", 0.0), \
+                    mock.patch.dict(os.environ, {"LUMEN_GGML_EXPERTS_CARTE": "0.028"}):
+                carte = self.ouvrir("ggml-cuda")
+            self.assertIs(carte.directs, directs, f"{refus} refus")
+            self.comparer_au_processeur(self.suite(carte, n=3), n=3)
+
+    @unittest.skipUnless("ggml-cuda" in os.environ.get("LUMEN_PARITE", ""), "carte : LUMEN_PARITE=…,ggml-cuda")
+    def test_directs_changer_memoire(self):
+        """La RAM épinglée ne change pas à chaud : « applique » false, Lumen redémarre le moteur."""
+        carte = self.directs()
+        self.assertNotIn("applique", carte.changer_memoire("rapide"))
+        self.assertIs(carte.changer_memoire("econome")["applique"], False)
+
+    @unittest.skipUnless("ggml-cuda" in os.environ.get("LUMEN_PARITE", ""), "carte : LUMEN_PARITE=…,ggml-cuda")
+    def test_operations_fusionnees(self):
+        """Sur la carte : F.noyau et F.somme_ponderee = leurs versions génériques ; F.poids_joints = les matrices
+        appliquées une par une."""
+        from lumen_moteur.architectures import qwen4exp_f as q
+        self.ouvrir("ggml-cuda")                # répartition des poids sur la carte
+        F, h = calcul.charger("ggml-cuda"), np.random.default_rng(7)
+        x = lambda *forme: F.entree_carte(h.normal(size=forme).astype(np.float32))  # noqa: E731
+        for T in (1, 5):
+            logits, portes, flux, porte, y = x(T, 64), x(T, 4, 96), x(T, 4, 96), x(T, 4), x(T, 96)
+            a, b = F.noyau("routeur_softmax", q.routeur_generique)(F, logits, 8), q.routeur_generique(F, logits, 8)
+            np.testing.assert_array_equal(F.vers_numpy(a[0]), F.vers_numpy(b[0]))
+            np.testing.assert_allclose(F.vers_numpy(a[1]), F.vers_numpy(b[1]), rtol=1e-5)
+            for nom, repli, entrees in (("hc_lire", q.hc_lire_generique, (portes, flux)),
+                                        ("hc_ecrire", q.hc_ecrire_generique, (flux, porte, y))):
+                np.testing.assert_allclose(F.vers_numpy(F.noyau(nom, repli)(F, *entrees)),
+                                           F.vers_numpy(repli(F, *entrees)), atol=1e-5, err_msg=f"{nom}, T = {T}")
+            np.testing.assert_allclose(F.vers_numpy(F.somme_ponderee(flux, porte)),
+                                       F.vers_numpy(calcul.interface.InterfaceCalcul.somme_ponderee(F, flux, porte)),
+                                       atol=1e-5)
+
+    @unittest.skipUnless("ggml-cuda" in os.environ.get("LUMEN_PARITE", ""), "carte : LUMEN_PARITE=…,ggml-cuda")
+    def test_poids_joints(self):
+        from lumen_moteur.calcul.ggml.calcul import CalculGgml
+        joints = self.ouvrir("ggml-cuda")
+        self.assertTrue(any(isinstance(cle, tuple) for c in joints.couches for cle in c.p), "aucun poids joint")
+        with mock.patch.object(CalculGgml, "poids_joints", lambda *a: None):
+            separes = self.ouvrir("ggml-cuda")
+        self.assertFalse(any(isinstance(cle, tuple) for c in separes.couches for cle in c.p))
+        # Jeton par jeton : par lots, les produits F16 de la carte (cuBLAS) arrondissent selon la taille des matrices
+        etats = [(arch, arch.etat_neuf()) for arch in (joints, separes)]
+        for jeton in PROMPT:
+            a, b = (np.asarray(arch.avancer([jeton], etat)) for arch, etat in etats)
+            np.testing.assert_array_equal(a, b)
 
 
 if __name__ == "__main__":
