@@ -430,7 +430,8 @@ export function ensureEmulator(emit: Emit = noop): Promise<void> {
       emuProc = spawn(
         emu,
         ['-avd', AVD, '-port', String(EMU_PORT), '-no-boot-anim', '-no-audio', '-netdelay', 'none', '-netspeed', 'full', ...wipe, ...(window ? [] : ['-no-window', '-gpu', 'swiftshader_indirect'])],
-        { detached: true, stdio: ['ignore', log.fd, log.fd], windowsHide: !window, env: { ...process.env, ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk } },
+        // Windows : détaché (DETACHED_PROCESS, sans console), l'émulateur s'éteint ~1,5 s après son lancement
+        { detached: !isWin, stdio: ['ignore', log.fd, log.fd], windowsHide: !window, env: { ...process.env, ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk } },
       )
       emuProc.on('exit', (code) => (emuExit = code ?? -1))
       emuProc.unref()
