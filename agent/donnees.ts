@@ -61,12 +61,29 @@ function enFile<T>(fn: () => Promise<T>): Promise<T> {
   return p
 }
 
+/**
+ * Renommage qui insiste sous Windows : remplacer ou déplacer un fichier y est refusé (EPERM, EACCES, EBUSY) tant qu'un
+ * autre programme le lit (antivirus, indexation, sauvegarde). Il le lâche en général aussitôt : on réessaie ≈ 2 s.
+ */
+const ATTENTES_RENOMMAGE = [10, 25, 50, 100, 200, 400, 600, 600]
+async function renommer(src: string, dest: string) {
+  for (let i = 0; ; i++) {
+    try {
+      return await fs.rename(src, dest)
+    } catch (e) {
+      const refus = /^(EPERM|EACCES|EBUSY)$/.test((e as NodeJS.ErrnoException).code ?? '')
+      if (process.platform !== 'win32' || !refus || i >= ATTENTES_RENOMMAGE.length) throw e
+      await new Promise((r) => setTimeout(r, ATTENTES_RENOMMAGE[i]))
+    }
+  }
+}
+
 async function ecrireAtomique(p: string, data: string) {
   await fs.mkdir(path.dirname(p), { recursive: true, mode: 0o700 })
   const tmp = `${p}.${randomBytes(4).toString('hex')}.tmp`
   try {
     await fs.writeFile(tmp, data, { mode: 0o600 })
-    await fs.rename(tmp, p)
+    await renommer(tmp, p)
   } catch (e) {
     await fs.rm(tmp, { force: true }).catch(() => {})
     throw e
@@ -115,7 +132,7 @@ async function jeter(dossier: string, id: string) {
   const src = fichier(dossier, id)
   const dest = path.join(CORBEILLE, `${path.basename(dossier)}-${id}-${Date.now()}.json`)
   await fs.mkdir(CORBEILLE, { recursive: true, mode: 0o700 })
-  await fs.rename(src, dest).catch((e: NodeJS.ErrnoException) => {
+  await renommer(src, dest).catch((e: NodeJS.ErrnoException) => {
     if (e.code !== 'ENOENT') throw e
   })
 }

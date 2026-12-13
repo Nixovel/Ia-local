@@ -483,19 +483,20 @@ const handler: Connect.NextHandleFunction = async (req, res, next) => {
     // Conversations, projets et réglages copiés sur le disque (agent/donnees.ts → ~/.lumen/donnees)
     if (req.url === '/agent/donnees') {
       if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })
-      return routeDonnees(req, res, send)
+      // await : sans lui, une écriture refusée échappe au catch plus bas et arrête tout le serveur (rejet non géré)
+      return await routeDonnees(req, res, send)
     }
     // Page « VPN » de l'interface (agent/vpn.ts)
     if (req.url === '/agent/vpn' || req.url?.startsWith('/agent/vpn/') || req.url?.startsWith('/agent/vpn?')) {
       if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })
-      return vpnRoute(req, res, send, readBody)
+      return await vpnRoute(req, res, send, readBody)
     }
     // Recherche web et lecture de pages sans compte (agent/web.ts) ; « Voir la page » dans un navigateur sans interface,
     // derrière le mandataire filtrant (agent/navigateur.ts, agent/mandataire.ts)
     if (req.url?.startsWith('/agent/web/')) {
       if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })
-      if (req.url === '/agent/web/view') return routeVoirPage(req, res, send, readBody)
-      return routeWeb(req, res, send, readBody)
+      if (req.url === '/agent/web/view') return await routeVoirPage(req, res, send, readBody)
+      return await routeWeb(req, res, send, readBody)
     }
     if (req.url === '/agent/system' && req.method === 'GET') {
       if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })
