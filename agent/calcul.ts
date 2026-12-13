@@ -411,10 +411,12 @@ async function lancer(py: InfoPython, code: string, o: { delaiS: number; moyen: 
     } catch {
       valeur = null
     }
-    const stderr = Buffer.concat(sorties.err).toString('utf8')
+    // Windows : Python écrit ses fins de ligne en \r\n dans un tube (mode texte) ; le modèle et l'interface lisent du \n
+    const texte = (m: Buffer[]) => (isWin ? Buffer.concat(m).toString('utf8').replace(/\r\n/g, '\n') : Buffer.concat(m).toString('utf8'))
+    const stderr = texte(sorties.err)
     return {
       ...fin,
-      stdout: Buffer.concat(sorties.out).toString('utf8'),
+      stdout: texte(sorties.out),
       // Python sous Linux : RLIMIT_AS dépassé → MemoryError (le programme ne meurt pas forcément, mais c'est la limite)
       stderr,
       valeur,
