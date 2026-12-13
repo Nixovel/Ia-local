@@ -36,9 +36,16 @@ const TOKEN = randomBytes(24).toString('hex')
 const isMac = process.platform === 'darwin'
 const isWin = process.platform === 'win32'
 
+/**
+ * Windows : sortie en UTF-8, ce que lit run(). Sans ce prélude, cmd.exe (dir, echo…) écrit dans la page OEM de la
+ * console (850 en français : « R�pertoire ») et PowerShell envoie de l'ASCII aux programmes qu'il alimente par un tube.
+ * ping, ipconfig… restent dans la page OEM : ils ne suivent pas la console.
+ */
+const UTF8_PS = 'try{[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)}catch{};$OutputEncoding=[Text.UTF8Encoding]::new($false)\n'
+
 /** Shell de l'utilisateur pour run_command : PowerShell sous Windows, le shell de connexion ailleurs. */
 function shellFor(command: string): [string, string[]] {
-  if (isWin) return ['powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command]]
+  if (isWin) return ['powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', UTF8_PS + command]]
   const sh = process.env.SHELL || (isMac ? '/bin/zsh' : '/bin/bash')
   return [sh, ['-lc', command]]
 }
@@ -68,7 +75,8 @@ function run(cmd: string, args: string[], opts: { cwd?: string; timeout?: number
     const child = spawn(cmd, args, {
       cwd: opts.cwd,
       env: (() => {
-        const env: NodeJS.ProcessEnv = { ...process.env, TERM: 'dumb', PAGER: 'cat', GIT_PAGER: 'cat', NO_COLOR: '1' }
+        // Windows : Python écrit dans un tube en cp1252 sans PYTHONIOENCODING (« � » pour « é ») ; un réglage existant prime
+        const env: NodeJS.ProcessEnv = { ...(isWin ? { PYTHONIOENCODING: 'utf-8' } : {}), ...process.env, TERM: 'dumb', PAGER: 'cat', GIT_PAGER: 'cat', NO_COLOR: '1' }
         delete env.FORCE_COLOR // sinon Node avertit que NO_COLOR est ignoré
         return env
       })(),
