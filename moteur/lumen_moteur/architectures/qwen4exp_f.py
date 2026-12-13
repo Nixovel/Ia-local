@@ -21,6 +21,18 @@ Même calcul que modele.py et ses blocs (docs/blocs.md, docs/attention.md), ré�
   où Strata et modele.py départagent par indice).
   MoE : routeur en f32 exact (softmax sur 512, top-10, renormalisé) + expert partagé sous porte σ(w · x).
 
+Experts DIRECTS (experts_directs.py ; mode rapide, carte NVIDIA) : quand toute la RAM qu'il faut est disponible
+(MARGE_DIRECTS Gio laissés au système, au plus PART_DIRECTS de la RAM), les experts hors de la carte vont en RAM
+épinglée, que la carte lit elle-même ; le processeur ne calcule plus rien et un jeton est UN graphe de la carte.
+Qwen4-35B-A3B UD-Q4_K_XL, RTX 5080, 32 Go de RAM (13/12/2026, par le serveur) : 24-26 → 85-90 jetons/s ; 72 avec une
+conversation de 10 000 jetons, 65 avec 20 000. Ce qui compte, dans l'ordre :
+  - aucun aller-retour avec le processeur (40 par jeton avant) ;
+  - le profil d'usage du modèle (profils/) et l'arène adaptative : ≈ 92 % des experts demandés sont sur la carte ;
+  - moins de noyaux lancés (≈ 2 µs chacun) : motifs que ggml-cuda fusionne (F.noyau, F.somme_ponderee), matrices de
+    même entrée jointes en un produit (JOINTS, F.poids_joints) ;
+  - la place des caches KV réservée sur la carte (COPIES_CACHE).
+Sinon (RAM trop juste, mode econome, modèle plus gros que la RAM comme Flash-Next), ExpertsCarte et ExpertsRam :
+
 Experts (lot P4, § 5) : ExpertsCarte, ExpertsRam.
   - Carte : une arène (F.arene « carte ») avec, pour chaque couche, les experts les plus demandés d'après le profil
     d'usage (moteur/profils/<nom>.npy), au plus que la mémoire libre de la carte permet. Lus une fois au chargement,
@@ -82,7 +94,8 @@ Réglages : Plan.memoire « rapide » (la plus grande arène que la carte permet
 MARGE_RAM, au plus PART_RAM de la RAM) ou « econome » (moitié de chacune laissée aux autres programmes) ;
 LUMEN_GGML_EXPERTS_CARTE (Gio) impose la taille de l'arène de la carte (0 : tous les experts sur le processeur),
 LUMEN_GGML_EXPERTS_RAM celle de l'arène en RAM (0 : fichier projeté), LUMEN_GGML_ANTICIPES le nombre d'experts lus
-d'avance par couche (0 : aucun), LUMEN_GGML_CARTE_ADAPTATIVE=0 fige l'arène de la carte.
+d'avance par couche (0 : aucun), LUMEN_GGML_CARTE_ADAPTATIVE=0 fige l'arène de la carte,
+LUMEN_GGML_EXPERTS_DIRECTS=0 coupe les experts directs.
 """
 from __future__ import annotations
 
@@ -100,6 +113,7 @@ from ..catalogue import ModeleNonPrisEnCharge
 from ..quants import decoder
 from . import EtatCouches, Plan, rejeu_ggml_permis
 from . import qwen35
+from .experts_directs import ExpertsDirects
 from .qwen35 import Qwen35, _court, entree_porte_generique, gdn_generique
 
 ARCH = "qwen4exp"
@@ -145,6 +159,23 @@ PERIODE_ADAPTATION = 8                # jetons de génération entre deux révis
 ECHANGES_MAX = 16                     # experts échangés au plus par révision (≈ 2 Mio chacun, copiés vers la carte)
 SEUIL_ECHANGE = 0.03                  # gain de score minimal d'un échange (demandes par jeton)
 PART_PROFIL = 0.25                    # poids du profil d'usage dans le score (le reste : usage récent)
+VAR_DIRECTS = "LUMEN_GGML_EXPERTS_DIRECTS"   # 0 : jamais d'experts en RAM épinglée lus par la carte (experts_directs.py)
+MARGE_DIRECTS = 3.0                   # Gio de RAM disponible laissés au système à côté de la RAM épinglée
+PART_DIRECTS = 0.5                    # RAM épinglée : au plus cette part de la RAM totale (limite de Windows)
+CACHE_COMPRIS = 0.3                   # Gio de caches KV déjà comptés dans MARGE_RAPIDE (conversation de ≈ 12 000 jetons)
+COPIES_CACHE = 2                      # place des caches KV d'une conversation pleine, en plus : la conversation en cours
+                                      # et son instantané (en RAM, la carte les relirait à chaque jeton)
+PAUSE_DIRECTS = 2.0                   # secondes avant un dernier essai, si le système refuse la RAM épinglée
+LOT_DIRECTS = 8                       # jetons par passe hors du relais (MMVQ_MAX_BATCH_SIZE de ggml-cuda)
+SEUIL_RELAIS_DIRECTS = 32             # au-delà de ce nombre de jetons, prompt lu couche par couche par le relais
+ECHANGES_DIRECTS = 64                 # échanges au plus par révision (tous les PERIODE_ADAPTATION jetons)
+ECHANGES_PROMPT = 512                 # et après un prompt : ses experts annoncent ceux de la réponse
+SEUIL_DIRECTS = 0.02                  # gain de score minimal d'un échange (demandes par jeton)
+DEMI_VIE_DIRECTS = 128                # jetons : demi-vie de l'usage récent
+JETONS_PROFIL = 64                    # le profil d'usage pèse autant que ce nombre de jetons récents
+                                      # (ces cinq réglages : les moins chers de 162 essayés en simulation, sur les choix
+                                      # du routeur de 23 conversations de Qwen4-35B-A3B, 13/12/2026 ; 28 experts lus
+                                      # en RAM par jeton sur 320, contre 142 sans profil et avec les réglages d'avant)
 _DENSES = {"hc_attn_norm.weight", "hc_ffn_norm.weight", "ffn_gate_inp.weight", "ffn_gate_inp_shexp.weight",
            "ssm_a", "ssm_conv1d.weight", "ssm_dt.bias", "ssm_norm.weight", "attn_q_norm.weight", "attn_k_norm.weight",
            "indexer.q_proj.weight", "indexer.k_proj.weight", "indexer.q_norm.weight", "indexer.k_norm.weight",
@@ -172,6 +203,33 @@ def dimensions(meta: dict) -> qwen35.Dimensions:
         return qwen35.dimensions(_vers_qwen35(meta))
     except ModeleNonPrisEnCharge as e:
         raise ModeleNonPrisEnCharge(str(e).replace("qwen35 :", "qwen4exp :").replace("qwen35.", f"{ARCH}.")) from None
+
+
+def routeur_generique(F, logits, k: int):
+    """Routeur (contrat de F.noyau("routeur_softmax")) : les k plus fortes probabilités de softmax(logits (T, E)),
+    renormalisées → (ids (T, k) i32, poids (T, k))."""
+    probs = F.softmax(logits)
+    ids = F.top_k(probs, k)
+    w = F.gather(probs, ids)
+    return ids, F.div(w, F.reshape(F.sum(w), (F.forme(logits)[0], 1)))
+
+
+def hc_lire_generique(F, portes, flux):
+    """Lecture des hyper-connexions (F.noyau("hc_lire")) : moyenne sur HC de σ(portes) · flux, (T, HC, D) → (T, D)."""
+    return F.mean(F.mul(F.sigmoid(portes), flux), axe=1)
+
+
+def hc_ecrire_generique(F, flux, porte, y):
+    """Écriture des hyper-connexions (F.noyau("hc_ecrire")) : flux (T, HC, D) + 2σ(porte (T, HC) / HC) · y (T, D)."""
+    T, hc, D = F.forme(flux)
+    inj = F.scale(F.sigmoid(F.scale(porte, 1.0 / hc)), 2.0)
+    return F.add(flux, F.mul(F.repeat(F.reshape(y, (T, 1, D)), hc, 1), F.reshape(inj, (T, hc, 1))))
+
+
+# Matrices d'une couche qui lisent la même entrée, dans l'ordre où leurs sorties se suivent : un seul produit si le
+# backend sait les joindre (F.poids_joints)
+JOINTS = (("attn_qkv", "attn_gate", "ssm_alpha", "ssm_beta"), ("attn_q", "attn_k", "attn_v"),
+          ("hc_attn_down", "hc_attn_inject"), ("hc_ffn_down", "hc_ffn_inject"), ("ffn_gate_inp", "ffn_gate_inp_shexp"))
 
 
 def _haut(n: int, a: int) -> int:
@@ -757,6 +815,9 @@ class Qwen4ExpF(Qwen35):
         self._profil_jeton = None
         self._par_couche = False                 # pendant _passe_par_couche : pas de rappel hôte (fichier projeté)
         self._relais = None                      # (couche, poids du relais) pendant un long prompt
+        self.directs = False                     # experts : ExpertsDirects (tout sur la carte) au lieu d'ExpertsCarte
+        self._choix: list | None = None          # experts directs : choix du routeur de la passe, pour l'usage
+        self._rangs: dict = {}                   # (T, k) → rangs 0 … T·k − 1 sur la carte
 
     # ---------- chargement
 
@@ -800,23 +861,32 @@ class Qwen4ExpF(Qwen35):
         self.vocabulaire = F.forme(self.emb)[0]
         self.sortie = F.poids(gguf, "output.weight") if "output.weight" in gguf.tenseurs else self.emb
         self.norme_hc_sortie = F.reshape(F.poids(gguf, "output_hc_norm.weight", dense=True), (self.hc, d.plongement))
-        self.hc_sortie = (F.poids(gguf, "output_hc_down.weight"), F.poids(gguf, "output_hc_up.weight"))
+        self.hc_sortie = {c: F.poids(gguf, f"output_hc_{c}.weight") for c in ("down", "up")}
         entree = getattr(F, "entree_carte", F.entree)
         self.couches = []
         for l in range(d.couches):
             b, gdn = f"blk.{l}.", d.est_gdn(l)
-            p = {}
+            p, joints = {}, set()
+            for groupe in JOINTS if getattr(F, "poids_joints", None) is not None else ():
+                noms = [f"{b}{c}.weight" for c in groupe]
+                if any(f"{c}.weight" in _DENSES and gguf.tenseurs[nom].nom_type != "F32"
+                       for c, nom in zip(groupe, noms) if nom in gguf.tenseurs):
+                    continue                                             # (poids à décoder en f32 : routeur)
+                w = F.poids_joints(gguf, noms)
+                if w is not None:
+                    p[groupe] = w, [int(np.prod(gguf.tenseurs[nom].dims[1:])) for nom in noms]
+                    joints.update(noms)
             for nom in gguf.tenseurs:
                 if not nom.startswith(b) or any(f".{e}." in nom for e in _EXPERTS):
                     continue
                 cle = nom[len(b):]
-                if cle == "ple_conv1d.weight":
+                if cle == "ple_conv1d.weight" or nom in joints:
                     continue
                 p[_court(cle)] = F.poids(gguf, nom, dense=cle in _DENSES)
             for cle in ("hc_attn_norm", "hc_ffn_norm", "ple_norm_key", "ple_norm_query", "ple_norm_conv"):
                 if cle in p:
                     p[cle] = F.reshape(p[cle], (self.hc, d.plongement))
-            if gdn != ("attn_qkv" in p):
+            if gdn != (f"{b}attn_qkv.weight" in gguf.tenseurs):
                 raise ModeleNonPrisEnCharge(f"qwen4exp : couche {l} de type inattendu")
             if l in self.couches_ple:
                 t = gguf.tenseurs[f"{b}ple_conv1d.weight"]
@@ -834,14 +904,21 @@ class Qwen4ExpF(Qwen35):
                      + (f" ({rep.explication()})" if rep is not None else ""))
         # Experts
         profil = self._profil()
-        self.experts = ExpertsCarte(F, gguf, range(d.couches), self._budget_experts(), profil, self.journal)
+        directs = self._experts_directs(gguf, profil)
+        self.directs = directs is not None
+        self.experts = directs or ExpertsCarte(F, gguf, range(d.couches), self._budget_experts(), profil, self.journal)
         self.budget_experts_gio = round(self.experts.octets_arene / GIO, 2)
         self._profil_jeton = None                    # profil en demandes par jeton (score de l'arène adaptative)
         if profil is not None and np.shape(profil) == (d.couches, self.experts.nombre):
             p = np.asarray(profil, dtype=np.float64)
             self._profil_jeton = p / np.maximum(p.sum(axis=1, keepdims=True), 1.0) * self.k
         self.ram = None
-        if getattr(F, "rappel_hote", None) is not None and str(getattr(F, "nom", "")).startswith("ggml"):
+        if self.directs:
+            self.budget_ram_gio = round(directs.besoin() / GIO, 2)
+            self.adaptative = os.environ.get(VAR_ADAPTATIVE, "").strip().lower() not in ("0", "non", "faux", "false", "no")
+            self._usage = np.zeros((d.couches, directs.nombre))     # demandes récentes, qui s'oublient
+            self._jetons_usage = 0.0                                # et sur combien de jetons
+        elif getattr(F, "rappel_hote", None) is not None and str(getattr(F, "nom", "")).startswith("ggml"):
             budget = self._budget_ram()
             self.adaptative = (self.experts.arene is not None and os.environ.get(VAR_ADAPTATIVE, "").strip().lower()
                                not in ("0", "non", "faux", "false", "no"))
@@ -855,7 +932,7 @@ class Qwen4ExpF(Qwen35):
             if self.ram is not None and self.ram.cache is not None:
                 self.budget_ram_gio = round(self.ram.cache.octets_arene / GIO, 2)
             self.experts.etage_ram = self.ram
-        self.prechargeur = Prechargeur(self.experts.matrices, self.experts.nombre)
+        self.prechargeur = None if self.directs else Prechargeur(self.experts.matrices, self.experts.nombre)
         self._etape_rejouee = F.rejouable(self._etape)
         self._etape_verif_rejouee = None
         self.rejouer = str(getattr(F, "nom", "")).startswith("ggml") and rejeu_ggml_permis()
@@ -871,6 +948,53 @@ class Qwen4ExpF(Qwen35):
             return np.load(p) if p.exists() else None
         except (OSError, ValueError, ImportError):
             return None
+
+    def _experts_directs(self, gguf, profil) -> ExpertsDirects | None:
+        """Les experts calculés tout entiers par la carte (experts_directs.py), si elle est là, si ses fonctions y sont
+        (F-ggml) et si toute la RAM qu'il faut est disponible ; None : ExpertsCarte et ExpertsRam, comme avant."""
+        F = self.F
+        if (not getattr(F, "sur_carte", False) or getattr(F, "lire_fiches", None) is None
+                or self.plan.memoire == "econome"
+                or os.environ.get(VAR_DIRECTS, "").strip().lower() in ("0", "non", "faux", "false", "no")):
+            return None
+        score = None if profil is None or np.shape(profil) != (self.dim.couches, self._nombre_experts(gguf)) else profil
+        from ..placement import _ram, _systeme
+        totale, _, disponible = _ram(_systeme())
+        permis, budget = min(disponible - MARGE_DIRECTS * GIO, PART_DIRECTS * totale), self._budget_experts()
+        caches = max(0, int(COPIES_CACHE * self._octets_caches(self.capacite_max) - CACHE_COMPRIS * GIO))
+        if os.environ.get(VAR_EXPERTS, "").strip():             # arène imposée : telle quelle
+            caches = 0
+        # Moins de place aux caches (donc plus d'experts sur la carte, et moins de RAM épinglée) si la RAM manque ou si le
+        # système la refuse : un autre programme de la carte peut en tenir une part, parfois pour un instant seulement
+        reserves, raison, refuse = sorted({caches, caches // 2, 0}, reverse=True), "", False
+        for reserve in reserves + [None]:
+            if reserve is None:
+                if not refuse:
+                    break
+                time.sleep(PAUSE_DIRECTS)
+            directs = ExpertsDirects(F, gguf, range(self.dim.couches), budget - (reserve or 0), score, self.journal)
+            besoin = directs.besoin()
+            if besoin > permis or directs.octets_relais >= budget - (reserve or 0):
+                raison = f"{besoin / GIO:.1f} Gio de RAM à réserver pour {max(0, permis) / GIO:.1f} permis"
+                continue
+            try:
+                directs.charger()
+                return directs
+            except MemoryError as e:
+                raison, refuse = f"{besoin / GIO:.1f} Gio demandés, {e}", True
+                self.journal(f"experts lus par la carte : {raison}")
+        self.journal(f"experts lus par la carte : impossible ({raison}) ; experts partagés avec le processeur")
+        return None
+
+    def _octets_caches(self, positions: int) -> int:
+        """Octets des caches (K, V, clés de l'indexeur) d'une conversation de `positions` jetons (voir _reserver)."""
+        d, par_valeur = self.dim, {"f32": 4.0, "f16": 2.0, "q8_0": 34 / 32}[self.plan.type_kv]
+        ligne = d.tetes_kv * (d.dim_tete + d.dim_valeur) * par_valeur + 4 * self.dim_idx * (1 + 1 / BLOC)
+        return int(positions * ligne * sum(not d.est_gdn(l) for l in range(d.couches)))
+
+    @staticmethod
+    def _nombre_experts(gguf) -> int:
+        return int(gguf.tenseurs["blk.0.ffn_gate_exps.weight"].dims[2])
 
     def _anticipes(self) -> int:
         env = os.environ.get(VAR_ANTICIPES, "").strip()
@@ -916,6 +1040,7 @@ class Qwen4ExpF(Qwen35):
         if callable(liberer):
             liberer()
         self._etape_rejouee = None
+        self._choix, self._rangs = None, {}
         if self.experts is not None:
             self.experts.fermer()
             self.experts = None
@@ -932,13 +1057,16 @@ class Qwen4ExpF(Qwen35):
 
     def changer_memoire(self, memoire: str) -> dict:
         """Instantanés de conversation (4 ou 2) et taille de l'arène en RAM (sauf LUMEN_GGML_EXPERTS_RAM) ; l'arène de
-        la carte garde sa taille jusqu'au prochain chargement."""
+        la carte garde sa taille jusqu'au prochain chargement. Experts directs : leur RAM épinglée ne change pas à
+        chaud ; « applique » : false le dit à Lumen, qui redémarre alors le moteur dans le nouveau mode."""
         if memoire not in ("rapide", "econome"):
             raise ValueError(f"mémoire « {memoire} » inconnue (rapide, econome)")
         ancien = self.plan.memoire
         self.plan.memoire = memoire
         self.instantanes = 2 if memoire == "econome" else 4
         sortie = {"memoire": memoire, "pris_en_compte": True, "budget_experts_gio": self.budget_experts_gio}
+        if self.directs and memoire != ancien:
+            sortie.update(pris_en_compte=False, applique=False)
         ram = self.ram
         if ram is not None and ram.cache is not None and memoire != ancien and not os.environ.get(VAR_RAM, "").strip():
             budget = max(self._budget_ram(), int(MIN_RAM * GIO))
@@ -1046,24 +1174,41 @@ class Qwen4ExpF(Qwen35):
 
     # ---------- blocs
 
-    def _melange(self, R, norme, down, up, inject=None):
-        """Lecture des HC flux (blocs/hyper.py hc_mix) : (xin (T, D), inj (T, HC) ou None)."""
+    def _lins(self, x, p: dict, *cles) -> list:
+        """[F.lin(x, p[c]) pour c dans cles], par un seul produit quand ces matrices sont jointes (JOINTS)."""
+        F = self.F
+        if cles not in p:
+            return [F.lin(x, p[c]) for c in cles]
+        (w, tailles), a, sorties = p[cles], 0, []
+        y, ranger = F.lin(x, w), F.noyau("ranger", F.contigu)
+        for n in tailles:
+            sorties.append(ranger(F.vue(y, 1, a, a + n)))
+            a += n
+        return sorties
+
+    def _routeur(self, x, p: dict) -> tuple:
+        """(logits du routeur (T, experts), porte de l'expert partagé (T, 1) avant σ)."""
+        F = self.F
+        cles = ("ffn_gate_inp", "ffn_gate_inp_shexp")
+        if cles in p:
+            return tuple(self._lins(x, p, *cles))
+        return (F.lin(x, p[cles[0]]),                                   # (poids f32 exacts)
+                F.reshape(F.sum(F.mul(x, p[cles[1]])), (F.forme(x)[0], 1)))
+
+    def _melange(self, R, norme, p: dict, down, up, inject=None):
+        """Lecture des HC flux (blocs/hyper.py hc_mix) : (xin (T, D), porte d'écriture (T, HC) avant σ, ou None)."""
         F, d, hc = self.F, self.dim, self.hc
         T = F.forme(R)[0]
         X = F.rms_norm(R, norme, eps=EPS_HC)
         x = F.reshape(X, (T, hc * d.plongement))
-        lo = F.silu(F.scale(F.lin(x, down), 1.0 / hc))
-        gt = F.sigmoid(F.reshape(F.lin(lo, up), (T, hc, d.plongement)))
-        xin = F.mean(F.mul(gt, X), axe=1)
-        inj = None if inject is None else F.scale(F.sigmoid(F.scale(F.lin(x, inject), 1.0 / hc)), 2.0)
-        return xin, inj
+        bas, porte = self._lins(x, p, down, inject) if inject is not None else (F.lin(x, p[down]), None)
+        lo = F.silu(F.scale(bas, 1.0 / hc))
+        xin = F.noyau("hc_lire", hc_lire_generique)(F, F.reshape(F.lin(lo, p[up]), (T, hc, d.plongement)), X)
+        return xin, porte
 
     def _combiner(self, R, inj, y):
-        """R_c ← R_c + inj_c · y."""
-        F, d, hc = self.F, self.dim, self.hc
-        T = F.forme(R)[0]
-        Y = F.repeat(F.reshape(y, (T, 1, d.plongement)), hc, 1)
-        return F.add(R, F.mul(Y, F.reshape(inj, (T, hc, 1))))
+        """R_c ← R_c + 2σ(inj_c / HC) · y."""
+        return self.F.noyau("hc_ecrire", hc_ecrire_generique)(self.F, R, inj, y)
 
     def _ple(self, R, p: dict, e, hist):
         """R + G + C (blocs/ple.py) ; e (T, 2560) : les 16 lignes de chaque jeton ; hist (9, 10 240). Rend (R, hist)."""
@@ -1094,7 +1239,7 @@ class Qwen4ExpF(Qwen35):
     def _gdn4(self, xin, p: dict, conv, S):
         F = self.F
         coeur = F.noyau("gdn_qwen35", gdn_generique)
-        qkv, z, a, b = (F.lin(xin, p[c]) for c in ("attn_qkv", "attn_gate", "ssm_alpha", "ssm_beta"))
+        qkv, z, a, b = self._lins(xin, p, "attn_qkv", "attn_gate", "ssm_alpha", "ssm_beta")
         y, conv, S = coeur(F, qkv, z, a, b, conv, S, p, dim=self.dim, appariement=self.appariement,
                            porte=self.porte_gdn)
         return F.lin(y, p["ssm_out"]), conv, S
@@ -1114,7 +1259,7 @@ class Qwen4ExpF(Qwen35):
         F, d = self.F, self.dim
         T = F.forme(xin)[0]
         H, Hkv, D, Dv = d.tetes, d.tetes_kv, d.dim_tete, d.dim_valeur
-        qg, k, v = F.lin(xin, p["attn_q"]), F.lin(xin, p["attn_k"]), F.lin(xin, p["attn_v"])
+        qg, k, v = self._lins(xin, p, "attn_q", "attn_k", "attn_v")
         q, porte, k, v = entree_porte_generique(F, qg, k, v, p["attn_q_norm"], p["attn_k_norm"], pos["rope"], c["K"],
                                                 H=H, Hkv=Hkv, D=D, Dv=Dv, eps=d.eps, dims=d.dims_rope,
                                                 base=d.base_rope, sections=d.sections)
@@ -1175,13 +1320,19 @@ class Qwen4ExpF(Qwen35):
         F = self.F
         T = F.forme(x)[0]
         k = self.k
-        probs = F.softmax(F.lin(x, p["ffn_gate_inp"]))                  # routeur en f32 exact (poids décodés)
-        ids = F.top_k(probs, k)
-        w = F.gather(probs, ids)
-        w = F.div(w, F.reshape(F.sum(w), (T, 1)))
+        choix, porte = self._routeur(x, p)
+        ids, w = F.noyau("routeur_softmax", routeur_generique)(F, choix, k)
         ex = self.experts
-        cpu = ex.poids_cpu[l]
         relais = getattr(self, "_relais", None)
+        if self.directs:
+            if self._choix is not None:
+                self._choix.append((l, ids))
+            if relais is not None and relais[0] == l:
+                y = F.moe(x, relais[1], ids, w)
+            else:                                                       # fiches recopiées, puis calculées par la carte
+                y = F.moe(x, ex.poids(l, F.reshape(ids, (T * k,))), self._rangs_fiches(T, k), w)
+            return self._avec_partage(x, p, y, porte)
+        cpu = ex.poids_cpu[l]
         ram = self.ram
         if ram is not None and (self._par_couche or not ram.accepte(T, k)):
             ram = None
@@ -1190,8 +1341,8 @@ class Qwen4ExpF(Qwen35):
         elif ram is not None:                                           # génération : rappel hôte (ExpertsRam)
             entrees = [ids]
             if ram.anticipes and ram.cache is not None and l + 1 < len(self.couches):
-                suivante = self.couches[l + 1].p["ffn_gate_inp"]        # routeur de l + 1 sur l'entrée de l
-                entrees.append(F.top_k(F.lin(x, suivante), min(CANDIDATS_ANTICIPES, ex.nombre)))
+                suivant, _ = self._routeur(x, self.couches[l + 1].p)    # routeur de l + 1 sur l'entrée de l
+                entrees.append(F.top_k(suivant, min(CANDIDATS_ANTICIPES, ex.nombre)))
             places = F.rappel_hote(ram.rappels[l], entrees, (T, k), "i32")
             if l in ex.poids_carte:
                 plat = F.reshape(ids, (T * k,))
@@ -1210,9 +1361,19 @@ class Qwen4ExpF(Qwen35):
             y = F.add(y, F.moe(x, cpu, pp, F.sub(w, wc)))                # le processeur fait sa part)
         else:
             y = F.moe(x, cpu, ids, w)
-        porte = F.sigmoid(F.reshape(F.sum(F.mul(x, p["ffn_gate_inp_shexp"])), (T, 1)))
+        return self._avec_partage(x, p, y, porte)
+
+    def _rangs_fiches(self, T: int, k: int):
+        r = self._rangs.get((T, k))
+        if r is None:
+            r = self._rangs[(T, k)] = self.F.entree_carte(np.arange(T * k, dtype=np.int32).reshape(T, k))
+        return r
+
+    def _avec_partage(self, x, p: dict, y, porte):
+        """y (experts routés) + l'expert partagé sous sa porte (T, 1)."""
+        F = self.F
         f = F.swiglu(F.lin(x, p["ffn_gate_shexp"]), F.lin(x, p["ffn_up_shexp"]))
-        return F.add(y, F.mul(F.lin(f, p["ffn_down_shexp"]), porte))
+        return F.add(y, F.mul(F.lin(f, p["ffn_down_shexp"]), F.sigmoid(porte)))
 
     def _couche(self, l: int, R, c: dict, pos: dict, e, hist, Tk, sur_place: bool):
         """Une couche (voir l'en-tête du module). Rend (R, hist) ; met à jour c (états GDN : sur place dans un graphe
@@ -1222,7 +1383,7 @@ class Qwen4ExpF(Qwen35):
         if l in self.couches_ple:
             R, hist_n = self._ple(R, p, e, hist)
             hist = self._ecrire_sur_place(hist, hist_n) if sur_place else hist_n
-        xin, inj = self._melange(R, p["hc_attn_norm"], p["hc_attn_down"], p["hc_attn_up"], p["hc_attn_inject"])
+        xin, inj = self._melange(R, p["hc_attn_norm"], p, "hc_attn_down", "hc_attn_up", "hc_attn_inject")
         if couche.gdn:
             y, conv, S = self._gdn4(xin, p, c["conv"], c["S"])
             if sur_place:
@@ -1232,11 +1393,11 @@ class Qwen4ExpF(Qwen35):
         else:
             y = self._qsa(l, xin, p, c, pos, Tk)
         R = self._combiner(R, inj, y)
-        xin, inj = self._melange(R, p["hc_ffn_norm"], p["hc_ffn_down"], p["hc_ffn_up"], p["hc_ffn_inject"])
+        xin, inj = self._melange(R, p["hc_ffn_norm"], p, "hc_ffn_down", "hc_ffn_up", "hc_ffn_inject")
         return self._combiner(R, inj, self._moe(l, xin, p)), hist
 
     def _tete(self, R):
-        x, _ = self._melange(R, self.norme_hc_sortie, *self.hc_sortie)
+        x, _ = self._melange(R, self.norme_hc_sortie, self.hc_sortie, "down", "up")
         return self.F.lin(x, self.sortie)
 
     def _plan_rope(self, etat: EtatCouches, T: int, images=None) -> tuple[np.ndarray | None, list]:
@@ -1313,8 +1474,12 @@ class Qwen4ExpF(Qwen35):
             sortie = self._passe(ids, etat, tous_les_logits, True, images)
             self._apres_jeton()
             return sortie
-        par_couche = len(ids) > SEUIL_COUCHE and getattr(self, "prechargeur", None) is not None
-        pas = GROUPE_COUCHE if par_couche else self.morceau
+        if self.directs:
+            par_couche, morceau = len(ids) > SEUIL_RELAIS_DIRECTS, LOT_DIRECTS
+            self._choix = []
+        else:
+            par_couche, morceau = len(ids) > SEUIL_COUCHE and getattr(self, "prechargeur", None) is not None, self.morceau
+        pas = GROUPE_COUCHE if par_couche else morceau
         sorties = []
         for a in range(0, len(ids), pas):
             dernier = a + pas >= len(ids)
@@ -1322,6 +1487,8 @@ class Qwen4ExpF(Qwen35):
             logits = passe(ids[a:a + pas], etat, tous_les_logits, dernier, images)
             if logits is not None:
                 sorties.append(logits)
+        if self.directs:
+            self._apres_prompt()
         if self.ram is not None:
             self.ram.verifier()
         return sorties[0] if len(sorties) == 1 else np.concatenate(sorties)
@@ -1349,15 +1516,18 @@ class Qwen4ExpF(Qwen35):
         R = [F.contigu(F.vue(R0, 0, a, b)) for a, b in bornes]
         hist = etat.extra.get("ple_hist")
         pre, ex = self.prechargeur, self.experts
-        relais = T >= SEUIL_RELAIS and ex is not None and ex.relais is not None
+        directs = self.directs
+        relais = not directs and T >= SEUIL_RELAIS and ex is not None and ex.relais is not None
         hote = np.empty(ex.octets_hote_relais, np.uint8) if relais else None
         futurs = pre.lire_vers(0, hote, ex.relais_hote[0]) if relais else []
-        if not relais:
+        if not relais and not directs:
             pre.lancer(0)
         try:
             self._par_couche = True
             for l, c in enumerate(etat.couches):
-                if relais:                      # couche l : de la RAM au relais de la carte ; couche l + 1 : lue
+                if directs:                     # couche l : recopiée par la carte, après les calculs déjà lancés
+                    self._relais = (l, ex.charger_relais(l))
+                elif relais:                    # couche l : de la RAM au relais de la carte ; couche l + 1 : lue
                     for f in futurs:            # dans la RAM pendant le calcul de la couche l
                         f.result()
                     ex.envoyer_relais(l, hote)
@@ -1377,7 +1547,8 @@ class Qwen4ExpF(Qwen35):
                     f.result()
                 except Exception:               # noqa: BLE001 (l'erreur d'origine, s'il y en a une, remonte déjà)
                     pass
-            pre.oublier()
+            if pre is not None:
+                pre.oublier()
         if hist is not None:
             etat.extra["ple_hist"] = hist
         etat.longueur += T
@@ -1441,8 +1612,8 @@ class Qwen4ExpF(Qwen35):
         pos, clairseme = self._positions(p0, 1, ext, p0 - p0 % BLOC)
         cles = [("conv", "S") if couche.gdn else ("K", "V", "kb", "Kb") for couche in self.couches]
         etats = [c[a] for c, ab in zip(etat.couches, cles) for a in ab]
-        logits, etats, hist = self._etape_rejouee(F.entree(np.array([i], dtype=np.int32)), e, pos, etats,
-                                                  etat.extra.get("ple_hist"), clairseme)
+        logits, etats, hist, choix = self._etape_rejouee(F.entree(np.array([i], dtype=np.int32)), e, pos, etats,
+                                                         etat.extra.get("ple_hist"), clairseme)
         self.chauffe = bool(getattr(self._etape_rejouee, "chauffe", False))
         it = iter(etats)
         for c, ab in zip(etat.couches, cles):
@@ -1453,12 +1624,47 @@ class Qwen4ExpF(Qwen35):
         etat.longueur += 1
         etat.ids.append(i)
         sortie = F.vers_numpy(logits)
+        if choix is not None:
+            self._noter_usage(F.vers_numpy(choix)[:, None, :])
         self._apres_jeton()
         return sortie
+
+    def _noter_usage(self, choix: np.ndarray) -> None:
+        """Experts directs : les choix (couches, T, k) du routeur entrent dans l'usage récent."""
+        oubli = 0.5 ** (1.0 / DEMI_VIE_DIRECTS)
+        T = choix.shape[1]
+        poids = oubli ** np.arange(T - 1, -1, -1, dtype=np.float64)
+        self._usage *= oubli ** T
+        self._jetons_usage = self._jetons_usage * oubli ** T + float(poids.sum())
+        np.add.at(self._usage, (np.arange(len(choix))[:, None, None], choix), poids[None, :, None])
+
+    def _score_directs(self) -> np.ndarray:
+        """Demandes attendues de chaque expert par jeton : l'usage récent, et le profil (à défaut, un usage égal) pour
+        JETONS_PROFIL jetons."""
+        a_priori = self.k / self.experts.nombre if self._profil_jeton is None else self._profil_jeton
+        return (self._usage + JETONS_PROFIL * a_priori) / (self._jetons_usage + JETONS_PROFIL)
+
+    def _apres_prompt(self) -> None:
+        """Experts directs, après un prompt : son usage, et l'arène de la carte révisée d'un coup."""
+        F, choix, self._choix = self.F, self._choix, None
+        if not choix:
+            return
+        F.calculer(*(i for _, i in choix))
+        par_couche: list[list] = [[] for _ in self.couches]         # les morceaux d'une couche, dans l'ordre du prompt
+        for l, i in choix:
+            par_couche[l].append(F.vers_numpy(i))
+        self._noter_usage(np.stack([np.concatenate(m) for m in par_couche]))
+        if self.adaptative:
+            self.experts.adapter(self._score_directs(), ECHANGES_PROMPT, SEUIL_DIRECTS)
 
     def _apres_jeton(self) -> None:
         """Après le calcul d'un jeton de génération : erreur d'un rappel hôte, puis (tous les PERIODE_ADAPTATION jetons)
         révision de l'arène de la carte (voir l'en-tête du module)."""
+        if self.directs:
+            self._jetons_generes += 1
+            if self.adaptative and self._jetons_generes % PERIODE_ADAPTATION == 0:
+                self.experts.adapter(self._score_directs(), ECHANGES_DIRECTS, SEUIL_DIRECTS)
+            return
         ram = self.ram
         if ram is None:
             return
@@ -1472,7 +1678,7 @@ class Qwen4ExpF(Qwen35):
 
     def _etape(self, ids, e, pos: dict, etats: list, hist, clairseme: bool):
         """Un jeton en pur graphe pour F.rejouable : états et caches écrits sur place (mêmes adresses d'un appel à
-        l'autre). Rend (logits (1, V), états, historique PLE)."""
+        l'autre). Rend (logits (1, V), états, historique PLE, choix du routeur (couches, k) ou None)."""
         d, hc = self.dim, self.hc
         F = self.F
         etats = list(etats)
@@ -1480,13 +1686,15 @@ class Qwen4ExpF(Qwen35):
         x0 = F.get_rows(self.emb, ids)
         R = F.repeat(F.reshape(x0, (1, 1, d.plongement)), hc, 1)
         j = 0
+        self._choix = [] if self.directs else None
         for l, couche in enumerate(self.couches):
             noms = ("conv", "S") if couche.gdn else ("K", "V", "kb", "Kb")
             c = dict(zip(noms, etats[j:j + len(noms)]))
             R, hist = self._couche(l, R, c, pos, e, hist, None, True)
             etats[j:j + len(noms)] = [c[a] for a in noms]
             j += len(noms)
-        return self._tete(R), etats, hist
+        choix, self._choix = self._choix, None
+        return self._tete(R), etats, hist, (F.concat([i for _, i in choix], 0) if choix else None)
 
 
 __all__ = ["ExpertsCarte", "Qwen4ExpF", "TableNgram", "dimensions"]

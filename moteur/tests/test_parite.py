@@ -395,6 +395,9 @@ def _cas() -> list[Cas]:
     c.append(Cas("delta_a_porte", "entrelace", _gdn_entrees(), lambda F, E: _gdn(F, E, appariement="entrelace")))
     c.append(Cas("delta_a_porte", "porte par canal", _gdn_entrees(par_canal=True), lambda F, E: _gdn(F, E)))
     # MoE
+    for T in (1, 5):
+        c.append(Cas("somme_ponderee", f"T={T}", lambda r, T=T: {"y": _f(r, T, 4, 96), "w": _f(r, T, 4)},
+                     lambda F, E: F.somme_ponderee(_e(F, E["y"]), _e(F, E["w"]))))
     c.append(Cas("moe", "silu, Q8_0 / Q5_0", _experts_entrees(), lambda F, E: _moe(F, E), "poids", ("Q8_0", "Q5_0")))
     c.append(Cas("moe", "gelu, IQ4_NL / Q4_1", _experts_entrees("IQ4_NL", "Q4_1"),
                  lambda F, E: _moe(F, E, activation="gelu"), "poids", ("IQ4_NL", "Q4_1")))

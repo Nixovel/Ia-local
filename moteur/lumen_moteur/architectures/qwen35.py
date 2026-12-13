@@ -321,8 +321,10 @@ def gdn_generique(F, qkv, z, a, b, conv, S, p: dict, *, dim: Dimensions, apparie
     u = F.silu(u)
     nk = Hk * Dk
 
+    ranger = F.noyau("ranger", F.contigu)                  # (contigu, sans copie quand la vue l'est déjà)
+
     def tetes(debut: int, fin: int, n: int, largeur: int):
-        return F.reshape(F.contigu(F.vue(u, 1, debut, fin)), (T, n, largeur))
+        return F.reshape(ranger(F.vue(u, 1, debut, fin)), (T, n, largeur))
 
     q = F.l2_norm(tetes(0, nk, Hk, Dk), eps=EPS_L2)
     k = F.l2_norm(tetes(nk, 2 * nk, Hk, Dk), eps=EPS_L2)
@@ -937,8 +939,8 @@ class Qwen35(Architecture):
         forme = tuple(F.forme(dest))
         lignes = int(np.prod(forme[:-1]))
         d2 = F.reshape(dest, (lignes, forme[-1])) if len(forme) != 2 else dest
-        r = F.set_rows(d2, F.entree(np.arange(lignes, dtype=np.int32)), F.reshape(F.contigu(valeur),
-                                                                                    (lignes, forme[-1])))
+        valeur = F.noyau("ranger", F.contigu)(valeur)
+        r = F.set_rows(d2, F.entree(np.arange(lignes, dtype=np.int32)), F.reshape(valeur, (lignes, forme[-1])))
         return F.reshape(r, forme) if len(forme) != 2 else r
 
     def _sauvegarder(self, etat: EtatCouches) -> list:

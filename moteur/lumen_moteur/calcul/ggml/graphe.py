@@ -786,7 +786,7 @@ class Noeud:
     de traçage (Rejouable).
     """
     __slots__ = ("ordre", "type", "ne", "nb", "forme", "op", "srcs", "stockage", "decalage", "poignee", "trace",
-                 "effet", "copie", "arg", "cout", "puce", "poids", "__weakref__")
+                 "effet", "copie", "groupe", "arg", "cout", "puce", "poids", "__weakref__")
 
     def __init__(self, type_: int, forme: tuple, ne: tuple, nb: tuple):
         self.ordre = next(_ORDRE)
@@ -798,6 +798,7 @@ class Noeud:
         self.poignee = None
         self.trace = 0
         self.effet = False              # écrit dans une de ses sources (set_rows) : à garder dans un graphe tracé
+        self.groupe = False             # ses opérations ggml doivent se suivre dans le graphe (fusion de ggml-cuda)
         self.copie = False              # copie de srcs[0] (contigu, copier, convertir) : matérialisable par un cpy
         self.arg = -1
         self.cout = 4                   # tenseurs ggml que op crée au plus
@@ -917,6 +918,7 @@ class Construction:
         self.garde: list = []                            # stockages lus ou écrits par ce calcul
         self.racines: list[int] = []
         self.memo: dict = {}                             # constantes partagées dans ce graphe (masques…)
+        self.annexes: dict[int, int] = {}                # tenseur ggml → seconde sortie de la même opération
 
     # ---------- feuilles
 
@@ -1456,13 +1458,13 @@ class Moteur:
     # ---------- création de nœuds
 
     def noeud(self, type_: int, forme: Sequence[int], op, srcs: Sequence[Noeud], *, cout: int = 4,
-              nb: tuple | None = None, effet: bool = False, copie: bool = False) -> Tenseur:
+              nb: tuple | None = None, effet: bool = False, copie: bool = False, groupe: bool = False) -> Tenseur:
         forme = tuple(int(d) for d in forme)
         if len(forme) > 4:
             raise ValueError(f"F-ggml : {len(forme)} axes (ggml en a 4 au plus)")
         ne = tuple(reversed(forme)) + (1,) * (4 - len(forme))
         n = Noeud(type_, forme, ne, nb if nb is not None else self.nb_contigu(type_, ne))
-        n.op, n.srcs, n.cout, n.effet, n.copie = op, tuple(srcs), cout, effet, copie
+        n.op, n.srcs, n.cout, n.effet, n.copie, n.groupe = op, tuple(srcs), cout, effet, copie, groupe
         n.trace = self.trace_courante
         if self.be_carte is not None and n.srcs:         # affinité : la puce des poids lus, sinon la plus haute
             poids = [s.puce for s in n.srcs if s.poids]
@@ -1569,6 +1571,8 @@ class Moteur:
                     plans.append((n, S, 0, self.nb_contigu(n.type, n.ne)))
                     continue
                 t = b.construire(n)
+                if n.groupe:                             # développé ici : ses opérations se suivent dans le graphe
+                    b.racines.append(t)
                 if n.effet:                              # écrit sur place (set_rows) : toujours dans le graphe
                     b.racines.append(t)
                     racine, _ = b.racine(t)
@@ -1823,10 +1827,10 @@ class Rejouable:
         try:
             for n in graphe:
                 t = b.construire(n)
-                if n.effet:
+                if n.effet or n.groupe:
                     b.racines.append(t)
             trace.args = [b.base_args.get(i, 0) for i in range(len(places))]
-            ordre = {r: n.ordre for n in graphe if n.effet for r in (b.t[id(n)],)}
+            ordre = {b.t[id(n)]: n.ordre for n in graphe if n.effet or n.groupe}
             for n in sorties:
                 avant = len(b.racines)
                 trace.sorties.append(self._plan_sortie(b, trace, n, places))
