@@ -17,10 +17,12 @@ jusqu'à changer le mot : cosinus 0,94 à 0,99 ; en F16 et F32, 1e-4 près, mesu
   - choix des échanges de l'arène adaptative (sans carte : une ExpertsCarte factice) ;
   - experts directs (experts_directs.py : trois experts sur la carte, les autres en RAM épinglée qu'elle lit elle-même) :
     les logits de ggml-cpu, y compris quand l'arène échange ses experts à chaque jeton et quand le prompt passe par le
-    relais ; opérations fusionnées de la carte (F.noyau, F.somme_ponderee, F.poids_joints) = leurs versions génériques.
+    relais ; de même quand une partie des experts reste sur le SSD (experts_etages.py), y compris après une erreur de
+    lecture ; opérations fusionnées de la carte (F.noyau, F.somme_ponderee, F.poids_joints) = leurs versions génériques.
 """
 from __future__ import annotations
 
+import ctypes
 import os
 import sys
 import tempfile
@@ -268,6 +270,7 @@ class TestQwen4ExpF(unittest.TestCase):
         """Pas assez de RAM pour la RAM épinglée : les experts sont partagés avec le processeur, comme avant."""
         from lumen_moteur.architectures import qwen4exp_f
         with mock.patch.object(qwen4exp_f, "MARGE_DIRECTS", 1e6), \
+                mock.patch.object(qwen4exp_f, "MARGE_ETAGES", 1e6), \
                 mock.patch.dict(os.environ, {"LUMEN_GGML_EXPERTS_CARTE": "0.028"}):
             carte = self.ouvrir("ggml-cuda")
         self.assertFalse(carte.directs)
@@ -302,6 +305,203 @@ class TestQwen4ExpF(unittest.TestCase):
         carte = self.directs()
         self.assertNotIn("applique", carte.changer_memoire("rapide"))
         self.assertIs(carte.changer_memoire("econome")["applique"], False)
+
+    def etages(self, places=1, **reglages):
+        """Trois étages : trois experts sur huit sur la carte, deux (2 k × places / 2) en RAM épinglée, trois sur le SSD."""
+        from lumen_moteur.architectures import experts_etages, qwen4exp_f
+        vrai = experts_etages.ExpertsEtages._repartir_ram
+
+        def au_minimum(ex, budget):
+            vrai(ex, 0)
+            ex.suffisant = True
+
+        with mock.patch.object(qwen4exp_f, "MARGE_DIRECTS", 1e6), mock.patch.object(qwen4exp_f, "MIN_ETAGES", 0.0), \
+                mock.patch.object(experts_etages, "PLACES_MIN", places), \
+                mock.patch.object(experts_etages.ExpertsEtages, "_repartir_ram", au_minimum), \
+                mock.patch.dict(os.environ, {"LUMEN_GGML_EXPERTS_CARTE": "0.028"}):
+            carte = self.ouvrir("ggml-cuda", **reglages)
+        self.assertTrue(carte.directs and carte.etages)
+        self.verifier_etages(carte.experts)
+        self.assertEqual(sum(int((c.place == experts_etages.ABSENT).sum()) for c in carte.experts.classes), 5 - 2 * places)
+        return carte
+
+    def verifier_etages(self, ex):
+        """Chaque expert est à une place au plus, et ses octets sont ceux du fichier."""
+        from lumen_moteur.architectures.experts_etages import ABSENT
+        for c in ex.classes:
+            presents = np.flatnonzero(c.place != ABSENT)
+            self.assertEqual(len(set(c.place[presents].tolist())), len(presents), "deux experts à la même place")
+            np.testing.assert_array_equal(c.place[c.occupants], np.arange(c.n_carte))
+            self.assertEqual(int(c.ram[c.libre]), -1)
+            for i, x in enumerate(c.ram):
+                if x >= 0:
+                    self.assertEqual((int(c.place[x]), int(c.case[x])), (int(c.places[i]), i))
+            for x in presents:
+                l, e = c.couches[x // ex.nombre], int(x % ex.nombre)
+                for mat, (_, _, d) in zip(ex.matrices[l], c.matrices):
+                    if c.sur[x]:
+                        lu = c.arene.stockage.lire(int(c.place[x]) * c.pas + d, mat.octets)
+                    else:
+                        lu = np.ctypeslib.as_array((ctypes.c_uint8 * mat.octets).from_address(c.adresse(c.place[x]) + d))
+                    ref = np.empty(mat.octets, np.uint8)
+                    ex._lecteur(mat).lire(mat.debut + e * mat.octets, mat.octets, ref)
+                    np.testing.assert_array_equal(lu, ref)
+
+    @unittest.skipUnless("ggml-cuda" in os.environ.get("LUMEN_PARITE", ""), "carte : LUMEN_PARITE=…,ggml-cuda")
+    def test_etages(self):
+        """Des experts viennent du SSD au milieu du jeton (une seule place de RAM par expert demandé, ou deux) : mêmes
+        logits que le processeur."""
+        for places in (1, 2):
+            carte = self.etages(places)
+            gpu = self.suite(carte, n=12)
+            self.verifier_etages(carte.experts)
+            self.assertGreater(carte.experts.lus, 0)
+            self.comparer_au_processeur(gpu, n=12)
+        ordinaire = self.etages(rejouer=False)
+        self.comparer_au_processeur(self.suite(ordinaire, n=6))
+
+    @unittest.skipUnless("ggml-cuda" in os.environ.get("LUMEN_PARITE", ""), "carte : LUMEN_PARITE=…,ggml-cuda")
+    def test_bourrage_des_fiches(self):
+        """Les noyaux par lots de la carte (9 lignes et plus) lisent au-delà de la dernière ligne d'une matrice de moins de
+        512 colonnes : une RAM sale (0xFF : des facteurs non finis) n'y doit rien laisser."""
+        from types import SimpleNamespace
+        from lumen_moteur.architectures.experts_directs import _Classe
+        N, T, D, H = 3, 12, 512, 64
+        r = np.random.default_rng(0)
+        blocs = lambda n: np.rec.fromarrays([np.full(n, 0.01, np.float16), r.integers(0, 256, (n, 16), np.uint8)],  # noqa: E731
+                                            dtype=[("d", "<f2"), ("q", "u1", 16)]).tobytes()
+        matrices = [SimpleNamespace(nom_type="Q4_0", forme=f, octets=f[0] * f[1] // 32 * 18) for f in ((H, D), (H, D), (D, H))]
+        c = _Classe([0], matrices, N, lambda nom: 18)
+        self.assertEqual([d for _, _, d in c.matrices][:2], [0, matrices[0].octets])     # rien à réserver : 512 colonnes
+        self.assertGreaterEqual(c.pas - c.matrices[2][2] - matrices[2].octets, 14 * 18)
+        x = r.normal(size=(T, D)).astype(np.float32)
+        ids = np.stack([r.permutation(N)[:2] for _ in range(T)]).astype(np.int32)
+        contenu, sorties = [[blocs(m.octets // 18) for m in matrices] for _ in range(N)], []
+        for nom in ("ggml-cpu", "ggml-cuda"):
+            F = calcul.charger(nom)
+            ram = F.arene(N * c.pas, "hote_epingle" if nom == "ggml-cuda" else "cpu")
+            v = ram.stockage.vue_hote()
+            v[:] = 0xFF
+            for e in range(N):
+                c.bourrer(ram.stockage.adresse + e * c.pas)
+                for octets, (_, _, d) in zip(contenu[e], c.matrices):
+                    v[e * c.pas + d:e * c.pas + d + len(octets)] = np.frombuffer(octets, np.uint8)
+            if nom == "ggml-cuda":
+                carte = F.arene(N * c.pas, "carte")
+                carte.stockage.ecrire(0, v)
+                ram = carte
+            w = np.full(ids.shape, 0.5, np.float32)
+            sorties.append(F.vers_numpy(F.moe(F.entree(x), F.poids_fiches(ram, 0, c.pas, N, c.matrices), F.entree(ids),
+                                              F.entree(w))))
+        self.assertTrue(np.isfinite(sorties[1]).all())
+        self.assertLess(np.abs(sorties[1] - sorties[0]).max(), 0.05 * np.abs(sorties[0]).max())
+
+    @unittest.skipUnless("ggml-cuda" in os.environ.get("LUMEN_PARITE", ""), "carte : LUMEN_PARITE=…,ggml-cuda")
+    def test_etages_court(self):
+        """Prompt d'au plus SEUIL_JETONS_ETAGES jetons : lu par le graphe rejoué, un jeton à la fois."""
+        carte = self.etages()
+        self.comparer_au_processeur(self.suite(carte, PROMPT[:3], n=4), PROMPT[:3], n=4)
+
+    @unittest.skipUnless("ggml-cuda" in os.environ.get("LUMEN_PARITE", ""), "carte : LUMEN_PARITE=…,ggml-cuda")
+    def test_etages_conversations(self):
+        """Une autre conversation, puis un retour à la première : toujours le graphe à arrêts (la lecture couche par couche,
+        dix fois plus lente, ne sert qu'aux prompts)."""
+        carte = self.etages()
+        etats = [carte.etat_neuf() for _ in range(3)]
+        logits = [[np.asarray(carte.avancer(PROMPT, e))[-1]] for e in etats]
+        with mock.patch.object(type(carte), "_passe_par_couche", side_effect=AssertionError("couche par couche")):
+            for i in (0, 1, 0, 2, 1):
+                logits[i].append(np.asarray(carte.avancer([int(np.argmax(logits[i][-1]))], etats[i]))[-1])
+        for suite in logits:
+            self.comparer_au_processeur(suite, n=len(suite) - 1)
+
+    @unittest.skipUnless("ggml-cuda" in os.environ.get("LUMEN_PARITE", ""), "carte : LUMEN_PARITE=…,ggml-cuda")
+    def test_etages_instantanes(self):
+        """Un instantané va en RAM, l'état en cours reste sur la carte ; repris, l'instantané y remonte."""
+        carte = self.etages()
+        F, etat = carte.F, carte.etat_neuf()
+        debut = [np.asarray(carte.avancer(PROMPT, etat))[-1]]
+        garde = carte.copier_etat(etat)
+        for e in (etat, carte.copier_etat(garde), garde):
+            logits = list(debut)
+            for _ in range(3):
+                logits.append(np.asarray(carte.avancer([int(np.argmax(logits[-1]))], e))[-1])
+                self.assertTrue(F.ranges_sur_carte(carte._tenseurs(e)))
+                if e is etat:
+                    self.assertFalse(any(F.ranges_sur_carte([t]) for t in carte._tenseurs(garde)))
+            self.comparer_au_processeur(logits, n=3)
+
+    @unittest.skipUnless("ggml-cuda" in os.environ.get("LUMEN_PARITE", ""), "carte : LUMEN_PARITE=…,ggml-cuda")
+    def test_etages_carte_pleine(self):
+        """Plus de place sur la carte pour les états : couche par couche, plus lent mais juste ; puis la place revient."""
+        carte = self.etages()
+        reserve = carte.F.m.reserve_carte
+        with mock.patch.object(type(reserve), "prendre", side_effect=MemoryError("carte pleine (simulé)")):
+            etat = carte.etat_neuf()
+            logits = [np.asarray(carte.avancer(PROMPT, etat))[-1]]
+            for _ in range(2):
+                logits.append(np.asarray(carte.avancer([int(np.argmax(logits[-1]))], etat))[-1])
+            self.assertFalse(carte.F.ranges_sur_carte(carte._tenseurs(etat)))
+        for _ in range(2):
+            logits.append(np.asarray(carte.avancer([int(np.argmax(logits[-1]))], etat))[-1])
+        self.assertTrue(carte.F.ranges_sur_carte(carte._tenseurs(etat)))
+        self.comparer_au_processeur(logits, n=4)
+
+    @unittest.skipUnless("ggml-cuda" in os.environ.get("LUMEN_PARITE", ""), "carte : LUMEN_PARITE=…,ggml-cuda")
+    def test_etages_memoire_fixe_cedee(self):
+        """Carte trop pleine pour deux conversations : celle d'avant, gardée en instantané, rend la mémoire fixe (copiée en
+        RAM, ses seuls paliers utiles) ; les deux continuent juste."""
+        carte = self.etages()
+        F, suites = carte.F, []
+        etats = [carte.etat_neuf(), carte.etat_neuf()]
+        vrai = type(F).monter_sur_carte
+        for i, e in enumerate(etats):
+            suites.append([np.asarray(carte.avancer(PROMPT, e))[-1]])
+            refus = [True] if i else []                     # seconde conversation : un premier refus, comme carte pleine
+
+            def monter(F_, ts):
+                return False if refus and refus.pop() else vrai(F_, ts)
+
+            with mock.patch.object(type(F), "monter_sur_carte", monter):
+                for _ in range(2):
+                    suites[i].append(np.asarray(carte.avancer([int(np.argmax(suites[i][-1]))], e))[-1])
+        K = next(c["K"] for c in etats[0].couches if c.get("K") is not None)
+        self.assertFalse(F.ranges_sur_carte([K]))
+        for e, s in zip(etats, suites):
+            s.append(np.asarray(carte.avancer([int(np.argmax(s[-1]))], e))[-1])
+            self.comparer_au_processeur(s, n=3)
+
+    @unittest.skipUnless("ggml-cuda" in os.environ.get("LUMEN_PARITE", ""), "carte : LUMEN_PARITE=…,ggml-cuda")
+    def test_etages_echanges(self):
+        """La carte, la RAM et le SSD échangent leurs experts à chaque jeton."""
+        from lumen_moteur.architectures import qwen4exp_f
+        prompt = (PROMPT * 3)[:30]
+        carte = self.etages(morceau=8)
+        with mock.patch.object(qwen4exp_f, "PERIODE_ADAPTATION", 1), \
+                mock.patch.object(qwen4exp_f, "SEUIL_DIRECTS", -1.0):
+            gpu = self.suite(carte, prompt, n=10)
+        self.assertGreater(carte.experts.echanges, 0)
+        self.verifier_etages(carte.experts)
+        self.comparer_au_processeur(gpu, prompt, n=10)
+
+    @unittest.skipUnless("ggml-cuda" in os.environ.get("LUMEN_PARITE", ""), "carte : LUMEN_PARITE=…,ggml-cuda")
+    def test_etages_erreur_ssd(self):
+        """Une lecture du SSD échoue au milieu d'un jeton : l'erreur remonte, les tables restent justes, et la
+        conversation suivante est bonne."""
+        from lumen_moteur.es.lecteur import ErreurLecteur
+        carte = self.etages()
+        vrai, reste = carte.experts.groupe.lire, [2]
+
+        def lire(demandes):
+            reste[0] -= 1
+            if reste[0] == 0:
+                raise ErreurLecteur("disque débranché (simulé)")
+            return vrai(demandes)
+
+        with mock.patch.object(carte.experts.groupe, "lire", lire), self.assertRaisesRegex(RuntimeError, "disque débranché"):
+            self.suite(carte, n=12)
+        self.verifier_etages(carte.experts)
+        self.comparer_au_processeur(self.suite(carte, n=6))
 
     @unittest.skipUnless("ggml-cuda" in os.environ.get("LUMEN_PARITE", ""), "carte : LUMEN_PARITE=…,ggml-cuda")
     def test_operations_fusionnees(self):

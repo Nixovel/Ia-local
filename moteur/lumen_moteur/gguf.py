@@ -15,6 +15,7 @@ Format (little-endian) :
 """
 from __future__ import annotations
 
+import gc
 import mmap
 import os
 import re
@@ -97,6 +98,22 @@ class Gguf:
                 carte = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
             self._cartes[t.fichier] = carte
         return memoryview(carte)[t.offset : t.offset + t.nb_octets]
+
+    def lacher(self, fichier: Path) -> bool:
+        """Ferme la projection d'un fichier ; False si des octets y sont encore lus. Sous Windows, tant qu'elle existe, une
+        lecture directe du même fichier vérifie d'abord chacune de ses pages (octets() la rouvre au besoin)."""
+        carte = self._cartes.get(fichier)
+        if carte is not None:
+            try:
+                carte.close()
+            except BufferError:
+                gc.collect()                            # des vues prises dans un cycle de références
+                try:
+                    carte.close()
+                except BufferError:
+                    return False
+            del self._cartes[fichier]
+        return True
 
     def fermer(self) -> None:
         for c in self._cartes.values():

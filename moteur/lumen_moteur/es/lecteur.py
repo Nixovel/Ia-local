@@ -367,6 +367,98 @@ class _Windows:
         self.k.CloseHandle(self.h)
 
 
+class LecturesGroupees:
+    """
+    Quelques plages d'un ou plusieurs fichiers lues ENSEMBLE par le fil appelant : chaque ReadFile est lancé sans
+    attendre (OVERLAPPED), puis le fil les attend l'un après l'autre et copie leurs octets à leur place.
+
+    Pourquoi : un expert de Flash-Next (trois plages, 1,7 Mio) lu par le réservoir de fils du Lecteur prend 1,2 ms, car
+    chaque fil attend le GIL deux fois ; lu ainsi, 0,46 ms (Samsung 990 PRO, Windows 11, 13/12/2026). Pour peu de plages
+    attendues tout de suite ; le réservoir reste préférable pour des Gio entiers.
+
+    Les lecteurs doivent être en lecture directe (Windows, sans_cache) ; sinon (autres systèmes), lire() passe par le
+    réservoir du premier lecteur. Un seul fil à la fois.
+    """
+
+    MAXIMUM = 256                # lectures en vol au plus
+
+    def __init__(self, octets: int = 32 << 20):
+        self._tampon = tampon_aligne(octets)
+        self._adresse, self._octets = _adresse(self._tampon), len(self._tampon)
+        self._ov = (OVERLAPPED * self.MAXIMUM)()
+        self._refs = [ctypes.byref(o) for o in self._ov]
+        self._evenements: list[int] = []
+        self._k = None
+
+    def _preparer(self, k) -> None:
+        self._k = k
+        for o in self._ov:
+            ev = k.CreateEventW(None, True, False, None)
+            if not ev:
+                raise ErreurLecteur(f"CreateEventW : {_message_windows(_derniere_erreur())}")
+            self._evenements.append(ev)
+            o.hEvent = ev
+
+    def lire(self, demandes) -> None:
+        """demandes : [(lecteur, décalage, taille, adresse en RAM)]. Toutes finies au retour ; en cas d'erreur, lève la
+        première une fois les autres finies."""
+        demandes = list(demandes)
+        if not demandes:
+            return
+        if not all(isinstance(d[0]._es, _Windows) and d[0].direct for d in demandes):
+            futurs = [lec.soumettre(o, n, (ctypes.c_uint8 * n).from_address(a)) for lec, o, n, a in demandes]
+            wait(futurs)
+            for f in futurs:
+                f.result()
+            return
+        if self._k is None:
+            self._preparer(demandes[0][0]._es.k)
+        i, erreur = 0, None
+        while i < len(demandes):
+            lot, pris = [], 0
+            while i < len(demandes) and len(lot) < self.MAXIMUM:
+                lec, o, n, a = demandes[i]
+                lec._verifier(o, n)
+                debut, longueur = plage_alignee(o, n, lec.alignement)
+                if longueur > self._octets:
+                    raise ValueError(f"lecture groupée de {n} octets : au plus {self._octets}")
+                if pris + longueur > self._octets:
+                    break
+                lot.append((lec, o, n, a, debut, longueur, self._adresse + pris))
+                pris += longueur
+                i += 1
+            erreur = self._lot(lot) or erreur
+        if erreur is not None:
+            raise erreur
+
+    def _lot(self, lot) -> BaseException | None:
+        k, erreur, en_vol = self._k, None, []
+        for j, (lec, o, n, a, debut, longueur, t) in enumerate(lot):
+            ov = self._ov[j]
+            ov.Offset, ov.OffsetHigh = debut & 0xFFFFFFFF, debut >> 32
+            if not k.ReadFile(lec._es.h, t, longueur, None, self._refs[j]):
+                code = _derniere_erreur()
+                if code != ERROR_IO_PENDING:
+                    erreur = erreur or lec._es._erreur(code, debut, longueur)
+                    continue
+            en_vol.append(j)
+        lu = ctypes.c_uint32()
+        for j in en_vol:                             # toutes attendues, même après une erreur : elles écrivent en RAM
+            lec, o, n, a, debut, longueur, t = lot[j]
+            if not k.GetOverlappedResult(lec._es.h, self._refs[j], ctypes.byref(lu), True):
+                erreur = erreur or lec._es._erreur(_derniere_erreur(), debut, longueur)
+            elif lu.value < o - debut + n:
+                erreur = erreur or lec._incomplete(o, n, max(0, lu.value - (o - debut)))
+            elif erreur is None:
+                ctypes.memmove(a, t + o - debut, n)
+        return erreur
+
+    def fermer(self) -> None:
+        for ev in self._evenements:
+            self._k.CloseHandle(ev)
+        self._evenements, self._k = [], None
+
+
 # ---------- le lecteur
 
 def _systeme_courant() -> str:

@@ -411,13 +411,17 @@ class CalculGgml(InterfaceCalcul):
 
         return self._nouveau(dst, n.forme, op, [n], copie=True, cout=2)
 
-    def copier(self, x):
+    def copier(self, x, ou=None):
+        """ou : « ram » ou « carte » ; None : là où est x."""
         n = self._tenseur(x)
 
         def op(b, t):
             return b.G.ggml_cont(b.ctx, t)
 
-        return self._nouveau(n.type, n.forme, op, [n], copie=True, cout=2)
+        copie = self._nouveau(n.type, n.forme, op, [n], copie=True, cout=2)
+        if ou is not None and self.sur_carte:
+            copie.noeud.puce = 1 if ou == "carte" else 0
+        return copie
 
     # ================================================================================================ poids
 
@@ -1863,19 +1867,32 @@ class CalculGgml(InterfaceCalcul):
             raise ValueError(f"fiches : pas de {pas} octets, un multiple de 16 est attendu")
         return self.poids_arene(arene, 0, "F32", (int(nombre), int(pas) // 4), nom="fiches")
 
-    def lire_fiches(self, table: PoidsGgml, places, matrices) -> tuple:
+    def lire_fiches(self, table: PoidsGgml, places, matrices, apres=None, vers=None) -> tuple:
         """Les fiches `places` (n,) i32 copiées par la carte dans un tampon de calcul, rendues en Poids (n, sorties,
         entrées) pour moe (ids = rang dans `places`). Une place est un numéro de fiche compté depuis le début de la
         table, dans la table OU AILLEURS : l'adresse lue est début + place × pas. Une fiche en RAM épinglée (arène
         « hote_epingle ») alignée sur ce pas a donc elle aussi son numéro, souvent négatif, et la carte la lit à travers
-        le PCIe. L'appelant répond de ces numéros : ils ne sont pas vérifiés (la carte lirait hors de toute mémoire)."""
+        le PCIe. L'appelant répond de ces numéros : ils ne sont pas vérifiés (la carte lirait hors de toute mémoire).
+        apres : un tenseur à calculer d'abord et à garder jusque-là (celui qu'un arrêt lit pour remplir `places`).
+        vers : arène de la carte où faire la copie, au lieu d'un tampon du graphe (ggml-cuda refuse, dans un tel tampon,
+        des fiches dont une matrice a ses colonnes hors d'un multiple de 512) ; la copie suivante l'écrase, l'appelant
+        répond donc de leur ordre."""
         P = self._entiers(places, "lire_fiches")
         n, mots = P.forme[0], table.forme[1]
+        if vers is not None and 4 * n * mots > vers.octets:
+            raise ValueError(f"lire_fiches : {n} fiches de {4 * mots} octets pour une arène de {vers.octets}")
 
-        def copie(b, tt, ti):
-            return b.G.ggml_get_rows(b.ctx, tt, ti)
+        def copie(b, tt, ti, *avant):
+            t = b.G.ggml_get_rows(b.ctx, tt, ti)
+            if vers is not None and (b.G.ggml_backend_tensor_alloc(vers.stockage.tampon, t, vers.stockage.adresse)
+                                     != L.GGML_STATUS_SUCCESS):
+                raise RuntimeError("lire_fiches : destination refusée par ggml")
+            if avant:                       # une source de plus, que get_rows ignore : elle dit l'ordre et la durée de vie
+                L.tenseur(t).src[2] = avant[0]
+            return t
 
-        lues = self._n(self._nouveau(F32, (n, mots), copie, [table.noeud, P], cout=2))
+        srcs = [table.noeud, P] + ([] if apres is None else [self._n(apres)])
+        lues = self._n(self._nouveau(F32, (n, mots), copie, srcs, cout=2))
         sortie = []
         for nom_type, (sorties, entrees), d in matrices:
             code, ne, nb = self._forme_fiches(nom_type, sorties, entrees, n, 4 * mots)
@@ -1896,18 +1913,21 @@ class CalculGgml(InterfaceCalcul):
             sortie.append(p)
         return tuple(sortie)
 
-    def copier_fiches(self, table: PoidsGgml, places, arene) -> None:
-        """Les fiches `places` (n,) i32 (tenseur déjà calculé ; voir lire_fiches) copiées à la suite au début de
-        `arene` (carte), par la carte, sans attendre : les calculs lancés ensuite les y lisent (file dans l'ordre)."""
+    def copier_fiches(self, table: PoidsGgml, places, arene, premiere: int = 0) -> None:
+        """Les fiches `places` (n,) i32 (tenseur déjà calculé ; voir lire_fiches) copiées à la suite dans `arene` (carte),
+        à partir de sa fiche `premiere`, par la carte, sans attendre : les calculs lancés ensuite les y lisent (file dans
+        l'ordre)."""
         m, G = self.m, self.G
         P = self._entiers(places, "copier_fiches")
         n, mots = P.forme[0], table.forme[1]
-        if P.stockage is None or 4 * n * mots > arene.octets:
+        debut = 4 * mots * int(premiere)
+        if P.stockage is None or premiere < 0 or debut + 4 * n * mots > arene.octets:
             raise ValueError(f"copier_fiches : {n} fiches de {4 * mots} octets pour une arène de {arene.octets}")
         b = Construction(m, 8)
         try:
             t = G.ggml_get_rows(b.ctx, b.de(table.noeud), b.de(P))
-            if G.ggml_backend_tensor_alloc(arene.stockage.tampon, t, arene.stockage.adresse) != L.GGML_STATUS_SUCCESS:
+            if (G.ggml_backend_tensor_alloc(arene.stockage.tampon, t, arene.stockage.adresse + debut)
+                    != L.GGML_STATUS_SUCCESS):
                 raise RuntimeError("copier_fiches : destination refusée par ggml")
             b.racines.append(t)
             gf = b.graphe()
@@ -1978,6 +1998,35 @@ class CalculGgml(InterfaceCalcul):
         self.m.synchroniser()
         n.stockage.ecrire(n.decalage, v.reshape(-1).view(np.uint8))
 
+    def ranges_sur_carte(self, tenseurs) -> bool:
+        """Ces tenseurs sont-ils tous dans la mémoire de la carte ? Ceux qui restent à calculer sont lancés : leur place
+        n'est connue qu'alors."""
+        ts = [self._tenseur(x) for x in tenseurs]
+        differes = [t for t in ts if t.stockage is None]
+        if differes:
+            self.m.calculer(differes, attendre=False)
+        return all(t.stockage is not None and t.stockage.puce for t in ts)
+
+    def monter_sur_carte(self, tenseurs) -> bool:
+        """Déplace dans la mémoire de la carte ceux qui n'y sont pas (mêmes tenseurs, même contenu). Faux si l'un n'y tient
+        pas. Les adresses changent : aucun graphe rejoué ne doit plus les lire à l'ancienne."""
+        if self.ranges_sur_carte(tenseurs):
+            return True
+        self.m.synchroniser()
+        for S in {id(S): S for S in (self._tenseur(x).stockage for x in tenseurs)}.values():
+            if not S.puce and not S.vers_carte(self.m.reserve_carte):
+                return False
+        return True
+
+    def arret(self, tenseurs, fonction) -> None:
+        """Dans une fonction rejouable, avec une carte : le calcul s'arrête une fois `tenseurs` calculés, donne le premier
+        (i32 ou f32, contigu) à `fonction` en tableau NumPy, et reprend quand elle rend la main (graphe.Etapes). Ce que
+        la fonction prépare (une boîte, des fiches) se lit dans la suite du graphe."""
+        self.m.arret([self._tenseur(t) for t in tenseurs], fonction)
+
+    def boite(self, lignes: int, colonnes: int) -> "Boite":
+        return Boite(self, int(lignes), int(colonnes))
+
     def rappel_hote(self, fonction, entrees, forme, type="i32"):
         """Voir calcul/interface.py : un nœud ggml_custom_4d (une seule tâche), que seul le processeur sait calculer :
         l'ordonnanceur le range dans un morceau du processeur et y copie ses entrées. Il appelle _rappel_ggml, qui
@@ -2003,6 +2052,32 @@ class CalculGgml(InterfaceCalcul):
                                       cle)
 
         return self._nouveau(code, forme, op, E, cout=2 + 2 * len(E))
+
+
+class Boite:
+    """Une table i32 (lignes, colonnes) sur la carte, que la fonction d'un arrêt (F.arret) remplit ligne par ligne sans
+    attendre : la copie prend sa place dans la file de la carte, avant les calculs lancés ensuite. `tenseur` la lit."""
+
+    def __init__(self, F, lignes: int, colonnes: int):
+        self.m, self.forme = F.m, (lignes, colonnes)
+        self.tenseur = F.entree_carte(np.zeros((lignes, colonnes), np.int32))
+        S = F._tenseur(self.tenseur).stockage
+        if not S.puce:
+            raise MemoryError("carte : plus de place pour une boîte")
+        G = self.m.G
+        self._ctx = G.ggml_init(L.ggml_init_params(mem_size=G.ggml_tensor_overhead() + 256, mem_buffer=None,
+                                                   no_alloc=True))
+        self._fin = weakref.finalize(self, G.ggml_free, self._ctx)
+        self._t = G.ggml_new_tensor_1d(self._ctx, I32, lignes * colonnes)
+        if G.ggml_backend_tensor_alloc(S.tampon, self._t, S.adresse) != L.GGML_STATUS_SUCCESS:
+            raise RuntimeError("boîte refusée par ggml")
+
+    def ecrire(self, ligne: int, valeurs: np.ndarray) -> None:
+        """valeurs : i32 (colonnes,) contigu. Depuis le fil de calcul seulement (fonction d'un arrêt)."""
+        n = 4 * self.forme[1]
+        if valeurs.dtype != np.int32 or valeurs.nbytes != n or not 0 <= ligne < self.forme[0]:
+            raise ValueError(f"boîte : {self.forme[1]} valeurs i32 attendues pour une ligne de 0 à {self.forme[0] - 1}")
+        self.m.G.ggml_backend_tensor_set_async(self.m.be_carte, self._t, valeurs.ctypes.data, ligne * n, n)
 
 
 # ---------------------------------------------------------------------------------------------------------------
