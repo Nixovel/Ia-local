@@ -1,7 +1,8 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUp, AudioLines, BookmarkPlus, Bot, Brain, Check, ChevronDown, Clock, FlaskConical, Folder, Globe, Lightbulb, LoaderCircle, Paperclip, ScanLine, ShieldCheck, ShieldOff, Square, TriangleExclamationPoint, X } from 'lucide-react'
-import { agentInfo } from '../lib/agent'
+import { agentInfo, dossierDe } from '../lib/agent'
+import { isPcModel } from '../lib/ollama'
 import { detectTask, strengthInfo, suggestModel } from '../lib/strengths'
 import { thinkModeOf, toast, useStore, type ThinkMode } from '../store'
 import { addFiles, addScreenCapture, backToDraft, estCommandeRetiens, jugerMessage, prewarm, send, stop } from '../chat'
@@ -56,7 +57,7 @@ export const Composer = memo(function Composer({ placeholder, autoFocus }: { pla
   const webSearch = useStore((s) => s.webSearch)
   const approveAll = useStore((s) => s.approveAll)
   const labMode = useStore((s) => s.labMode)
-  const workDir = useStore((s) => (s.activeId ? s.conversations[s.activeId]?.cwd : undefined) || s.agentCwd)
+  const workDir = useStore((s) => (s.activeId ? dossierDe(s.conversations[s.activeId]) : undefined) || s.agentCwd)
   const { setDraft, removeDraftAttachment, updateSettings, setAgentMode, setSettingsOpen } = useStore.getState()
   const [home, setHome] = useState('')
   useEffect(() => {
@@ -354,7 +355,7 @@ export const Composer = memo(function Composer({ placeholder, autoFocus }: { pla
           </button>
         )}
         {agentMode && supportsTools(info) && cwdLabel && (
-          <button type="button" className="cwd-chip" onClick={() => setSettingsOpen(true)} title={`Dossier de travail : ${cwdShown}`}>
+          <button type="button" className="cwd-chip" onClick={() => setSettingsOpen(true)} title={`Dossier de travail : ${cwdShown}${isPcModel(selected) ? '\nLe modèle réfléchit sur le PC ; les fichiers et les commandes sont sur cet ordinateur.' : ''}`}>
             <Folder size={12} strokeWidth={1.7} />
             {cwdLabel}
           </button>

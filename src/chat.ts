@@ -4,7 +4,7 @@ import { draftOptions, isApiModel, isPcModel, isRemoteModel, ollama, type ApiMes
 import { notifier } from './lib/notifications'
 import { formatCtx, isChatModel, prettyName, sameModel, supportsThinking, supportsTools, supportsVision } from './lib/models'
 import {
-  agentInfo, CALC_TOOL_NAMES, calculInfo, callTool, CLIENT_TOOLS, corrigerChoix, envoyerFichier, JOINT_TOOL_NAMES, LAB_TOOL_NAMES, needsApproval, parseTextToolCalls, TOOL_NAMES, WEB_TOOL_NAMES,
+  agentInfo, CALC_TOOL_NAMES, calculInfo, callTool, CLIENT_TOOLS, corrigerChoix, dossierDe, envoyerFichier, JOINT_TOOL_NAMES, LAB_TOOL_NAMES, needsApproval, noterDossier, parseTextToolCalls, posteIci, TOOL_NAMES, WEB_TOOL_NAMES,
   type ToolResult,
 } from './lib/agent'
 import { weather, webFetch, webSearch, webView } from './lib/web'
@@ -325,6 +325,7 @@ export async function send(text_?: string, opts?: { think?: boolean }) {
     ...(reflexion !== 'aucune' ? { reflexion } : {}),
     ...(noteMemoire ? { noteMemoire } : {}),
     dossier: dossierActuel(convId),
+    poste: posteIci(),
   })
   if (text_ === undefined) s.setDraft({ text: '', attachments: [] })
   // « Retiens que … » à un modèle qui ne peut pas écrire dans la mémoire (sans outils) : Lumen le range lui-même
@@ -527,6 +528,7 @@ function deliverQueued(convId: string): boolean {
     ...(reflexion !== 'aucune' ? { reflexion } : {}),
     ...(noteMemoire ? { noteMemoire } : {}),
     dossier: dossierActuel(convId),
+    poste: posteIci(),
   })
   return true
 }
@@ -537,7 +539,7 @@ function deliverQueued(convId: string): boolean {
  */
 function dossierActuel(convId: string): string {
   const s = useStore.getState()
-  return s.conversations[convId]?.cwd || s.agentCwd || ''
+  return dossierDe(s.conversations[convId]) || s.agentCwd || ''
 }
 
 /** Remet des messages pas encore lus par le modèle dans la zone de saisie, avant ce qui y est déjà : rien ne se perd. */
@@ -654,7 +656,7 @@ async function executeTools(convId: string, msgId: string, signal: AbortSignal, 
   } catch (e) {
     sansPont = (e as Error).message
   }
-  let cwd = s.conversations[convId]?.cwd || s.agentCwd || info?.home || ''
+  let cwd = dossierDe(s.conversations[convId]) || s.agentCwd || info?.home || ''
   await executerAppels(calls, {
     signal,
     arreter: (call) => patch(call.id, { status: 'denied', needsApproval: false, output: "Arrêté par l'utilisateur." }),
@@ -712,7 +714,7 @@ async function executeTools(convId: string, msgId: string, signal: AbortSignal, 
             })
             if (call.name === 'set_working_dir' && r.ok && r.cwd) {
               cwd = r.cwd
-              useStore.getState().updateConversation(convId, { cwd })
+              useStore.getState().updateConversation(convId, noterDossier(useStore.getState().conversations[convId], cwd))
             }
           } catch (e) {
             if (vivant()) patch(call.id, { status: 'error', output: `Pont de l'agent injoignable : ${(e as Error).message}` })
@@ -895,7 +897,7 @@ async function promptSetup(
   if (agent) {
     try {
       pont = await agentInfo()
-      cwd = conv?.cwd || s.agentCwd || pont.home
+      cwd = dossierDe(conv) || s.agentCwd || pont.home
     } catch (e) {
       agent = false
       onAgentError?.(e as Error)
@@ -1280,7 +1282,7 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
         const pont = await agentInfo().catch(() => null)
         if (!pont) return
         const st = useStore.getState()
-        const cwd = st.conversations[convId]?.cwd || st.agentCwd || pont.home
+        const cwd = dossierDe(st.conversations[convId]) || st.agentCwd || pont.home
         const mode = await modeOutil(convId, call, cwd, pont.home, pont.sorties)
         if (typeof mode === 'string' || !mode.parallele || t !== tentative || signal.aborted) return
         const r = executerOutil(call, cwd)

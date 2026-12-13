@@ -259,6 +259,43 @@ export async function envoyerFichier(f: File, retry = true): Promise<FichierRang
   return r
 }
 
+// ---------- L'ordinateur où agissent les outils ----------
+/**
+ * Les outils agissent toujours sur l'ordinateur où la page est ouverte (son pont local), même si le modèle tourne sur un
+ * PC distant (« pc/… ») ou en ligne (« api/… »). Une conversation synchronisée (agent/synchro.ts) passe, elle, d'un ordinateur
+ * à l'autre : son dossier de travail ne vaut que sur celui où il a été choisi.
+ */
+export type Poste = 'Windows' | 'macOS' | 'Linux'
+
+/** Système de cet ordinateur : la page et le pont tournent sur la même machine. */
+export function posteIci(): Poste {
+  const p = typeof navigator === 'undefined' ? '' : navigator.platform
+  return /^win/i.test(p) ? 'Windows' : /^(?:mac|darwin)/i.test(p) ? 'macOS' : 'Linux'
+}
+
+/** Système d'après l'écriture d'un dossier : « C:\… » ou « \\serveur », « /Users/… », « /home/… » ; sinon indécis. */
+export function posteDuDossier(dossier: string | undefined): Poste | undefined {
+  if (!dossier) return undefined
+  if (/^(?:[A-Za-z]:|\\\\)/.test(dossier)) return 'Windows'
+  return dossier.startsWith('/Users/') ? 'macOS' : dossier.startsWith('/home/') ? 'Linux' : undefined
+}
+
+type Dossiers = { cwd?: string; cwds?: Partial<Record<Poste, string>> }
+
+/** Dossier de travail d'une conversation sur cet ordinateur ; undefined : pas encore choisi ici (dossier par défaut). */
+export function dossierDe(conv: Dossiers | undefined, poste: Poste = posteIci()): string | undefined {
+  const d = conv?.cwd
+  const a = posteDuDossier(d)
+  if (d && (a ? a === poste : d.startsWith('/') === (poste !== 'Windows'))) return d
+  return conv?.cwds?.[poste]
+}
+
+/** Nouveau dossier de travail, choisi sur cet ordinateur ; celui des autres ordinateurs est gardé pour eux. */
+export function noterDossier(conv: Dossiers | undefined, cwd: string, poste: Poste = posteIci()): Dossiers {
+  const avant = posteDuDossier(conv?.cwd)
+  return { cwd, cwds: { ...conv?.cwds, ...(avant && conv?.cwd ? { [avant]: conv.cwd } : {}), [poste]: cwd } }
+}
+
 // ---------- Autorisations ----------
 const resolvePath = (p: string, cwd: string, home: string) => {
   const raw = (p || '.').trim()

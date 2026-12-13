@@ -539,6 +539,9 @@ const handler: Connect.NextHandleFunction = async (req, res, next) => {
       if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })
       const body = (await readBody(req)) as { name?: string; args?: Record<string, unknown>; cwd?: string }
       const cwd = expand(body.cwd || '~', os.homedir())
+      // Dossier de travail d'un autre ordinateur (conversation synchronisée), ou supprimé depuis : rien ne part d'ailleurs
+      if (body.name === 'run_command' && !body.args?.cwd && !(await fs.stat(cwd).then((s) => s.isDirectory(), () => false)))
+        return send(res, 200, { ok: false, output: `Dossier de travail introuvable sur cet ordinateur : ${cwd}. Rien n'a été lancé. Choisis d'abord un dossier d'ici avec set_working_dir (dossier personnel : ${os.homedir()}).` })
       const result = await runTool(String(body.name ?? ''), body.args ?? {}, cwd).catch(
         (e: Error): ToolResult => ({ ok: false, output: e.message }),
       )

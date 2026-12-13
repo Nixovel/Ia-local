@@ -8,6 +8,7 @@
 import type { Attachment, Conversation, Message } from '../store'
 import { formatBytes } from './format'
 import type { ApiMessage } from './ollama'
+import { posteDuDossier, type Poste } from './agent'
 import { langFromFilename } from './codeblocks'
 import { noteDuNiveau, type NiveauReflexion, type Pas } from './reflexion'
 import { etapeEchouee } from './brouillon'
@@ -98,6 +99,18 @@ export function texteJoint(f: Attachment): string {
   )
 }
 
+/**
+ * Conversation passée d'un ordinateur à l'autre (synchronisation Mac ↔ PC) : jointe au premier message écrit sur le nouveau.
+ * Sans elle, le modèle reprend les chemins et les commandes de l'autre système, qu'il voit dans ses actions passées.
+ */
+const notePoste = (avant: Poste, ici: Poste): string =>
+  `(Note de Lumen, pas de l'utilisateur : l'utilisateur continue cette conversation sur un autre ordinateur. À partir de ce message, tes outils ` +
+  `(commandes, fichiers, labo) agissent sur celui-ci, sous ${ici}, et plus sur le précédent, sous ${avant}. Utilise les chemins et les commandes de ` +
+  `${ici}. Les fichiers créés avant sont restés sur l'autre ordinateur : vérifie ce qui existe ici, et recrée ce qu'il te faut.)`
+
+/** Ordinateur d'un message de l'utilisateur ; avant cette version, d'après son dossier de travail. */
+const posteDe = (m: Message): Poste | undefined => m.poste ?? posteDuDossier(m.dossier)
+
 export type OptionsHistorique = {
   /**
    * Passage de relais de la requête en cours : note jointe au message `id` (la réponse qui le dira, Message.context.from,
@@ -135,6 +148,17 @@ export function buildMessages(msgs: Message[], system: string, vision: boolean, 
   // Messages envoyés juste après un arrêt en pleine tâche : ils portent la consigne de répondre d'abord (RESUME_NOTE)
   const resumed = new Set(msgs.flatMap((m, i) => (m.role === 'user' && !m.relance && i > 0 && cutShort(msgs[i - 1]) ? [m.id] : [])))
   const indice = new Map(msgs.map((m, i) => [m.id, i]))
+  // Premier message écrit sur un autre ordinateur que les précédents, si des outils ont déjà agi sur celui d'avant
+  const changements = new Map<string, string>()
+  let poste: Poste | undefined
+  let agi = false
+  for (const m of msgs) {
+    if (m.role === 'assistant') agi ||= !!m.toolCalls?.length
+    const p = m.role === 'user' && !m.relance ? posteDe(m) : undefined
+    if (!p) continue
+    if (agi && poste && p !== poste) changements.set(m.id, notePoste(poste, p))
+    poste = p
+  }
   // Avec un résumé, les messages qu'il couvre sont remplacés par lui.
   const cut = summary ? msgs.findIndex((m) => m.id === summary.uptoId) : -1
   const sys = [
@@ -181,6 +205,8 @@ export function buildMessages(msgs: Message[], system: string, vision: boolean, 
         ? { de: suivant.context.from, resume: suivant.context.mode === 'summary' }
         : o.relais?.id === m.id ? o.relais : undefined
       if (relais) parts.push(noteRelais(prettyName(relais.de), relais.resume))
+      const changement = changements.get(m.id)
+      if (changement) parts.push(changement)
       if (m.midTurn) parts.push(MIDTURN_NOTE)
       else if (resumed.has(m.id)) parts.push(RESUME_NOTE)
       const images = vision

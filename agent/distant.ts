@@ -134,6 +134,8 @@ const F_JOURNAL = path.join(DOSSIER, 'journal.jsonl')
 
 const PORT_DEFAUT = 5180
 const MAX_CORPS = 32 * 1024 * 1024
+/** Discussion d'un ordinateur jumelé : autant que son relais en envoie (agent/pc-distant.ts). */
+const MAX_CORPS_ORDINATEUR = 64 * 1024 * 1024
 const DUREE_CODE = 5 * 60_000
 /** Code d'un ordinateur, ou d'un téléphone par Tor : durée demandée ({"minutes": n}, l'appareil n'est pas toujours sous
  *  la main), plafonnée. */
@@ -607,15 +609,25 @@ function nettoyerOutils(v: unknown): Obj[] | string {
   return sortie
 }
 
-/** Appels d'outils d'une réponse précédente (le téléphone les a exécutés et renvoie leurs résultats). */
-function nettoyerAppels(v: unknown): Obj[] | string {
-  if (!Array.isArray(v) || v.length > 8) return 'Appels d’outils invalides (8 au plus).'
+/**
+ * Ce qu'une discussion peut contenir. Téléphone : des messages, quelques photos, de petits appels d'outils. Ordinateur
+ * jumelé : ses modes Agent et Labo, exécutés chez lui, renvoient à chaque étape toute la séance (fichiers entiers écrits,
+ * captures d'écran, centaines d'actions) ; un refus y bloquerait la conversation pour de bon. Le tout reste borné (corps, en octets).
+ */
+type Limites = { messages: number; images: number; appels: number; arguments: number; capturesOutils: boolean; corps: number }
+const LIMITES_TELEPHONE: Limites = { messages: 500, images: 16, appels: 8, arguments: 20_000, capturesOutils: false, corps: MAX_CORPS }
+const LIMITES_ORDINATEUR: Limites = { messages: 10_000, images: 200, appels: 100, arguments: 8 * 1024 * 1024, capturesOutils: true, corps: MAX_CORPS_ORDINATEUR }
+const limitesDe = (a: Appareil) => (estOrdinateur(a) ? LIMITES_ORDINATEUR : LIMITES_TELEPHONE)
+
+/** Appels d'outils d'une réponse précédente (l'appareil les a exécutés et renvoie leurs résultats). */
+function nettoyerAppels(v: unknown, max: Limites): Obj[] | string {
+  if (!Array.isArray(v) || v.length > max.appels) return `Appels d’outils invalides (${max.appels} au plus).`
   const sortie: Obj[] = []
   for (const c of v as Obj[]) {
     const f = (c && typeof c === 'object' ? c.function : null) as Obj | null
     if (!f || typeof f !== 'object' || typeof f.name !== 'string' || !NOM_OUTIL.test(f.name)) return 'Appel d’outil invalide.'
     const args = f.arguments ?? {}
-    if ((typeof args !== 'string' && (typeof args !== 'object' || Array.isArray(args))) || tailleJson(args) > 20_000) return 'Arguments d’outil invalides.'
+    if ((typeof args !== 'string' && (typeof args !== 'object' || Array.isArray(args))) || tailleJson(args) > max.arguments) return 'Arguments d’outil invalides.'
     sortie.push({ ...(typeof c.id === 'string' && ID_APPEL.test(c.id) ? { id: c.id } : {}), function: { name: f.name, arguments: typeof args === 'string' ? args : JSON.parse(JSON.stringify(args)) } })
   }
   return sortie
@@ -686,10 +698,10 @@ function garderImage(cache: Map<string, string>, base64: string): void {
   }
 }
 
-function nettoyerDiscussion(b: Obj, cache?: Map<string, string>, manquantes: string[] = []): Obj | string {
+function nettoyerDiscussion(b: Obj, max: Limites, cache?: Map<string, string>, manquantes: string[] = []): Obj | string {
   const modele = b.model
   if (typeof modele !== 'string' || !modele.startsWith('lumen/') || modele.length > 300) return 'Modèle invalide : seuls les modèles du moteur de Lumen (lumen/…) sont permis.'
-  if (!Array.isArray(b.messages) || !b.messages.length || b.messages.length > 500) return 'Messages manquants ou trop nombreux (500 au plus).'
+  if (!Array.isArray(b.messages) || !b.messages.length || b.messages.length > max.messages) return `Messages manquants ou trop nombreux (${max.messages} au plus).`
   const messages: Obj[] = []
   let images = 0
   for (const m of b.messages as Obj[]) {
@@ -699,7 +711,7 @@ function nettoyerDiscussion(b: Obj, cache?: Map<string, string>, manquantes: str
     const sortie: Obj = { role: m.role, content: m.content }
     if (m.role === 'assistant' && typeof m.thinking === 'string' && m.thinking.length <= 400_000) sortie.thinking = m.thinking
     if (m.role === 'assistant' && m.tool_calls !== undefined) {
-      const appels = nettoyerAppels(m.tool_calls)
+      const appels = nettoyerAppels(m.tool_calls, max)
       if (typeof appels === 'string') return appels
       if (appels.length) sortie.tool_calls = appels
     }
@@ -709,7 +721,8 @@ function nettoyerDiscussion(b: Obj, cache?: Map<string, string>, manquantes: str
       if (typeof m.tool_call_id === 'string' && ID_APPEL.test(m.tool_call_id)) sortie.tool_call_id = m.tool_call_id
     }
     if (Array.isArray(m.images) && m.images.length) {
-      if (m.role !== 'user') return 'Seuls vos messages peuvent porter des images.'
+      // Résultat d'un outil de l'ordinateur jumelé : capture de son écran, de son labo ou d'une page web
+      if (m.role !== 'user' && !(m.role === 'tool' && max.capturesOutils)) return 'Seuls vos messages peuvent porter des images.'
       const liste: string[] = []
       for (const i of m.images) {
         // photo déjà envoyée : son empreinte seulement
@@ -729,7 +742,7 @@ function nettoyerDiscussion(b: Obj, cache?: Map<string, string>, manquantes: str
     }
     messages.push(sortie)
   }
-  if (images > 16) return 'Trop d’images dans la discussion (16 au plus).'
+  if (images > max.images) return `Trop d’images dans la discussion (${max.images} au plus).`
   const outils = b.tools === undefined ? [] : nettoyerOutils(b.tools)
   if (typeof outils === 'string') return outils
   const options: Obj = {}
@@ -1091,7 +1104,7 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
       if (!noms.includes(modele)) return envoyer(res, 404, { error: 'Modèle inconnu de Lumen sur cet ordinateur.' })
       const dejaCharge = (Array.isArray(ps.json.models) ? (ps.json.models as Obj[]) : []).some((x) => x.name === modele)
       const consignes = (Array.isArray(b.messages) ? (b.messages as Obj[]) : []).filter((m) => m?.role === 'system').slice(0, 2)
-      const essai = nettoyerDiscussion({ model: modele, messages: [...consignes, { role: 'user', content: '.' }], tools: b.tools, think: b.think })
+      const essai = nettoyerDiscussion({ model: modele, messages: [...consignes, { role: 'user', content: '.' }], tools: b.tools, think: b.think }, limitesDe(appareil))
       if (typeof essai === 'string') return envoyer(res, 400, { error: essai })
       // un seul préchauffage à la fois par modèle et par consignes
       const cle = `${modele}\n${createHash('sha256').update(JSON.stringify([essai.messages, essai.tools ?? null, essai.think ?? null])).digest('hex')}`
@@ -1139,7 +1152,7 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
 
     if (route === '/lumen/api/chat' && methode === 'POST') {
       const manquantes: string[] = []
-      const corps = nettoyerDiscussion(await lireCorps(req), imagesDe(appareil.id), manquantes)
+      const corps = nettoyerDiscussion(await lireCorps(req, limitesDe(appareil).corps), limitesDe(appareil), imagesDe(appareil.id), manquantes)
       if (typeof corps === 'string') return envoyer(res, 400, { error: corps })
       if (manquantes.length) return envoyer(res, 409, { error: 'Photos à renvoyer (oubliées par l’ordinateur).', manquantes })
       ligne.modele = String(corps.model)
