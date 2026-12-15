@@ -34,6 +34,7 @@ import { collecteur, sortiePourOutil } from './sortie'
 import { demarrerVeille } from './machines'
 import { occupationMemoire } from './occupation'
 import { inspecter, routeJoint } from './joints'
+import { grepCode, globFichiers } from './recherche'
 
 const TOKEN = randomBytes(24).toString('hex')
 const isMac = process.platform === 'darwin'
@@ -206,6 +207,11 @@ async function runTool(name: string, a: Record<string, unknown>, cwd: string): P
     // Dossiers lourds (node_modules, .git…) comptés, pas listés ; 100 entrées au plus pour le modèle (agent/fichiers.ts)
     case 'list_dir':
       return listerDossier(expand(str('path') || '.', cwd), a)
+    // Recherche de code (agent/recherche.ts, pur Node) : chemins par motif, et lignes par expression régulière
+    case 'glob':
+      return globFichiers(a, expand(str('path') || '.', cwd))
+    case 'grep':
+      return grepCode(a, expand(str('path') || '.', cwd))
     case 'open': {
       const target = str('target').trim()
       if (!target) return { ok: false, output: 'Paramètre « target » manquant.' }

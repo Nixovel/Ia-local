@@ -4,7 +4,7 @@ import { draftOptions, isApiModel, isPcModel, isRemoteModel, ollama, type ApiMes
 import { notifier } from './lib/notifications'
 import { formatCtx, isChatModel, isGiantModel, prettyName, sameModel, supportsThinking, supportsTools, supportsVision } from './lib/models'
 import {
-  agentInfo, CALC_TOOL_NAMES, calculInfo, callTool, CLIENT_TOOLS, corrigerChoix, dossierDe, envoyerFichier, JOINT_TOOL_NAMES, LAB_TOOL_NAMES, needsApproval, noterDossier, parseTextToolCalls, posteIci, TOOL_NAMES, WEB_TOOL_NAMES,
+  agentInfo, CALC_TOOL_NAMES, calculInfo, callTool, CLIENT_TOOLS, corrigerChoix, dossierDe, envoyerFichier, JOINT_TOOL_NAMES, LAB_TOOL_NAMES, needsApproval, noterDossier, PLAN_TOOL_NAMES, parseTextToolCalls, posteIci, TOOL_NAMES, WEB_TOOL_NAMES,
   type ToolResult,
 } from './lib/agent'
 import { navigateur, weather, webFetch, webSearch, webView } from './lib/web'
@@ -30,6 +30,7 @@ import {
 import { useLabScreen } from './lib/labScreen'
 import { enqueue, takeQueue, type Queued } from './lib/queue'
 import { executerAppels, lecturesWeb, OUTILS_LECTURE, rappelLectures, type Prepare } from './lib/executionOutils'
+import { executerPlan } from './lib/plan'
 import { tokensOf } from './lib/jetons'
 import {
   appliquerCorrections, blocsAVerifier, contientDuCode, demandeDeCode, echantillonnagePour, erreursDe, etatFinal, fichiersVerifies,
@@ -459,6 +460,8 @@ type ContexteOutil = { convId?: string; accord?: string }
 
 /** Outils exécutés par l'interface : profil matériel, installation de modèles, accès Internet. */
 async function runClientTool(name: string, args: Record<string, unknown>, ctx: ContexteOutil = {}): Promise<ToolResult> {
+  // Liste d'étapes d'une tâche longue (lib/plan.ts) : rien ne touche l'ordinateur
+  if (name === 'plan') return executerPlan(args)
   if (name === 'system_info') {
     const hw = await fetchHardware()
     // Les modèles du PC distant et ceux en ligne ne tournent pas ici : listés à part, sans les juger d'après la mémoire
@@ -778,7 +781,7 @@ async function modeOutil(convId: string, call: Pick<ToolCall, 'name' | 'args'>, 
   // Un outil n'est utilisable que si son option est activée (mode Agent, Recherche Internet, ou Labo).
   // Les méta-outils ne touchent pas l'ordinateur (ils éditent la boîte) : toujours permis.
   const st = useStore.getState()
-  const kind: 'agent' | 'web' | 'lab' | 'calc' | 'joint' | 'meta' =
+  const kind: 'agent' | 'web' | 'lab' | 'calc' | 'joint' | 'meta' | 'plan' =
     dyn === 'command' ? 'agent'
     : dyn === 'web' ? 'web'
     : dyn === 'meta' ? 'meta'
@@ -786,14 +789,16 @@ async function modeOutil(convId: string, call: Pick<ToolCall, 'name' | 'args'>, 
     : LAB_TOOL_NAMES.has(call.name) ? 'lab'
     : CALC_TOOL_NAMES.has(call.name) ? 'calc'
     : JOINT_TOOL_NAMES.has(call.name) ? 'joint'
+    : PLAN_TOOL_NAMES.has(call.name) ? 'plan'
     : 'agent'
   // « Calculer » : proposé avec Agent ou Web, ou dans une conversation où un calcul a été demandé
   const calcOn = st.agentMode || st.webSearch || !!st.conversations[convId]?.calcul
   // Lire dans un fichier joint : proposé dans les conversations qui en ont un, quels que soient les modes
   if (kind === 'joint' && !aUnJoint(st.conversations[convId]?.messages)) return `Outil non activé : ${call.name}. Aucun fichier de ce genre n'est joint à cette conversation.`
-  if (kind !== 'meta' && kind !== 'joint' && (kind === 'web' ? !st.webSearch : kind === 'lab' ? !st.labMode : kind === 'calc' ? !calcOn : !st.agentMode)) {
+  // « Plan » : proposé en mode Agent comme en mode Labo
+  if (kind !== 'meta' && kind !== 'joint' && (kind === 'web' ? !st.webSearch : kind === 'lab' ? !st.labMode : kind === 'calc' ? !calcOn : kind === 'plan' ? !(st.agentMode || st.labMode) : !st.agentMode)) {
     const why =
-      kind === 'web' ? 'La recherche Internet est désactivée.' : kind === 'lab' ? 'Le labo est désactivé.' : kind === 'calc' ? "L'outil Calculer n'est pas proposé dans cette conversation." : 'Le mode Agent est désactivé.'
+      kind === 'web' ? 'La recherche Internet est désactivée.' : kind === 'lab' ? 'Le labo est désactivé.' : kind === 'calc' ? "L'outil Calculer n'est pas proposé dans cette conversation." : kind === 'plan' ? 'Les modes Agent et Labo sont désactivés.' : 'Le mode Agent est désactivé.'
     return `Outil non activé : ${call.name}. ${why}`
   }
   const allowed = st.conversations[convId]?.allowedTools ?? []

@@ -104,7 +104,9 @@ s'ouvre à la fin.
     en option) au lieu de le retaper : une ligne corrigée dans un fichier de 400 lignes coûte ≈ 110 jetons écrits au lieu
     de ≈ 6 600 (≈ 16 s au lieu de ≈ 12 min). Le passage doit être unique ; sinon l'outil dit combien de fois et à quelles
     lignes il apparaît, ou montre les lignes les plus proches (numérotées) s'il est introuvable. Fins de ligne CRLF / LF
-    et encodage (BOM, UTF-16) gardés ; espaces en fin de ligne tolérés seulement si la correspondance reste unique.
+    et encodage (BOM, UTF-16) gardés ; espaces en fin de ligne, guillemets typographiques (“ ” ‘ ’), tirets Unicode
+    (– —) et espaces insécables tolérés seulement si la correspondance reste unique (comme le `edit` d'OpenCode) : le
+    vrai passage du fichier est remplacé, le reste garde ses caractères.
     Même validation que `write_file` ; la carte montre l'avant / après, et « Voir le fichier » le fichier obtenu.
   - `read_file` lit une plage (`start_line`, `end_line`) ; sans plage, ≈ 400 lignes ou 30 Ko au plus, avec le nombre
     total de lignes et la façon de lire la suite.
@@ -116,6 +118,17 @@ s'ouvre à la fin.
     `.git`, `__pycache__`… comptés, pas listés ; 100 entrées au plus, le reste résumé.
   - Code : `agent/edition.ts`, `agent/sortie.ts`, `agent/fichiers.ts` ; tests : `node scripts/test-outils.mjs` ;
     mesure avant / après (tokeniseur réel de Flash-Next) : `node scripts/mesure-outils.mjs`.
+- **Recherche de code** (inspirée d'OpenCode), en pur Node (ni `rg` ni `find` requis, même sortie sur Mac, Windows et
+  Linux) : `grep` (expression régulière, filtre `glob` de noms de fichiers, `ignore_case` ; « fichier », puis
+  « ligne: texte ») et `glob` (motifs `**/*.ts`, `src/**/*.py`, les fichiers les plus récents d'abord). `node_modules`,
+  `.git`, binaires et fichiers de plus de 2 Mo sautés, liens de dossier jamais suivis, sortie plafonnée (150 lignes,
+  60 fichiers, 200 chemins) avec un conseil pour affiner. Lecture seule : sans validation dans le dossier de travail,
+  en parallèle des autres lectures. Code : `agent/recherche.ts` ; tests : `node scripts/test-recherche.mjs`.
+- **Plan** (outil `plan`, comme le `todowrite` d'OpenCode), en mode Agent et en mode Labo : pour une tâche de 3 étapes
+  ou plus, le modèle tient une liste cochable (`[ ]` à faire, `[>]` en cours, `[x]` faite) qu'il renvoie complète à
+  chaque mise à jour ; la carte affiche l'avancement (« 2/5 · Écrire la fonction »). Format lu avec tolérance (puces,
+  numéros, ☐ ▶ ☑, et même le tableau JSON d'autres agents). Rien ne touche l'ordinateur : sans validation. Code :
+  `src/lib/plan.ts` ; tests : `node scripts/test-plan.mjs`.
 
 ## Recherche Internet (option, désactivée par défaut)
 

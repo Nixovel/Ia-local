@@ -87,6 +87,12 @@ function cible(t: ToolCall): string {
       return norm(a.query)
     case 'inspect_file':
       return [a.path, a.vue, a.entree, a.chercher, a.debut].map(norm).join('|')
+    case 'grep':
+      return [a.pattern, a.path, a.glob, a.ignore_case].map(norm).join('|')
+    case 'glob':
+      return [a.pattern, a.path].map(norm).join('|')
+    case 'plan':
+      return 'plan'
     default:
       return JSON.stringify(a)
   }
@@ -159,6 +165,12 @@ export function ligneCompacte(t: ToolCall, sortie: string): string {
       return `[fichier lu dans le labo ${enLigne(a.lab, 20)} : ${enLigne(a.path)}, ${n} lignes ; relis-le si besoin]`
     case 'list_dir':
       return `[contenu du dossier ${enLigne(a.path || '.')} : ${Math.max(0, n - 1)} entrées ; relance list_dir si besoin]`
+    case 'grep':
+      return `[recherche de « ${enLigne(a.pattern, 60)} »${a.glob ? ` dans ${enLigne(a.glob, 30)}` : ''}${a.path ? ` sous ${enLigne(a.path)}` : ''} : ${omises} ; relance grep si besoin]`
+    case 'glob':
+      return `[fichiers « ${enLigne(a.pattern, 60)} »${a.path ? ` sous ${enLigne(a.path)}` : ''} : ${omises} ; relance glob si besoin]`
+    case 'plan':
+      return `[ancienne version du plan : ${omises} ; seule la dernière compte]`
     case 'run_command':
       return commande(a.command)
     case 'lab_run':

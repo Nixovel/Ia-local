@@ -107,6 +107,22 @@ try {
     verifier('résumé de la modification : lignes numérotées et contexte', /Modifié : f\.py \(1 remplacement, trouvé en ignorant les espaces/.test(ed.resumeEdition('f.py', e)) && /2│ {5}x = 2/.test(ed.resumeEdition('f.py', e)), ed.resumeEdition('f.py', e))
   }
   {
+    // Guillemets typographiques, tirets Unicode, espaces insécables : tolérés si uniques
+    const courbes = ed.appliquerEdition('const s = “bonjour”\n', 'const s = "bonjour"', 'const s = "salut"')
+    verifier('guillemets courbes dans le fichier, ASCII dans old_string', courbes.ok && courbes.tolerance === 'les guillemets, tirets ou espaces spéciaux' && courbes.contenu === 'const s = "salut"\n', JSON.stringify(courbes))
+    const inverse = ed.appliquerEdition('const s = "bonjour"\n', 'const s = “bonjour”', 'const s = "salut"')
+    verifier('guillemets courbes dans old_string, ASCII dans le fichier', inverse.ok && inverse.contenu === 'const s = "salut"\n', JSON.stringify(inverse))
+    const tiret = ed.appliquerEdition('x = a — b\n', 'x = a - b', 'x = 0')
+    verifier('tiret cadratin toléré', tiret.ok && tiret.contenu === 'x = 0\n', JSON.stringify(tiret))
+    const insec = ed.appliquerEdition('a = 1 + 2\n', 'a = 1 + 2', 'a = 3')
+    verifier('espace insécable toléré', insec.ok && insec.contenu === 'a = 3\n', JSON.stringify(insec))
+    // Le reste du fichier garde ses vrais caractères (seul le passage visé change)
+    const garde = ed.appliquerEdition('let a = “gardé”\nlet b = "cible"\n', 'let b = "cible"', 'let b = "ok"')
+    verifier('les autres caractères spéciaux du fichier sont gardés', garde.ok && garde.contenu === 'let a = “gardé”\nlet b = "ok"\n', JSON.stringify(garde))
+    const exact = ed.appliquerEdition('x = "y"\n', 'x = "y"', 'x = "z"')
+    verifier('correspondance exacte : aucune tolérance signalée', exact.ok && !exact.tolerance, JSON.stringify(exact))
+  }
+  {
     // Encodages
     const bom = Buffer.from('\ufeffprint("é")\n', 'utf8')
     const r = ed.editerOctets(bom, { old_string: 'print("é")', new_string: 'print("è")' }, 'x.py')
@@ -266,7 +282,7 @@ try {
   console.log('6. Définitions des outils et validations')
   {
     const noms = (l) => l.map((t) => t.function.name)
-    verifier('edit_file ajouté en dernier, ordre des autres inchangé', JSON.stringify(noms(ag.TOOLS)) === JSON.stringify(['set_working_dir', 'run_command', 'list_dir', 'read_file', 'write_file', 'open', 'screenshot', 'applescript', 'system_info', 'install_model', 'vpn', 'edit_file']), noms(ag.TOOLS))
+    verifier('edit_file, puis grep et glob ajoutés en dernier, ordre des autres inchangé', JSON.stringify(noms(ag.TOOLS)) === JSON.stringify(['set_working_dir', 'run_command', 'list_dir', 'read_file', 'write_file', 'open', 'screenshot', 'applescript', 'system_info', 'install_model', 'vpn', 'edit_file', 'grep', 'glob']), noms(ag.TOOLS))
     verifier('lab_edit_file ajouté en dernier, ordre des autres inchangé', JSON.stringify(noms(ag.LAB_TOOLS)) === JSON.stringify(['lab_run', 'lab_write_file', 'lab_read_file', 'lab_screenshot', 'lab_copy_in', 'android_adb', 'build_exe', 'lab_edit_file']), noms(ag.LAB_TOOLS))
     const edit = ag.TOOLS.find((t) => t.function.name === 'edit_file').function.parameters
     verifier('edit_file : path, old_string, new_string requis ; replace_all booléen', JSON.stringify(edit.required) === '["path","old_string","new_string"]' && edit.properties.replace_all.type === 'boolean')

@@ -37,6 +37,24 @@ const echapper = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const versLF = (s: string) => s.replace(/\r\n?/g, '\n')
 const sauts = (s: string) => (s.match(/\n/g) ?? []).length
 
+/**
+ * Normalise les signes que les modèles recopient souvent autrement que le fichier, chacun en UN caractère (la longueur
+ * est gardée, donc les index d'une version normalisée tombent sur les mêmes positions que le texte d'origine) :
+ * guillemets typographiques → ' ou ", tirets Unicode → -, espaces insécables ou fins → espace ordinaire. Ni les « »,
+ * ni l'accent grave `, ne sont touchés (caractères à part entière dans du code).
+ */
+const SIGNES: [RegExp, string][] = [
+  [/[‘’‚′‵]/g, "'"],
+  [/[“”„″]/g, '"'],
+  [/[‐‑‒–—―−]/g, '-'],
+  [/[      ]/g, ' '],
+]
+function normaliser(s: string): string {
+  let r = s
+  for (const [re, c] of SIGNES) r = r.replace(re, c)
+  return r
+}
+
 /** Numéro de ligne (à partir de 1) d'une position du texte : recherche dichotomique dans les débuts de ligne. */
 function numeroteur(t: string): (pos: number) => number {
   const nl: number[] = []
@@ -66,8 +84,8 @@ export type Edition =
       remplacements: number
       /** Lignes (à partir de 1) du nouveau texte, dans le fichier modifié : [début, fin] de chaque remplacement. */
       plages: [number, number][]
-      /** Le passage n'a été trouvé qu'en ignorant les espaces en fin de ligne. */
-      tolerance: boolean
+      /** Non vide si le passage n'a été trouvé qu'en tolérant une différence : le texte de cette différence (espaces de fin, guillemets/tirets/espaces spéciaux). */
+      tolerance: string
     }
   | { ok: false; erreur: string }
 
@@ -98,18 +116,32 @@ export function appliquerEdition(texte: string, ancienBrut: string, nouveauBrut:
   const nouveau = versLF(nouveauBrut)
   if (!ancien) return { ok: false, erreur: `old_string est vide : pour créer un fichier ou le réécrire en entier, utilise ${ecrire}.` }
   if (ancien === nouveau) return { ok: false, erreur: 'old_string et new_string sont identiques : rien à changer.' }
-  let re = motif(ancien, false)
-  let pos = positions(texte, re)
-  let tolerance = false
-  if (!pos.length) {
-    // Espaces en fin de ligne en trop ou en moins : tolérés seulement si le passage reste unique
-    const souple = motif(ancien, true)
-    const p = positions(texte, souple, 2)
-    if (p.length === 1 && ancien.replace(/[ \t]+$/gm, '').trim()) {
-      re = souple
-      pos = p
-      tolerance = true
+  const ancienUtile = ancien.replace(/[ \t]+$/gm, '').trim()
+  // Essais du plus strict au plus tolérant ; une tolérance ne sert que si rien de plus strict ne correspond, et
+  // seulement si le passage reste UNIQUE. Les index d'une version normalisée (guillemets/tirets/espaces) tombent sur
+  // les mêmes positions que le texte d'origine (chaque remplacement est un caractère pour un caractère).
+  const na = normaliser(ancien)
+  const nt = normaliser(texte)
+  const essais: { source: string; re: RegExp; tol: string; unique: boolean }[] = [{ source: texte, re: motif(ancien, false), tol: '', unique: false }]
+  if (ancienUtile) {
+    essais.push({ source: texte, re: motif(ancien, true), tol: 'les espaces en fin de ligne', unique: true })
+    if (na !== ancien || nt !== texte) {
+      essais.push({ source: nt, re: motif(na, false), tol: 'les guillemets, tirets ou espaces spéciaux', unique: true })
+      essais.push({ source: nt, re: motif(na, true), tol: 'les guillemets, tirets ou espaces spéciaux', unique: true })
     }
+  }
+  let source = texte
+  let re = essais[0].re
+  let pos: number[] = []
+  let tolerance = ''
+  for (const e of essais) {
+    const p = positions(e.source, e.re, e.unique ? 2 : 1000)
+    if (!p.length || (e.unique && p.length !== 1)) continue
+    source = e.source
+    re = e.re
+    pos = p
+    tolerance = e.tol
+    break
   }
   if (!pos.length) return { ok: false, erreur: introuvable(texte, ancien) }
   const ligneDe = numeroteur(texte)
@@ -133,14 +165,17 @@ export function appliquerEdition(texte: string, ancienBrut: string, nouveauBrut:
   let contenu = ''
   let fin = 0
   re.lastIndex = 0
-  for (const m of texte.matchAll(re)) {
+  // On itère sur la version qui a trouvé (`source`), mais on découpe le texte d'origine (index identiques) : le fichier
+  // garde ses vrais caractères, seul le passage visé est remplacé.
+  for (const m of source.matchAll(re)) {
     const i = m.index ?? 0
-    const r = remplacement(m[0])
+    const trouve = texte.slice(i, i + m[0].length)
+    const r = remplacement(trouve)
     contenu += texte.slice(fin, i) + r
     fin = i + m[0].length
     const debut = ligneDe(i) + decalage
     plages.push([debut, Math.max(debut, debut + sauts(r) - (r.endsWith('\n') ? 1 : 0))])
-    decalage += sauts(r) - sauts(m[0])
+    decalage += sauts(r) - sauts(trouve)
   }
   contenu += texte.slice(fin)
   return { ok: true, contenu, remplacements: plages.length, plages, tolerance }
@@ -228,7 +263,7 @@ function introuvable(texte: string, ancien: string): string {
 export function resumeEdition(chemin: string, e: Extract<Edition, { ok: true }>): string {
   const lignes = versLF(e.contenu).split('\n')
   if (lignes.length > 1 && lignes[lignes.length - 1] === '') lignes.pop()
-  const tete = `Modifié : ${chemin} (${e.remplacements} remplacement${e.remplacements > 1 ? 's' : ''}${e.tolerance ? ', trouvé en ignorant les espaces en fin de ligne' : ''} ; ${lignes.length} lignes au total).`
+  const tete = `Modifié : ${chemin} (${e.remplacements} remplacement${e.remplacements > 1 ? 's' : ''}${e.tolerance ? `, trouvé en ignorant ${e.tolerance}` : ''} ; ${lignes.length} lignes au total).`
   if (e.remplacements > 3) return `${tete}\nLignes modifiées : ${e.plages.map(([a]) => a).slice(0, 20).join(', ')}${e.plages.length > 20 ? ', …' : ''}.`
   const extraits = e.plages.map(([a, b]) => {
     const de = Math.max(1, a - 2)

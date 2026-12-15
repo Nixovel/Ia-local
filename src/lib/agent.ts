@@ -7,6 +7,7 @@ export type ToolName =
   | 'system_info' | 'install_model' | 'web_search' | 'web_fetch' | 'web_view' | 'weather'
   | 'lab_run' | 'lab_write_file' | 'lab_read_file' | 'lab_screenshot' | 'lab_copy_in' | 'android_adb' | 'build_exe'
   | 'vpn' | 'run_python' | 'edit_file' | 'lab_edit_file' | 'phone_run' | 'phone_screen' | 'phone_file' | 'inspect_file'
+  | 'grep' | 'glob' | 'plan'
   | 'browser_open' | 'browser_click' | 'browser_type' | 'browser_key' | 'browser_scroll' | 'browser_back' | 'browser_read'
 /**
  * `page` : adresse finale et titre d'une page vue avec web_view (affichés sous sa capture). `complet` : la sortie entière
@@ -78,6 +79,17 @@ export const TOOLS: OutilApi[] = [
     new_string: { type: 'string', description: 'Le nouveau texte (vide pour supprimer le passage)' },
     replace_all: { type: 'boolean', description: 'true pour remplacer toutes les occurrences de old_string (optionnel)' },
   }, ['path', 'old_string', 'new_string']),
+  // Ajoutés en dernier (l'ordre des autres outils, gardé en cache, ne change pas) : recherche de code (agent/recherche.ts)
+  fn('grep', "Cherche une expression régulière dans les fichiers d'un dossier (récursif ; sans node_modules, .git ni binaires) : fichier, ligne et texte de chaque correspondance. Mieux qu'une commande shell.", {
+    pattern: { type: 'string', description: 'Expression régulière, ex. « def charger » ou « TODO »' },
+    path: { type: 'string', description: 'Dossier ou fichier (dossier de travail par défaut)' },
+    glob: { type: 'string', description: 'Filtre de noms de fichiers, ex. « *.ts »' },
+    ignore_case: { type: 'boolean', description: 'true : ignorer la casse' },
+  }, ['pattern']),
+  fn('glob', 'Liste les fichiers dont le chemin correspond à un motif, les plus récents d’abord (sans node_modules ni .git).', {
+    pattern: { type: 'string', description: 'Motif, ex. « **/*.py », « src/**/*.ts »' },
+    path: { type: 'string', description: 'Dossier de base (dossier de travail par défaut)' },
+  }, ['pattern']),
 ]
 
 /**
@@ -243,14 +255,26 @@ export const JOINT_TOOLS: OutilApi[] = [
 ]
 export const JOINT_TOOL_NAMES = new Set<string>(JOINT_TOOLS.map((t) => t.function.name))
 
-export const TOOL_NAMES = new Set<string>([...TOOLS, ...PHONE_TOOLS, ...WEB_TOOLS, ...LAB_TOOLS, ...CALC_TOOLS, ...JOINT_TOOLS].map((t) => t.function.name))
+/**
+ * « Plan » (modes Agent et Labo) : la liste d'étapes d'une tâche longue, tenue par le modèle et visible par l'utilisateur
+ * (lib/plan.ts, comme le « todowrite » d'OpenCode). Exécuté dans l'interface, sans validation : rien ne touche l'ordinateur.
+ */
+export const PLAN_TOOLS: OutilApi[] = [
+  fn('plan', "Ta liste d'étapes pour une tâche de 3 étapes ou plus, visible par l'utilisateur : appelle-le au début, puis avec tes actions à chaque étape commencée ou finie. Liste complète, une étape par ligne : [ ] à faire, [>] en cours (une seule), [x] faite.", {
+    items: { type: 'string', description: 'Ex. « [x] Lire le code\\n[>] Écrire la fonction\\n[ ] Tester »' },
+  }, ['items']),
+]
+export const PLAN_TOOL_NAMES = new Set<string>(PLAN_TOOLS.map((t) => t.function.name))
+
+export const TOOL_NAMES = new Set<string>([...TOOLS, ...PHONE_TOOLS, ...WEB_TOOLS, ...LAB_TOOLS, ...CALC_TOOLS, ...JOINT_TOOLS, ...PLAN_TOOLS].map((t) => t.function.name))
 
 /** Outils exécutés dans l'interface (pas par le pont local). */
-export const CLIENT_TOOLS = new Set(['system_info', 'install_model', ...WEB_TOOL_NAMES])
+export const CLIENT_TOOLS = new Set(['system_info', 'install_model', ...WEB_TOOL_NAMES, ...PLAN_TOOL_NAMES])
 // Le labo est isolé de l'ordinateur : on n'y demande pas de validation, sauf pour y copier des fichiers de l'ordinateur.
-const NO_APPROVAL = new Set(['system_info', ...WEB_TOOL_NAMES, ...JOINT_TOOL_NAMES, ...[...LAB_TOOL_NAMES].filter((n) => n !== 'lab_copy_in')])
+// Le plan ne touche rien : sans validation.
+const NO_APPROVAL = new Set(['system_info', ...WEB_TOOL_NAMES, ...JOINT_TOOL_NAMES, ...PLAN_TOOL_NAMES, ...[...LAB_TOOL_NAMES].filter((n) => n !== 'lab_copy_in')])
 
-const READ_ONLY = new Set(['list_dir', 'read_file'])
+const READ_ONLY = new Set(['list_dir', 'read_file', 'grep', 'glob'])
 
 // ---------- Pont local ----------
 let infoPromise: Promise<AgentInfo> | null = null
@@ -427,8 +451,7 @@ export function agentSystemPrompt(info: AgentInfo): string {
     `Dossier personnel : ${info.home}. Le dossier de travail et la date sont rappelés au début de chaque message de l'utilisateur (« Repères » : ceux du dernier message sont les actuels). ${shell}`,
     "Règles :",
     "- Agis avec les outils au lieu de dire à l'utilisateur quoi faire (lister, lire, écrire, lancer des commandes, ouvrir des apps).",
-    "- Si l'utilisateur te demande de travailler dans un dossier, appelle d'abord set_working_dir. Les chemins relatifs partent du dossier de travail.",
-    '- Fichier existant à corriger ou modifier : edit_file (seulement le passage à changer). write_file pour créer un fichier ou le réécrire en entier : il crée les dossiers manquants ; écris alors le fichier complet (pas de « … »).',
+    "- Si l'utilisateur te demande de travailler dans un dossier, appelle d'abord set_working_dir. Les chemins relatifs partent du dossier de travail.",    '- Fichier existant à corriger ou modifier : edit_file (seulement le passage à changer). write_file pour créer un fichier ou le réécrire en entier : il crée les dossiers manquants ; écris alors le fichier complet (pas de « … »).',
     "- Pour conseiller ou installer un modèle d'IA, appelle d'abord system_info, propose un modèle « Fluide », puis install_model si l'utilisateur est d'accord (page Modèles → Découvrir, pour le faire à la main).",
     '- Une étape à la fois : lis le résultat de chaque outil avant la suivante. Si un outil échoue, corrige et réessaie.',
     "- VPN : si l'utilisateur veut changer de pays ou de localisation, masquer son adresse, ou lancer / arrêter le VPN, appelle vpn (connect avec le pays, disconnect, new_ip, status). Ne le lance jamais sans qu'on te le demande.",
@@ -499,8 +522,7 @@ export function consigneAction(reflexion: boolean): string {
     'Façon de travailler :',
     "- Agis tout de suite : quand tu décides d'une action, fais l'appel d'outil dans ce même message. Ne termine jamais un message par « je vais… », « j'écris maintenant… » ou « puis je le teste » sans l'appel correspondant : un message sans appel d'outil met fin à ton tour.",
     "- Prends des initiatives : enchaîne les étapes sûres (écrire un fichier, compiler, lancer les tests, installer un paquet dans le labo, lire un fichier) sans demander la permission. Ne t'arrête que quand la tâche est finie, ou s'il te faut une information ou un accord de l'utilisateur.",
-    "- Pour corriger ou modifier un fichier qui existe déjà, utilise edit_file (lab_edit_file dans un labo) : seulement le passage à changer, recopié exactement, au lieu de réécrire tout le fichier. write_file (lab_write_file) sert à créer un fichier ou à le réécrire entièrement.",
-    ...(reflexion
+    "- Pour corriger ou modifier un fichier qui existe déjà, utilise edit_file (lab_edit_file dans un labo) : seulement le passage à changer, recopié exactement, au lieu de réécrire tout le fichier. write_file (lab_write_file) sert à créer un fichier ou à le réécrire entièrement.",    ...(reflexion
       ? [
           "- Réflexion : au début d'une tâche, réfléchis selon sa difficulté ; ensuite, après chaque résultat d'outil, réfléchis brièvement et agis. Tes notes de réflexion des étapes précédentes te sont rendues : appuie-toi dessus au lieu de tout repenser.",
           "- Si l'étape suivante demande plus de réflexion (erreur à comprendre, conception délicate), écris seule sur une ligne « [réflexion : poussée] » (ou « [réflexion : moyenne] ») avant tes appels d'outils ; « [réflexion : rapide] » pour revenir à une réflexion courte. Lumen monte aussi d'un cran tout seul après un échec.",
@@ -532,7 +554,7 @@ export function labSystemPrompt(arch?: string): string {
 // ---------- Valeurs à choisir dans une liste, mal recopiées ----------
 /** Outil → paramètre → valeurs permises (« lab » : linux, windows-vm, android…). */
 const CHOIX = new Map(
-  [...TOOLS, ...PHONE_TOOLS, ...WEB_TOOLS, ...LAB_TOOLS, ...JOINT_TOOLS].map((t) => [
+  [...TOOLS, ...PHONE_TOOLS, ...WEB_TOOLS, ...LAB_TOOLS, ...JOINT_TOOLS, ...PLAN_TOOLS].map((t) => [
     t.function.name,
     Object.entries((t.function.parameters as { properties: Record<string, Param> }).properties).flatMap(([cle, p]) => (p.enum ? [[cle, p.enum] as const] : [])),
   ]),

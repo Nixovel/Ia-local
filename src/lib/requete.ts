@@ -12,7 +12,7 @@
 import type { Conversation, Message, Project } from '../store'
 import type { ApiMessage, OutilApi } from './ollama'
 import {
-  agentSystemPrompt, CALC_TOOLS, calcSystemPrompt, consigneAction, JOINT_TOOLS, LAB_TOOLS, labSystemPrompt, PHONE_TOOLS, phoneSystemPrompt, TOOLS, turnContext, WEB_TOOLS, webSystemPrompt,
+  agentSystemPrompt, CALC_TOOLS, calcSystemPrompt, consigneAction, JOINT_TOOLS, LAB_TOOLS, labSystemPrompt, PHONE_TOOLS, phoneSystemPrompt, PLAN_TOOLS, TOOLS, turnContext, WEB_TOOLS, webSystemPrompt,
   type AgentInfo,
 } from './agent'
 import { MEMOIRE_TOOLS } from './memoire'
@@ -84,6 +84,8 @@ export function outilsDeLaRequete(e: EntreesPrompt): OutilApi[] {
     ...(agent && e.pont?.telephone ? PHONE_TOOLS : []),
     ...(web ? WEB_TOOLS : []),
     ...(lab ? LAB_TOOLS : []),
+    // Plan des tâches longues (Agent ou Labo) : avant les outils perso, qu'un outil installé en route ne le décale pas
+    ...(agent || lab ? PLAN_TOOLS : []),
     ...(boite ? e.boite.perso : []),
     // En dernier : un fichier joint en cours de route ne change pas les outils d'avant
     ...(joint ? JOINT_TOOLS : []),

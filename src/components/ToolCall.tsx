@@ -1,7 +1,7 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { useEffect, useState } from 'react'
 import {
-  AppWindow, ArrowDownUp, ArrowLeft, BookmarkCheck, BookmarkPlus, BookmarkX, Calculator, Camera, Check, ChevronDown, CloudSun, Code, Compass, Cpu, Download, Eye, FileDiff, FilePen, FileSearch, FileText, FlaskConical, FolderInput, FolderOpen, Globe, Keyboard, LoaderCircle, MousePointerClick, Package, ScanEye, Search, ShieldCheck, ShieldOff, Smartphone, Terminal, Trash2, Wrench, X,
+  AppWindow, ArrowDownUp, ArrowLeft, BookmarkCheck, BookmarkPlus, BookmarkX, Calculator, Camera, Check, ChevronDown, CloudSun, Code, Compass, Cpu, Download, Eye, FileDiff, FilePen, FileSearch, FileText, FlaskConical, FolderInput, FolderOpen, Globe, Keyboard, ListChecks, LoaderCircle, MousePointerClick, Package, ScanEye, Search, ShieldCheck, ShieldOff, Smartphone, Terminal, Trash2, Wrench, X,
   type LucideIcon,
 } from 'lucide-react'
 import { useStore, type Attachment, type Message, type ToolCall } from '../store'
@@ -13,6 +13,7 @@ import { usePanneauNavigateur } from '../lib/navigateurPanneau'
 import { supprimeSurTelephone } from '../lib/agent'
 import { donneeSensible, estOutilMemoire } from '../lib/memoire'
 import { diffEdition } from '../lib/edition'
+import { avancementPlan } from '../lib/plan'
 import { Button } from './ui'
 import { CarteMemoire } from './MemoireCarte'
 
@@ -43,6 +44,9 @@ const META: Record<string, { label: string; icon: LucideIcon; detail: (a: Record
   run_command: { label: 'Commande', icon: Terminal, detail: (a) => String(a.command ?? '') },
   list_dir: { label: 'Lister un dossier', icon: FolderOpen, detail: (a) => String(a.path ?? '.') },
   read_file: { label: 'Lire un fichier', icon: FileText, detail: (a) => String(a.path ?? '') },
+  grep: { label: 'Chercher dans le code', icon: Search, detail: (a) => [String(a.pattern ?? ''), a.glob ? `· ${String(a.glob)}` : '', a.path ? `· ${String(a.path)}` : ''].filter(Boolean).join(' ') },
+  glob: { label: 'Chercher des fichiers', icon: FileSearch, detail: (a) => [String(a.pattern ?? ''), a.path ? `· ${String(a.path)}` : ''].filter(Boolean).join(' ') },
+  plan: { label: 'Plan', icon: ListChecks, detail: (a) => avancementPlan(a) || 'liste des étapes' },
   write_file: { label: 'Écrire un fichier', icon: FilePen, detail: (a) => String(a.path ?? '') },
   edit_file: { label: 'Modifier un fichier', icon: FileDiff, detail: (a) => String(a.path ?? '') },
   open: { label: 'Ouvrir', icon: AppWindow, detail: (a) => String(a.target ?? '') },
