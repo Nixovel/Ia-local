@@ -9,9 +9,9 @@ const config: CapacitorConfig = {
   appId: 'fr.nixovel.lumen',
   appName: 'Lumen',
   webDir: 'dist',
-  backgroundColor: '#09090b',
-  ios: { contentInset: 'never', backgroundColor: '#09090b', scrollEnabled: false },
-  android: { backgroundColor: '#09090b' },
+  backgroundColor: '#05060c',
+  ios: { contentInset: 'never', backgroundColor: '#05060c', scrollEnabled: false },
+  android: { backgroundColor: '#05060c' },
   // Barres du système en clair sur le fond sombre de Lumen ; marges des encoches en variables CSS (--safe-area-inset-*)
   plugins: { SystemBars: { style: 'DARK', insetsHandling: 'css', initialViewportFitValueHint: 'cover' } },
 }

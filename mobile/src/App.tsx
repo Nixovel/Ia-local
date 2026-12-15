@@ -116,6 +116,21 @@ const SUGGESTIONS: Suggestion[] = [
   { titre: 'Traduire', texte: 'Traduis en anglais : ' },
   { titre: 'Trouver des idées', texte: 'Donne-moi dix idées pour ' },
 ]
+/** Décor des cartes de l'accueil (direction « Aurore ») : icône et teinte de chaque suggestion. */
+const DECOR_SUGGESTION: Record<string, [NomIcone, string]> = {
+  'Météo de demain': ['meteo', 'teal'],
+  'Actualité du jour': ['journal', 'bleu'],
+  'Me rappeler': ['cloche', 'ambre'],
+  Minuteur: ['minuteur', 'rose'],
+  Itinéraire: ['navigation', 'teal'],
+  'Écrire un SMS': ['message', 'bleu'],
+  'Expliquer simplement': ['ampoule', 'ambre'],
+  'Écrire du code': ['code', 'violet'],
+  'Rédiger un mail': ['mail', 'bleu'],
+  Résumer: ['page', 'teal'],
+  Traduire: ['traduire', 'rose'],
+  'Trouver des idées': ['ampoule', 'ambre'],
+}
 
 const peutVoir = (m?: Modele) => !!m?.capabilities?.includes('vision')
 const peutReflechir = (m?: Modele) => !!m?.capabilities?.includes('thinking')
@@ -275,7 +290,9 @@ function Jumelage({ message, lienRecu, surPret, surSeul }: { message: string | n
   return (
     <div className="jumelage">
       <div className="jumelage-tete">
-        <Logo taille={56} />
+        <span className="orbe-scene">
+          <Logo taille={92} />
+        </span>
         <h1>Lumen</h1>
         <p className="muet">{surSeul ? 'L’IA dans votre téléphone, et celle de votre ordinateur quand vous le reliez.' : 'Discutez depuis votre téléphone avec l’IA de votre ordinateur.'}</p>
       </div>
@@ -295,17 +312,25 @@ function Jumelage({ message, lienRecu, surPret, surSeul }: { message: string | n
         <textarea value={lien} onChange={(e) => setLien(e.target.value)} placeholder="lumen://jumeler?…" rows={3} autoCapitalize="off" autoCorrect="off" spellCheck={false} />
       </label>
       {erreur ? <p className="bandeau danger">{erreur}</p> : null}
-      <button type="button" className="bouton principal" disabled={occupe || !lien.trim()} onClick={() => void relier(lien)}>
+      <button type="button" className="bouton principal grand" disabled={occupe || !lien.trim()} onClick={() => void relier(lien)}>
+        {occupe ? <i className="tourne" /> : <Icone nom="ordinateur" taille={18} />}
         {occupe ? 'Connexion…' : 'Relier à l’ordinateur'}
       </button>
       <p className="note muet">
-        Aucun compte, aucun service tiers : le téléphone se connecte directement à votre ordinateur, en chiffré, et ne reconnaît que son
+        <Icone nom="cadenas" taille={13} /> Aucun compte, aucun service tiers : le téléphone se connecte directement à votre ordinateur, en chiffré, et ne reconnaît que son
         certificat. Hors de chez vous, activez aussi « Accès depuis Internet » dans Lumen.
       </p>
       {surSeul ? (
         <>
-          <button type="button" className="bouton" onClick={surSeul}>
-            Utiliser l’IA du téléphone, sans ordinateur
+          <button type="button" className="carte-action" onClick={surSeul}>
+            <span className="tuile violet">
+              <Icone nom="mobile" taille={18} />
+            </span>
+            <span className="action-texte">
+              <b>Utiliser l’IA du téléphone</b>
+              <small>sans ordinateur, hors ligne</small>
+            </span>
+            <Icone nom="droite" taille={16} />
           </button>
           <p className="note muet">
             Les petits modèles tournent dans le téléphone, hors ligne. Vous pourrez relier l’ordinateur plus tard (Réglages) : il donne accès à
@@ -507,13 +532,16 @@ const Bulle = memo(function Bulle({ m, enCours, dernier, lecture, actions }: { m
   )
 })
 
-function Feuille({ titre, surFermer, children }: { titre: string; surFermer: () => void; children: ReactNode }) {
+function Feuille({ titre, sousTitre, surFermer, children }: { titre: string; sousTitre?: string; surFermer: () => void; children: ReactNode }) {
   return (
     <div className="voile" onClick={surFermer}>
       <div className="feuille" role="dialog" aria-label={titre} onClick={(e) => e.stopPropagation()}>
         <div className="feuille-tete">
-          <h2>{titre}</h2>
-          <button type="button" className="icone" onClick={surFermer} aria-label="Fermer">
+          <div className="feuille-titres">
+            <h2>{titre}</h2>
+            {sousTitre ? <p>{sousTitre}</p> : null}
+          </div>
+          <button type="button" className="icone fermer" onClick={surFermer} aria-label="Fermer">
             <Icone nom="fermer" />
           </button>
         </div>
@@ -1437,13 +1465,16 @@ export function App() {
           <Icone nom="menu" />
         </button>
         <button type="button" className="choix-modele" onClick={() => (void chargerModeles(), void lireLocaux(), setVue('modeles'))}>
-          <span className="choix-nom">
-            <span>{infoModele ? joliNom(infoModele.name) : modeles.length ? 'Choisir un modèle' : 'Modèles…'}</span>
-            <Icone nom="bas" taille={14} />
-          </span>
-          <span className="choix-etat">
-            <i className={`point ${ton}`} />
-            {sousTitre}
+          <Logo taille={26} />
+          <span className="choix-textes">
+            <span className="choix-nom">
+              <span>{infoModele ? joliNom(infoModele.name) : modeles.length ? 'Choisir un modèle' : 'Modèles…'}</span>
+              <Icone nom="bas" taille={14} />
+            </span>
+            <span className="choix-etat">
+              <i className={`point ${ton}`} />
+              {sousTitre}
+            </span>
           </span>
         </button>
         <button type="button" className="icone" onClick={() => setVue('reglages')} aria-label="Réglages">
@@ -1485,8 +1516,18 @@ export function App() {
           ))
         ) : (
           <div className="accueil">
-            <Logo taille={44} />
-            <h1>{outilsActifs ? 'Que puis-je faire pour vous aujourd’hui ?' : 'Que puis-je faire pour vous ?'}</h1>
+            <span className="orbe-scene anneaux">
+              <Logo taille={84} />
+            </span>
+            <h1>
+              {outilsActifs ? (
+                <>
+                  Que puis-je faire pour vous <em>aujourd’hui</em> ?
+                </>
+              ) : (
+                'Que puis-je faire pour vous ?'
+              )}
+            </h1>
             <p className="muet">
               {poche.estLocal(modele)
                 ? `${joliNom(modele)} tourne dans ce téléphone, même sans l’ordinateur ni Internet.`
@@ -1506,7 +1547,7 @@ export function App() {
                 <button
                   key={s.titre}
                   type="button"
-                  className="puce"
+                  className="suggestion"
                   onClick={() => {
                     if (s.envoyer) return envoyer(s.texte)
                     setBrouillon(s.texte)
@@ -1518,7 +1559,10 @@ export function App() {
                     }, 30)
                   }}
                 >
-                  {s.titre}
+                  <span className={`tuile ${(DECOR_SUGGESTION[s.titre] ?? ['', 'bleu'])[1]}`}>
+                    <Icone nom={(DECOR_SUGGESTION[s.titre] ?? ['reflexion'])[0]} taille={17} />
+                  </span>
+                  <span>{s.titre}</span>
                 </button>
               ))}
             </div>
@@ -1625,11 +1669,20 @@ export function App() {
       {avis ? <div className="avis">{avis}</div> : null}
       {envoiPc ? (
         <div className="avis envoi-pc">
-          <span>
-            Envoi au PC : {envoiPc.nom} · {envoiPc.pourcent} %
+          <span className="tuile bleu">
+            <Icone nom="partager" taille={18} />
           </span>
-          <button type="button" onClick={() => envoiPc.ctl.abort()}>
-            Annuler
+          <span className="envoi-pc-texte">
+            <span className="envoi-pc-ligne">
+              <b>Envoi au PC : {envoiPc.nom}</b>
+              <span className="chiffre">{envoiPc.pourcent} %</span>
+            </span>
+            <span className="progression" aria-hidden="true">
+              <i style={{ width: `${Math.max(0, Math.min(100, envoiPc.pourcent))}%` }} />
+            </span>
+          </span>
+          <button type="button" className="icone petite" onClick={() => envoiPc.ctl.abort()} aria-label="Annuler l’envoi">
+            <Icone nom="fermer" taille={16} />
           </button>
         </div>
       ) : null}
@@ -1642,23 +1695,32 @@ export function App() {
               <div className="voile">
                 <div className="accord" role="alertdialog" aria-labelledby="accord-titre">
                   <div className="accord-tete">
-                    <Icone nom="ordinateur" taille={18} />
+                    <span className="accord-icone">
+                      <Icone nom="ordinateur" taille={24} />
+                    </span>
                     <b id="accord-titre">{r.titre}</b>
+                    {pc ? <span className="accord-sous">{pc.nom}</span> : null}
                   </div>
-                  <pre>{r.cible}</pre>
+                  <pre className="accord-cible">{r.cible}</pre>
                   {contenu ? <pre className="accord-contenu">{contenu}</pre> : null}
                   <div className="accord-boutons">
                     <button type="button" className="bouton danger" onClick={() => approbation.repondre(false)}>
+                      <Icone nom="fermer" taille={16} />
                       Refuser
                     </button>
                     <button type="button" className="bouton" onClick={() => approbation.repondre(true, true)}>
+                      <Icone nom="tout" taille={17} />
                       Tout accepter
                     </button>
                     <button type="button" className="bouton principal" onClick={() => approbation.repondre(true)}>
+                      <Icone nom="ok" taille={17} />
                       Accepter
                     </button>
                   </div>
-                  <p className="accord-note">Tout accepter : les autres actions de cette réponse aussi, sans redemander.</p>
+                  <p className="accord-note">
+                    <Icone nom="bouclier" taille={14} />
+                    <span>Tout accepter : les autres actions de cette réponse aussi, sans redemander.</span>
+                  </p>
                 </div>
               </div>
             )
@@ -1667,21 +1729,48 @@ export function App() {
 
       {vue === 'images' ? (
         <div className="voile" onClick={() => setVue(null)}>
-          <div className="menu-images" onClick={(e) => e.stopPropagation()}>
-            <button type="button" onClick={() => (setVue(null), photoRef.current?.click())}>
-              <Icone nom="photo" /> Prendre une photo
-            </button>
-            <button type="button" onClick={() => (setVue(null), galerieRef.current?.click())}>
-              <Icone nom="image" /> Choisir dans les photos
-            </button>
-            <button type="button" onClick={() => (setVue(null), documentRef.current?.click())}>
-              <Icone nom="document" /> Joindre un document (PDF, texte)
-            </button>
-            {lien.etat === 'joint' && lien.joint.etat.permissions?.fichiers ? (
-              <button type="button" onClick={() => (setVue(null), envoiPcRef.current?.click())} disabled={!!envoiPc}>
-                <Icone nom="ordinateur" /> Envoyer des fichiers au PC (tout type)
+          <div className="menu-images" role="dialog" aria-label="Joindre" onClick={(e) => e.stopPropagation()}>
+            <div className="feuille-tete">
+              <div className="feuille-titres">
+                <h2>Joindre</h2>
+                <p>Photo ou document{lien.etat === 'joint' && lien.joint.etat.permissions?.fichiers ? ', ou envoi direct au PC' : ''}</p>
+              </div>
+              <button type="button" className="icone fermer" onClick={() => setVue(null)} aria-label="Fermer">
+                <Icone nom="fermer" />
               </button>
-            ) : null}
+            </div>
+            <div className="tuiles">
+              <button type="button" onClick={() => (setVue(null), photoRef.current?.click())}>
+                <span className="tuile teal">
+                  <Icone nom="photo" />
+                </span>
+                <b>Prendre une photo</b>
+                <small>Appareil photo</small>
+              </button>
+              <button type="button" onClick={() => (setVue(null), galerieRef.current?.click())}>
+                <span className="tuile rose">
+                  <Icone nom="image" />
+                </span>
+                <b>Choisir dans les photos</b>
+                <small>Galerie</small>
+              </button>
+              <button type="button" onClick={() => (setVue(null), documentRef.current?.click())}>
+                <span className="tuile ambre">
+                  <Icone nom="document" />
+                </span>
+                <b>Joindre un document</b>
+                <small>PDF, texte</small>
+              </button>
+              {lien.etat === 'joint' && lien.joint.etat.permissions?.fichiers ? (
+                <button type="button" className="vers-pc" onClick={() => (setVue(null), envoiPcRef.current?.click())} disabled={!!envoiPc}>
+                  <span className="tuile bleu">
+                    <Icone nom="partager" />
+                  </span>
+                  <b>Envoyer des fichiers au PC</b>
+                  <small>Tout type</small>
+                </button>
+              ) : null}
+            </div>
           </div>
         </div>
       ) : null}
@@ -1690,8 +1779,9 @@ export function App() {
         <div className="voile" onClick={() => setVue(null)}>
           <nav className="tiroir" onClick={(e) => e.stopPropagation()}>
             <div className="tiroir-tete">
-              <Logo taille={26} />
+              <Logo taille={34} />
               <span>Lumen</span>
+              {lien.etat === 'joint' ? <span className="etiquette ok">PC</span> : null}
             </div>
             <button type="button" className="bouton nouveau" onClick={() => void ouvrir(null)} disabled={!!enCours}>
               <Icone nom="plus" taille={18} /> Nouvelle discussion
@@ -1737,7 +1827,7 @@ export function App() {
       ) : null}
 
       {vue === 'modeles' ? (
-        <Feuille titre="Modèles" surFermer={() => setVue(null)}>
+        <Feuille titre="Modèles" sousTitre={poche.disponible ? 'Choisissez qui répond, ici ou sur l’ordinateur' : 'Choisissez qui répond'} surFermer={() => setVue(null)}>
           {poche.disponible ? (
             <>
               <h3 className="titre-section">
@@ -1746,12 +1836,13 @@ export function App() {
               {locaux.length ? (
                 locaux.map((m) => (
                   <button key={m.name} type="button" className={`ligne-modele${m.name === modele ? ' active' : ''}`} onClick={() => choisirModele(m.name)}>
+                    <span className="initiale">{joliNom(m.name).charAt(0)}</span>
                     <span className="ligne-modele-texte">
                       <span className="ligne-titre">{joliNom(m.name)}</span>
                       <span className="ligne-sous">{[quantDe(m.name), taille(m.size), 'hors ligne'].filter(Boolean).join(' · ')}</span>
                       <span className="etiquettes">
                         <span className="etiquette ok">Téléphone</span>
-                        <span className="etiquette accent">Outils</span>
+                        <span className="etiquette ambre">Outils</span>
                         {memTel?.totale && m.size > memTel.totale * 0.4 ? <span className="etiquette info">Économe conseillé</span> : null}
                       </span>
                     </span>
@@ -1804,6 +1895,7 @@ export function App() {
                         const tropGros = !!memTel?.totale && memTel.totale / 2 ** 30 + 0.6 < m.memoire
                         return (
                           <button key={m.fichier} type="button" className="ligne-modele" disabled={!!copie} onClick={() => void telechargerModele(m)}>
+                            <span className="initiale">{m.nom.charAt(0)}</span>
                             <span className="ligne-modele-texte">
                               <span className="ligne-titre">{m.nom}</span>
                               <span className="ligne-sous">{`${taille(m.octets)} · ${m.memoire} Go de mémoire conseillés`}</span>
@@ -1828,6 +1920,7 @@ export function App() {
                         .filter((m) => !locaux.some((l) => l.name === poche.nomCopie(m)))
                         .map((m) => (
                           <button key={m.id} type="button" className="ligne-modele" disabled={!!copie} onClick={() => void copierModele(m)}>
+                            <span className="initiale">{joliNom(m.fichier.replace(/\.gguf$/i, '')).charAt(0)}</span>
                             <span className="ligne-modele-texte">
                               <span className="ligne-titre">{joliNom(m.fichier.replace(/\.gguf$/i, ''))}</span>
                               <span className="ligne-sous">{[quantDe(m.fichier), taille(m.octets), m.architecture].filter(Boolean).join(' · ')}</span>
@@ -1853,6 +1946,7 @@ export function App() {
               const charge = charges.some((c) => c.name === m.name)
               return (
                 <button key={m.name} type="button" className={`ligne-modele${m.name === modele ? ' active' : ''}`} onClick={() => choisirModele(m.name)}>
+                  <span className="initiale">{joliNom(m.name).charAt(0)}</span>
                   <span className="ligne-modele-texte">
                     <span className="ligne-titre">{joliNom(m.name)}</span>
                     <span className="ligne-sous">
@@ -1860,9 +1954,9 @@ export function App() {
                     </span>
                     <span className="etiquettes">
                       {charge ? <span className="etiquette ok">chargé</span> : null}
-                      {peutVoir(m) ? <span className="etiquette violet">Vision</span> : null}
-                      {peutReflechir(m) ? <span className="etiquette info">Réflexion</span> : null}
-                      {peutOutils(m) ? <span className="etiquette accent">Outils</span> : null}
+                      {peutVoir(m) ? <span className="etiquette rose">Vision</span> : null}
+                      {peutReflechir(m) ? <span className="etiquette violet">Réflexion</span> : null}
+                      {peutOutils(m) ? <span className="etiquette ambre">Outils</span> : null}
                     </span>
                   </span>
                   {m.name === modele ? <Icone nom="ok" taille={18} /> : null}
@@ -1920,7 +2014,7 @@ export function App() {
       ) : null}
 
       {vue === 'reglages' ? (
-        <Feuille titre="Réglages" surFermer={() => (setConfirmer(null), setVue(null))}>
+        <Feuille titre="Réglages" sousTitre={pc ? `Lumen sur ${pc.appareil.nom}` : 'Lumen sur ce téléphone'} surFermer={() => (setConfirmer(null), setVue(null))}>
           <section className="groupe">
             <h3>Ordinateur</h3>
             <div className="carte">

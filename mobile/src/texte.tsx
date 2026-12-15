@@ -3,7 +3,7 @@
  * Affichage : Markdown des réponses (sans bibliothèque, rendu en éléments React : aucun HTML injecté), icônes
  * dessinées pour Lumen, noms lisibles des modèles, tailles.
  */
-import { Fragment, memo, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, memo, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 
 // ---------- code : coloration (mots-clés, chaînes, nombres, commentaires, fonctions, types) et bouton Copier
 
@@ -407,6 +407,42 @@ const formes = {
       <path d="M8 7h8M8 12h2M14 12h2M8 16h2M14 16h2" />
     </>
   ),
+  // ---- décor de la direction « Aurore » (cartes de l'accueil, accord, jumelage)
+  journal: (
+    <>
+      <path d="M5 4.5h11a1.5 1.5 0 0 1 1.5 1.5v12.5a1.5 1.5 0 0 0 3 0V9h-3" />
+      <path d="M18.5 20H6.5A2 2 0 0 1 4.5 18V5" />
+      <path d="M8 8.5h6M8 12h6M8 15.5h4" />
+    </>
+  ),
+  navigation: <path d="M20 4L4 11l7 2 2 7z" />,
+  ampoule: (
+    <>
+      <path d="M9 17.5h6M10 20.5h4" />
+      <path d="M12 3.5a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2V17h5v-.6c0-.8.4-1.5 1-2A6 6 0 0 0 12 3.5z" />
+    </>
+  ),
+  code: <path d="M8.5 7.5L4 12l4.5 4.5M15.5 7.5L20 12l-4.5 4.5M13.5 5l-3 14" />,
+  traduire: <path d="M4 6h9M8.5 4v2M6 6c.5 3 2.5 5.5 5.5 6.5M11 6c-.5 3.5-3 6.5-6.5 7.5M12.5 20l4-9 4 9M14 17h5" />,
+  tout: <path d="M2.5 12.5l4 4L15 8M10.5 16l.5.5L21.5 8" />,
+  bouclier: (
+    <>
+      <path d="M12 3.5l7 2.8v5.2c0 4.4-3 7.9-7 9-4-1.1-7-4.6-7-9V6.3z" />
+      <path d="M12 8.5v4M12 15.5v.01" />
+    </>
+  ),
+  mobile: (
+    <>
+      <rect x="6.5" y="3" width="11" height="18" rx="2.5" />
+      <path d="M11 17.5h2" />
+    </>
+  ),
+  cadenas: (
+    <>
+      <rect x="5.5" y="10.5" width="13" height="10" rx="2" />
+      <path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" />
+    </>
+  ),
 } as const
 
 export type NomIcone = keyof typeof formes
@@ -419,8 +455,8 @@ export function Icone({ nom, taille = 20 }: { nom: NomIcone; taille?: number }) 
   )
 }
 
-/** Le logo de Lumen (public/logo.svg). */
-export const Logo = ({ taille = 28 }: { taille?: number }) => <img src="./logo.svg" width={taille} height={taille} alt="" className="logo" />
+/** L'orbe de Lumen (direction « Aurore ») : sphère dessinée en CSS (.orbe), reflet et halo compris. */
+export const Logo = ({ taille = 28 }: { taille?: number }) => <span className="orbe" style={{ '--t': `${taille}px` } as CSSProperties} aria-hidden="true" />
 
 // ---------- noms et tailles
 
