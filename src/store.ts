@@ -49,6 +49,7 @@ export type ToolCall = {
   image?: string // capture d'écran (data URL)
   page?: { url: string; titre: string } // web_view : adresse finale et titre de la page vue (affichés sous sa capture)
   memoire?: EffetMemoire // remember / forget / update_memory : souvenir touché (carte « Retenu », bouton Annuler)
+  accord?: string // browser_* : action sensible sur un site (achat, connexion, publication…) qui attend l'accord de l'utilisateur
 }
 
 export type Message = {

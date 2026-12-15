@@ -1128,6 +1128,10 @@ input[type='range']::-moz-range-thumb { width: 8px; height: 8px; border-radius: 
 }
 .lab-screen-canvas.is-control img { cursor: crosshair; }
 .lab-screen-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; max-width: 320px; text-align: center; }
+/* Navigateur de l'IA (même cadre que l'écran du labo) : barre d'adresse ; la page se clique comme une page */
+.nav-panel .nav-bar { gap: 4px; }
+.nav-panel .nav-adresse { flex: 1; height: 30px; font-size: 12px; }
+.nav-panel .lab-screen-canvas.is-control img { cursor: default; }
 
 /* ---------- VPN (page et barre latérale) ---------- */
 .sb-vpn-on { display: inline-flex; align-items: center; gap: 4px; font-family: var(--font-mono); font-size: 11px; font-weight: 500; color: var(--success); }

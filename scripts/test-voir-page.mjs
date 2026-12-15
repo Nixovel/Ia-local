@@ -473,7 +473,8 @@ async function arretAvecLumen() {
   `
   const enfant = (brutal) =>
     new Promise((resolve) => {
-      const p = spawn(process.execPath, ['--import', path.join(RACINE, 'scripts', 'ts-ext.mjs'), '--input-type=module', '-e', code, ...(brutal ? ['--', '--brutal'] : [])], { env: process.env, stdio: ['ignore', 'pipe', 'pipe'] })
+      // --import attend une adresse de module : un chemin Windows nu (C:\…) y est refusé (ERR_UNSUPPORTED_ESM_URL_SCHEME)
+      const p = spawn(process.execPath, ['--import', pathToFileURL(path.join(RACINE, 'scripts', 'ts-ext.mjs')).href, '--input-type=module', '-e', code, ...(brutal ? ['--', '--brutal'] : [])], { env: process.env, stdio: ['ignore', 'pipe', 'pipe'] })
       let out = ''
       p.stdout.on('data', (d) => {
         out += d

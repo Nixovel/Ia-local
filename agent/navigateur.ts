@@ -36,6 +36,9 @@
  *                                              ecrans, bloquees…} ou {ok: false, raison, output, image?}
  * Tests : scripts/test-voir-page.mjs (hors ligne : refus des adresses locales et privées, page qui charge une ressource
  * locale ; --reel : quelques pages publiques).
+ *
+ * Le même navigateur porte aussi les onglets que l'IA pilote (outils browser_*, agent/navigation.ts) : il n'est pas
+ * arrêté pour inactivité tant que l'un d'eux est ouvert (garderNavigateur).
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
@@ -102,7 +105,7 @@ export type OptionsVue = {
   resoudre?: (hote: string) => Promise<IpResolue[]>
 }
 
-class ErreurVue extends Error {
+export class ErreurVue extends Error {
   raison: RaisonVue
   constructor(raison: RaisonVue, message: string) {
     super(message)
@@ -255,7 +258,7 @@ class Cdp {
 
 // ---------- le navigateur : lancement, arrêt
 
-type Instance = {
+export type Instance = {
   proc: ChildProcess
   cdp: Cdp
   mandataire: Mandataire
@@ -279,6 +282,8 @@ type Global = {
   minuteur: NodeJS.Timeout | null
   sortie: boolean
   arretImmediat?: () => void
+  /** Vrai tant qu'un onglet de l'IA est ouvert (agent/navigation.ts) : pas d'arrêt pour inactivité. */
+  garder?: () => boolean
 }
 // Gardé sur globalThis : la configuration de Vite rechargée réimporte ce module sans perdre le navigateur ouvert
 const G = ((globalThis as Obj).__lumenNavigateur ??= { instance: null, lancement: null, file: Promise.resolve(), minuteur: null, sortie: false }) as Global
@@ -333,7 +338,13 @@ function arretImmediat() {
   G.instance = null
   if (!inst) return
   tuer(inst.proc)
-  supprimer(inst.dossier)
+  // Windows : les processus de Chrome lâchent leurs fichiers un peu après taskkill, et rmSync renvoie alors EPERM tout de
+  // suite (ses maxRetries n'y jouent pas). Quelques essais, 3 s au plus ; attente synchrone, seule possible ici
+  const pause = new Int32Array(new SharedArrayBuffer(4))
+  for (let i = 0; i < 15 && existsSync(inst.dossier); i++) {
+    if (i) Atomics.wait(pause, 0, 0, 200)
+    supprimer(inst.dossier)
+  }
 }
 
 function surveillerSortie() {
@@ -344,7 +355,7 @@ function surveillerSortie() {
 }
 
 /** Retire WebRTC des pages (en plus de disable_non_proxied_udp) : rien ne doit sortir hors du mandataire. */
-const SCRIPT_INITIAL = `(() => { for (const k of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel', 'RTCIceCandidate']) { try { delete window[k] } catch (e) {} } })()`
+export const SCRIPT_INITIAL = `(() => { for (const k of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel', 'RTCIceCandidate']) { try { delete window[k] } catch (e) {} } })()`
 
 /** Dernières lignes utiles de la sortie d'erreur de Chrome (sans le bruit habituel). */
 const resumeJournal = (j: string) =>
@@ -488,7 +499,7 @@ async function lancer(resoudre: ((h: string) => Promise<IpResolue[]>) | null): P
   return inst
 }
 
-async function instance(resoudre: ((h: string) => Promise<IpResolue[]>) | null): Promise<Instance> {
+export async function instance(resoudre: ((h: string) => Promise<IpResolue[]>) | null): Promise<Instance> {
   // Tests : un autre faux DNS demande un autre mandataire, donc un autre navigateur
   if (G.instance && G.instance.resoudre !== resoudre) await arreterNavigateur()
   if (G.instance && !G.instance.cdp.ferme) return G.instance
@@ -512,10 +523,19 @@ function annulerArret() {
   G.minuteur = null
 }
 
-function armerArret() {
+/** Arrêt du navigateur dans LUMEN_NAVIGATEUR_INACTIF_S secondes, repoussé tant qu'un onglet de l'IA est ouvert. */
+export function armerArret() {
   annulerArret()
-  G.minuteur = setTimeout(() => void arreterNavigateur(), inactifMs())
+  G.minuteur = setTimeout(() => {
+    if (G.garder?.()) armerArret()
+    else void arreterNavigateur()
+  }, inactifMs())
   G.minuteur.unref?.()
+}
+
+/** agent/navigation.ts : dit si ses onglets sont encore ouverts (le navigateur reste alors lancé). */
+export function garderNavigateur(f: () => boolean) {
+  G.garder = f
 }
 
 /** Arrête le navigateur (fermeture propre, puis tué au bout de 3 s), le mandataire, et supprime le profil jetable. */
@@ -548,7 +568,7 @@ export const etatNavigateur = () =>
 
 // ---------- une page
 
-const attendreMs = (ms: number, signal: AbortSignal) =>
+export const attendreMs = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve) => {
     const t = setTimeout(fin, ms)
     function fin() {
@@ -560,7 +580,7 @@ const attendreMs = (ms: number, signal: AbortSignal) =>
   })
 
 /** La page se calme : au plus 2 requêtes en cours (hors requêtes de plus de 10 s : flux, sondages) pendant 500 ms. */
-async function calme(inst: Instance, signal: AbortSignal, max: number) {
+export async function calme(inst: Pick<Instance, 'requetes'>, signal: AbortSignal, max: number) {
   const fin = Date.now() + max
   let calmeDepuis = 0
   while (Date.now() < fin && !signal.aborted) {
@@ -613,7 +633,7 @@ const scriptDefiler = (n: number) => `(() => {
  * document, avec un retour à la ligne quand le texte passe à la ligne à l'écran ; les liens et images (texte
  * alternatif) à l'écran.
  */
-const SCRIPT_LIRE = `(() => {
+export const SCRIPT_LIRE = `(() => {
   const vw = innerWidth, vh = innerHeight
   const r = document.createRange()
   const zone = () => ({ t: '', bas: -1e9, haut: -1e9, droite: 0, bloc: null, plein: false })
@@ -694,10 +714,10 @@ const SCRIPT_LIRE = `(() => {
   return { titre: document.title || '', url: location.href, ecran: net(zones.ecran.t), suite: net(zones.suite.t), ecranCoupe: zones.ecran.plein, suiteCoupee: zones.suite.plein, liens, images }
 })()`
 
-type Lecture = { titre: string; url: string; ecran: string; suite: string; ecranCoupe: boolean; suiteCoupee: boolean; liens: Lien[]; images: string[] }
+export type Lecture = { titre: string; url: string; ecran: string; suite: string; ecranCoupe: boolean; suiteCoupee: boolean; liens: Lien[]; images: string[] }
 type Position = { ecran: number; ecrans: number; fin: boolean }
 
-const hoteDe = (url: string) => {
+export const hoteDe = (url: string) => {
   try {
     return new URL(url).hostname.replace(/^\[|\]$/g, '')
   } catch {
@@ -706,7 +726,7 @@ const hoteDe = (url: string) => {
 }
 
 /** Ressources bloquées, regroupées par raison : « adresse locale ou privée refusée (127.0.0.1, localhost) ». */
-function resumeBlocages(refus: Refus[]): string {
+export function resumeBlocages(refus: Refus[]): string {
   const parRaison = new Map<string, Set<string>>()
   for (const r of refus) {
     const raison = r.raison.replace(/\s*\([^)]*\)\s*\.?$/, '').replace(/\.$/, '')
@@ -717,7 +737,7 @@ function resumeBlocages(refus: Refus[]): string {
 }
 
 /** Défi anti-robots (Cloudflare, DataDome…) ou refus d'accès : rapporté, jamais contourné. */
-function defiAntiRobots(doc: Instance['document'], titre: string, texte: string): boolean {
+export function defiAntiRobots(doc: Instance['document'], titre: string, texte: string): boolean {
   if (doc?.entetes['cf-mitigated'] === 'challenge') return true
   const statut = doc?.statut ?? 0
   const protection = /cloudflare|ddos-guard|datadome|perimeterx|akamai|sucuri|incapsula/i.test(`${doc?.entetes.server ?? ''} ${doc?.entetes['x-datadome'] ? 'datadome' : ''} ${doc?.entetes['x-sucuri-id'] ? 'sucuri' : ''}`)

@@ -70,6 +70,57 @@ export async function webView(url: string, defiler = 0): Promise<ToolResult> {
   }
 }
 
+// ---------- Navigateur que l'IA pilote (agent/navigation.ts : un onglet gardé par conversation) ----------
+type ReponseNav = ReponseVue & { accord?: { jeton?: unknown; categorie?: unknown; texte?: unknown } }
+
+/**
+ * Outil browser_* (open, click, type, key, scroll, back, read) dans l'onglet de la conversation `conv`. `accord` : jeton
+ * rendu par une demande précédente, après « Autoriser » de l'utilisateur (src/chat.ts) ; jamais donné par le modèle.
+ */
+export async function navigateur(conv: string, outil: string, args: Record<string, unknown>, accord?: string): Promise<ToolResult> {
+  try {
+    const r = await pont<ReponseNav>('navigateur', { conv, outil, args, ...(accord ? { accord } : {}) })
+    const image = typeof r.image === 'string' && r.image.startsWith('data:image/jpeg;base64,') ? r.image : undefined
+    const a = r.accord
+    return {
+      ok: r.ok !== false,
+      output: String(r.output ?? ''),
+      ...(image ? { image } : {}),
+      ...(r.url ? { page: { url: String(r.url), titre: String(r.titre ?? '') } } : {}),
+      ...(a && typeof a.jeton === 'string' ? { accord: { jeton: a.jeton, categorie: String(a.categorie ?? ''), texte: String(a.texte ?? '') } } : {}),
+    }
+  } catch (e) {
+    return { ok: false, output: `Navigateur de Lumen injoignable : ${(e as Error).message}` }
+  }
+}
+
+export type EcranNavigateur = { image: Blob; url: string; titre: string; etat: 'libre' | 'ia' | 'pret' }
+
+/** Image en direct de l'onglet de la conversation (panneau « Navigateur ») ; null s'il n'y en a pas. */
+export async function ecranNavigateur(conv: string, signal?: AbortSignal, retry = true): Promise<EcranNavigateur | null> {
+  const { token } = await agentInfo()
+  const r = await fetch(`/agent/web/navigateur/ecran?conv=${encodeURIComponent(conv)}`, { headers: { 'x-lumen-token': token }, cache: 'no-store', signal })
+  if (r.status === 401 && retry) {
+    resetAgentInfo()
+    return ecranNavigateur(conv, signal, false)
+  }
+  if (r.status === 204) return null
+  if (!r.ok) throw new Error(`écran du navigateur : ${r.status}`)
+  const lire = (k: string) => {
+    try {
+      return decodeURIComponent(r.headers.get(k) ?? '')
+    } catch {
+      return ''
+    }
+  }
+  const etat = r.headers.get('x-lumen-etat')
+  return { image: await r.blob(), url: lire('x-lumen-url'), titre: lire('x-lumen-titre'), etat: etat === 'libre' || etat === 'ia' ? etat : 'pret' }
+}
+
+/** Ce que fait l'utilisateur dans le panneau : clic, molette, touche, texte, adresse, retour, prise de main… */
+export const entreeNavigateur = (conv: string, entree: Record<string, unknown>) => pont<{ ok: boolean; output?: string; libre?: boolean }>('navigateur/entree', { ...entree, conv })
+export const fermerNavigateur = (conv: string) => pont<{ ok: boolean }>('navigateur/fermer', { conv })
+
 // ---------- Réglages (Réglages → Recherche Internet) : clés facultatives et quota de Mwmbl ----------
 export type CleWeb = 'brave' | 'marginalia' | 'mwmbl'
 export type ReglagesWeb = { cles: Record<CleWeb, boolean>; mwmbl: { mois: string; utilisees: number; limite: number } }

@@ -1,7 +1,7 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { useEffect, useState } from 'react'
 import {
-  AppWindow, BookmarkCheck, BookmarkPlus, BookmarkX, Calculator, Camera, Check, ChevronDown, CloudSun, Code, Cpu, Download, Eye, FileDiff, FilePen, FileSearch, FileText, FlaskConical, FolderInput, FolderOpen, Globe, LoaderCircle, Package, ScanEye, Search, ShieldCheck, ShieldOff, Smartphone, Terminal, Trash2, Wrench, X,
+  AppWindow, ArrowDownUp, ArrowLeft, BookmarkCheck, BookmarkPlus, BookmarkX, Calculator, Camera, Check, ChevronDown, CloudSun, Code, Compass, Cpu, Download, Eye, FileDiff, FilePen, FileSearch, FileText, FlaskConical, FolderInput, FolderOpen, Globe, Keyboard, LoaderCircle, MousePointerClick, Package, ScanEye, Search, ShieldCheck, ShieldOff, Smartphone, Terminal, Trash2, Wrench, X,
   type LucideIcon,
 } from 'lucide-react'
 import { useStore, type Attachment, type Message, type ToolCall } from '../store'
@@ -9,6 +9,7 @@ import { decideTool, HELD_TOOL } from '../chat'
 import { previewCustom, toolboxTools } from '../lib/toolbox'
 import { LAB_LABELS, labAction, type LabId } from '../lib/lab'
 import { useLabScreen } from '../lib/labScreen'
+import { usePanneauNavigateur } from '../lib/navigateurPanneau'
 import { supprimeSurTelephone } from '../lib/agent'
 import { donneeSensible, estOutilMemoire } from '../lib/memoire'
 import { diffEdition } from '../lib/edition'
@@ -22,6 +23,22 @@ const META: Record<string, { label: string; icon: LucideIcon; detail: (a: Record
   web_search: { label: 'Recherche web', icon: Search, detail: (a) => String(a.query ?? '') },
   web_fetch: { label: 'Lire une page', icon: Globe, detail: (a) => `${a.vue === 'technique' ? 'Fiche technique · ' : a.vue === 'source' ? 'Code source · ' : ''}${String(a.url ?? '')}` },
   web_view: { label: 'Voir la page', icon: ScanEye, detail: (a) => `${String(a.url ?? '')}${Number(a.defiler) > 0 ? ` · écran ${Math.round(Number(a.defiler)) + 1}` : ''}` },
+  // Navigateur que l'IA pilote (agent/navigation.ts) : panneau « Navigateur » en direct
+  browser_open: { label: 'Navigateur · ouvrir', icon: Compass, detail: (a) => String(a.url ?? '') },
+  browser_click: { label: 'Navigateur · cliquer', icon: MousePointerClick, detail: (a) => [numeroDe(a), a.text ? `« ${String(a.text)} »` : ''].filter(Boolean).join(' ') },
+  browser_type: {
+    label: 'Navigateur · taper',
+    icon: Keyboard,
+    detail: (a) => `« ${String(a.text ?? '')} »${numeroDe(a) ? ` dans ${numeroDe(a)}` : ''}${a.enter === true || a.enter === 'true' ? ' + Entrée' : ''}`,
+  },
+  browser_key: { label: 'Navigateur · touche', icon: Keyboard, detail: (a) => String(a.key ?? '') },
+  browser_scroll: {
+    label: 'Navigateur · défiler',
+    icon: ArrowDownUp,
+    detail: (a) => `${a.direction === 'up' ? 'vers le haut' : 'vers le bas'}${Number(a.screens) > 1 ? ` · ${Math.round(Number(a.screens))} écrans` : ''}`,
+  },
+  browser_back: { label: 'Navigateur · retour', icon: ArrowLeft, detail: () => 'page précédente' },
+  browser_read: { label: 'Navigateur · relire', icon: ScanEye, detail: () => 'l’écran de l’onglet' },
   weather: { label: 'Météo', icon: CloudSun, detail: (a) => String(a.location ?? '') || useStore.getState().userCity || 'votre ville' },
   run_command: { label: 'Commande', icon: Terminal, detail: (a) => String(a.command ?? '') },
   list_dir: { label: 'Lister un dossier', icon: FolderOpen, detail: (a) => String(a.path ?? '.') },
@@ -80,6 +97,11 @@ const META: Record<string, { label: string; icon: LucideIcon; detail: (a: Record
   update_memory: { label: 'Corriger la mémoire', icon: BookmarkCheck, detail: (a) => factAffichable(a) },
 }
 
+/** browser_click / browser_type : « [12] », le numéro de l'élément dans la liste de la page. */
+const numeroDe = (a: Record<string, unknown>) => (Number(a.element) > 0 ? `[${Math.round(Number(a.element))}]` : '')
+/** Outils dont la capture est celle d'une page web (miniature, visionneuse). */
+const estPage = (nom: string) => nom === 'web_view' || nom.startsWith('browser_')
+
 const VUES_JOINT: Record<string, string> = { fiche: 'fiche', contenu: 'fichiers', texte: 'texte', classes: 'classes', chaines: 'textes du code', hex: 'octets' }
 
 /** Souvenir proposé par le modèle ; une donnée sensible refusée n'est pas réaffichée (vue d'ensemble). */
@@ -118,7 +140,7 @@ export const captureId = (callId: string) => `outil-page-${callId}`
 /** Captures des pages vues par l'IA dans un message, comme des images de la conversation (visionneuse, barre du haut). */
 export function pageCaptures(m: Message): Attachment[] {
   return (m.toolCalls ?? []).flatMap((c): Attachment[] =>
-    c.name === 'web_view' && c.image
+    estPage(c.name) && c.image
       ? [{
           id: captureId(c.id),
           kind: 'image',
@@ -203,6 +225,14 @@ function CarteOutil({ call, msgId }: { call: ToolCall; msgId: string }) {
   useEffect(() => {
     if (showScreen && isLabId(screenLab)) useLabScreen.getState().auto(screenLab)
   }, [showScreen, screenLab])
+  // L'IA agit sur un site (browser_*) : son onglet s'affiche en direct à côté du chat
+  const navigue = call.name.startsWith('browser_')
+  const montrerNav = navigue && (call.status === 'running' || waiting)
+  useEffect(() => {
+    if (montrerNav) usePanneauNavigateur.getState().auto()
+  }, [montrerNav])
+  // Action sensible sur un site (achat, connexion, publication…) : seulement Refuser / Autoriser, jamais « Tout autoriser »
+  const stricte = waiting && !!call.accord
   const preview =
     call.name === 'write_file' || call.name === 'lab_write_file' || call.name === 'phone_file'
       ? String(call.args.content ?? '')
@@ -240,6 +270,30 @@ function CarteOutil({ call, msgId }: { call: ToolCall; msgId: string }) {
           </Button>
         </div>
       )}
+      {navigue && !waiting && call.status !== 'running' && (
+        <div className="tool-links">
+          <Button small variant="ghost" icon={Compass} onClick={() => usePanneauNavigateur.getState().show()} title="L’onglet de l’IA en direct ; vous pouvez y prendre la main">
+            Voir le navigateur
+          </Button>
+        </div>
+      )}
+      {stricte && (
+        <div className="tool-approve">
+          <div className="tool-actions">
+            <ShieldCheck size={14} className="danger" />
+            <span className="caption secondary">
+              Action sensible sur un site : le modèle veut {call.accord}. Vérifiez sur la capture (élément entouré en rouge) avant d’autoriser.
+            </span>
+            <span className="spacer" />
+            <Button small variant="ghost" onClick={() => decideTool(call.id, 'deny')}>
+              Refuser
+            </Button>
+            <Button small variant="primary" icon={Check} onClick={() => decideTool(call.id, 'allow')}>
+              Autoriser
+            </Button>
+          </div>
+        </div>
+      )}
       {call.name === 'build_exe' && call.output?.startsWith('✓') && (
         <div className="tool-links">
           <Button small variant="ghost" icon={FolderOpen} onClick={() => void labAction('reveal', null, 'exe')} title="~/Lumen Labo/exe">
@@ -248,7 +302,7 @@ function CarteOutil({ call, msgId }: { call: ToolCall; msgId: string }) {
         </div>
       )}
 
-      {waiting && (
+      {waiting && !stricte && (
         <div className="tool-approve">
           {edition && <DiffVu call={call} max={30} />}
           {preview && (
@@ -293,7 +347,7 @@ function CarteOutil({ call, msgId }: { call: ToolCall; msgId: string }) {
         </div>
       )}
 
-      {call.name === 'web_view' && call.image ? <PageVue call={call} /> : call.image && <img className="tool-image" src={call.image} alt="Capture d'écran prise par l'agent" />}
+      {estPage(call.name) && call.image ? <PageVue call={call} /> : call.image && <img className="tool-image" src={call.image} alt="Capture d'écran prise par l'agent" />}
       {edition && open && !waiting && (
         <div className="tool-calc">
           <DiffVu call={call} max={200} />

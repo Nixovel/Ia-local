@@ -181,6 +181,8 @@ export function ligneCompacte(t: ToolCall, sortie: string): string {
       return `[${a.vue === 'technique' ? 'fiche technique lue' : a.vue === 'source' ? 'code source lu' : 'page lue'} : ${enLigne(a.url, 100)}, ${n} lignes ; relis-la si besoin]`
     case 'web_view':
       return `[page vue : ${enLigne(a.url, 100)}, ${n} lignes de texte omises ; revois-la si besoin]`
+    case 'browser_open': case 'browser_click': case 'browser_type': case 'browser_key': case 'browser_scroll': case 'browser_back': case 'browser_read':
+      return `[écran de ton onglet après ${t.name.slice(8)}${t.status === 'error' ? ' (échec)' : ''} : ${omises} ; la page a pu changer depuis, browser_read pour la revoir]`
     case 'inspect_file':
       return `[lu dans ${enLigne(a.path)}${a.entree ? ` › ${enLigne(a.entree)}` : ''}${a.vue ? `, vue ${enLigne(a.vue, 20)}` : ''}${a.chercher ? `, « ${enLigne(a.chercher, 40)} »` : ''} : ${omises} ; relis-le si besoin]`
     case 'system_info':

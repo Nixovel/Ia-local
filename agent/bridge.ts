@@ -24,6 +24,7 @@ import { PHONE_TOOL_NAMES, phoneTool } from './telephone'
 import { vpnRoute, vpnTool } from './vpn'
 import { lirePage, routeWeb } from './web'
 import { routeVoirPage } from './navigateur'
+import { routeNavigateur } from './navigation'
 import { BIBLIOTHEQUE, enClair, lumenInstalle, MOTEUR_PY, placeLibre } from './bibliotheque'
 import { routeDonnees } from './donnees'
 import { calculer, etatCalcul } from './calcul'
@@ -523,10 +524,13 @@ const handler: Connect.NextHandleFunction = async (req, res, next) => {
       return await vpnRoute(req, res, send, readBody)
     }
     // Recherche web et lecture de pages sans compte (agent/web.ts) ; « Voir la page » dans un navigateur sans interface,
-    // derrière le mandataire filtrant (agent/navigateur.ts, agent/mandataire.ts)
+    // derrière le mandataire filtrant (agent/navigateur.ts, agent/mandataire.ts) ; onglet que l'IA pilote et son panneau
+    // (agent/navigation.ts)
     if (req.url?.startsWith('/agent/web/')) {
       if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })
       if (req.url === '/agent/web/view') return await routeVoirPage(req, res, send, readBody)
+      if (req.url === '/agent/web/navigateur' || req.url.startsWith('/agent/web/navigateur/') || req.url.startsWith('/agent/web/navigateur?'))
+        return await routeNavigateur(req, res, send, readBody)
       return await routeWeb(req, res, send, readBody)
     }
     if (req.url === '/agent/system' && req.method === 'GET') {

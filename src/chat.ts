@@ -7,7 +7,7 @@ import {
   agentInfo, CALC_TOOL_NAMES, calculInfo, callTool, CLIENT_TOOLS, corrigerChoix, dossierDe, envoyerFichier, JOINT_TOOL_NAMES, LAB_TOOL_NAMES, needsApproval, noterDossier, parseTextToolCalls, posteIci, TOOL_NAMES, WEB_TOOL_NAMES,
   type ToolResult,
 } from './lib/agent'
-import { weather, webFetch, webSearch, webView } from './lib/web'
+import { navigateur, weather, webFetch, webSearch, webView } from './lib/web'
 import { customToolDefs, dynamicKind, isDynamicTool, META_TOOLS, runCustomTool, runMetaTool, toolboxSystemPrompt } from './lib/toolbox'
 import {
   CATALOG, catalogueInstalle, CATEGORY_HINT, CATEGORY_LABEL, describeMachine, FIT_INFO, fetchHardware, fitMoteur, fitOf, fluidLimit, GiB, memoryGB, recommend, VARIANT_LABEL, variantOf, type Variant,
@@ -399,13 +399,18 @@ export async function answerWithoutThinking(convId: string) {
 /** « all » : tout autoriser, désormais sans rien demander (réglage approveAll, comme le mode auto de Claude Code). */
 type Decision = 'allow' | 'always' | 'all' | 'deny'
 const approvals = new Map<string, (d: Decision) => void>()
+/**
+ * Validations que « Tout autoriser » ne règle pas : actions sensibles sur un site (achat, connexion, publication, envoi
+ * de formulaire, conditions : browser_*, agent/navigation.ts). Seuls Autoriser et Refuser sur la carte y répondent.
+ */
+const strictes = new Set<string>()
 
 /** Appelé par la carte d'outil (Autoriser / Toujours / Tout autoriser / Refuser). */
-export const decideTool = (callId: string, d: Decision) => approvals.get(callId)?.(d)
+export const decideTool = (callId: string, d: Decision) => approvals.get(callId)?.(strictes.has(callId) && d !== 'deny' ? 'allow' : d)
 
 // « Tout autoriser » activé (carte, composer ou Réglages) : les actions qui attendaient une validation partent aussi.
 useStore.subscribe((s, prev) => {
-  if (s.approveAll && !prev.approveAll) for (const done of [...approvals.values()]) done('allow')
+  if (s.approveAll && !prev.approveAll) for (const [id, done] of [...approvals]) if (!strictes.has(id)) done('allow')
 })
 
 /** Carte « Mémoire pleine » : retient le choix pour la conversation et reprend là où le modèle s'était arrêté. */
@@ -414,15 +419,17 @@ export async function resolveOverflow(convId: string, choice: 'compact' | 'trim'
   await regenerate(convId)
 }
 
-function waitDecision(callId: string, signal: AbortSignal): Promise<Decision> {
+function waitDecision(callId: string, signal: AbortSignal, stricte = false): Promise<Decision> {
   return new Promise((resolve) => {
     const done = (d: Decision) => {
       approvals.delete(callId)
+      strictes.delete(callId)
       signal.removeEventListener('abort', onAbort)
       resolve(d)
     }
     const onAbort = () => done('deny')
     approvals.set(callId, done)
+    if (stricte) strictes.add(callId)
     if (signal.aborted) done('deny')
     else signal.addEventListener('abort', onAbort)
   })
@@ -444,8 +451,14 @@ function stepSignature(convId: string, msgId: string): string {
   return JSON.stringify(calls.map((c) => [c.name, c.args, c.status, c.output]))
 }
 
-/** Outils exécutés par l'interface : profil matériel et installation de modèles. */
-async function runClientTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+/**
+ * Ce qu'un outil de l'interface peut avoir besoin de savoir : la conversation (browser_* : son onglet gardé) et le jeton
+ * d'accord d'une action sensible que l'utilisateur vient d'autoriser.
+ */
+type ContexteOutil = { convId?: string; accord?: string }
+
+/** Outils exécutés par l'interface : profil matériel, installation de modèles, accès Internet. */
+async function runClientTool(name: string, args: Record<string, unknown>, ctx: ContexteOutil = {}): Promise<ToolResult> {
   if (name === 'system_info') {
     const hw = await fetchHardware()
     // Les modèles du PC distant et ceux en ligne ne tournent pas ici : listés à part, sans les juger d'après la mémoire
@@ -494,6 +507,10 @@ async function runClientTool(name: string, args: Record<string, unknown>): Promi
   if (name === 'web_search') return webSearch(String(args.query ?? ''), Number(args.max_results) || 5)
   if (name === 'web_fetch') return webFetch(String(args.url ?? ''), Number(args.start) || 0, String(args.vue ?? ''))
   if (name === 'web_view') return webView(String(args.url ?? ''), Number(args.defiler) || 0)
+  if (name.startsWith('browser_')) {
+    if (!ctx.convId) return { ok: false, output: 'Navigateur : conversation inconnue.' }
+    return navigateur(ctx.convId, name, args, ctx.accord)
+  }
   if (name === 'weather') return weather(String(args.location ?? '').trim() || useStore.getState().userCity, Number(args.days) || 3)
   if (name === 'install_model') {
     const demande = String(args.name ?? '').trim()
@@ -698,7 +715,28 @@ async function executeTools(convId: string, msgId: string, signal: AbortSignal, 
           }
           patch(call.id, { status: 'running', needsApproval: false })
           try {
-            const r = await (deja ?? executerOutil(call, cwd))
+            let r = await (deja ?? executerOutil(call, cwd, { convId }))
+            // Action sensible sur un site (browser_* : achat, connexion, publication, formulaire) : pas faite par le pont.
+            // L'utilisateur la valide ici, même avec « Tout autoriser », puis elle est relancée avec le jeton d'accord.
+            for (let tour = 0; r.accord && tour < 3 && vivant(); tour++) {
+              const accord = r.accord
+              patch(call.id, { status: 'pending', needsApproval: true, accord: accord.texte, ...(r.image ? { image: r.image } : {}), ...(r.page ? { page: r.page } : {}) })
+              notifier(convId, 'accord')
+              const d = await waitDecision(call.id, signal, true)
+              if (d === 'deny') {
+                patch(call.id, {
+                  status: 'denied',
+                  needsApproval: false,
+                  accord: undefined,
+                  output: signal.aborted
+                    ? "Arrêté par l'utilisateur."
+                    : `Refusé par l'utilisateur : ${accord.texte} n'a pas été fait. N'insiste pas : continue autrement ou demande-lui comment faire.`,
+                })
+                return
+              }
+              patch(call.id, { status: 'running', needsApproval: false, accord: undefined })
+              r = await executerOutil(call, cwd, { convId, accord: accord.jeton })
+            }
             // Fichier de code écrit (write_file, lab_write_file) ou modifié (edit_file, lab_edit_file : le fichier ENTIER obtenu) :
             // vérifié aussitôt, le modèle lit le résultat avec la sortie
             const edite = call.name === 'edit_file' || call.name === 'lab_edit_file'
@@ -768,11 +806,11 @@ async function modeOutil(convId: string, call: Pick<ToolCall, 'name' | 'args'>, 
 }
 
 /** Exécute un appel (validation déjà réglée) : méta-outil, outil de la boîte, outil de l'interface ou du pont local. */
-function executerOutil(call: Pick<ToolCall, 'name' | 'args'>, cwd: string): Promise<ToolResult> {
+function executerOutil(call: Pick<ToolCall, 'name' | 'args'>, cwd: string, ctx: ContexteOutil = {}): Promise<ToolResult> {
   const dyn = dynamicKind(call.name)
   return dyn === 'meta' ? runMetaTool(call.name, call.args)
     : dyn ? runCustomTool(call.name, call.args, cwd)
-    : CLIENT_TOOLS.has(call.name) ? runClientTool(call.name, call.args)
+    : CLIENT_TOOLS.has(call.name) ? runClientTool(call.name, call.args, ctx)
     : callTool(call.name, call.args, cwd)
 }
 
@@ -1299,7 +1337,7 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
         const cwd = dossierDe(st.conversations[convId]) || st.agentCwd || pont.home
         const mode = await modeOutil(convId, call, cwd, pont.home, pont.sorties)
         if (typeof mode === 'string' || !mode.parallele || t !== tentative || signal.aborted) return
-        const r = executerOutil(call, cwd)
+        const r = executerOutil(call, cwd, { convId })
         r.catch(() => {}) // son erreur est lue par executeTools ; une lecture jamais reprise ne doit pas en laisser
         precoces.set(k, r)
       }

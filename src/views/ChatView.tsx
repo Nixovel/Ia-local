@@ -1,7 +1,7 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { Fragment, memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type DragEvent, type ReactNode } from 'react'
 import {
-  Brain, Check, ChevronDown, ChevronRight, Code, FileCode, FileText, FolderInput, FolderKanban, Gauge, Globe, Mail, Monitor, Palette, PanelLeft,
+  Brain, Check, ChevronDown, ChevronRight, Code, Compass, FileCode, FileText, FolderInput, FolderKanban, Gauge, Globe, Mail, Monitor, Palette, PanelLeft,
   PanelRight, ScanLine, Settings, Share, ShieldCheck, Terminal, TriangleExclamationPoint, Upload, WifiOff, Zap,
 } from 'lucide-react'
 import { toast, useStore, type Attachment, type Conversation, type Message } from '../store'
@@ -23,6 +23,7 @@ import { AUTHOR, REPO_URL } from '../lib/authorship'
 import { useVoice } from '../voice/state'
 import { pageCaptures } from '../components/ToolCall'
 import { useLabScreen } from '../lib/labScreen'
+import { usePanneauNavigateur } from '../lib/navigateurPanneau'
 import { paresseux } from '../components/paresseux'
 import type { FilePanel as FilePanelT } from '../components/FilePanel'
 import type { ArtifactPanel as ArtifactPanelT } from '../components/ArtifactPanel'
@@ -34,6 +35,7 @@ const FilePanel = paresseux<ComponentProps<typeof FilePanelT>>(() => import('../
 const ArtifactPanel = paresseux<ComponentProps<typeof ArtifactPanelT>>(() => import('../components/ArtifactPanel'), 'ArtifactPanel')
 const ImageViewer = paresseux<ComponentProps<typeof ImageViewerT>>(() => import('../components/ImageViewer'), 'ImageViewer')
 const LabScreen = paresseux<Record<string, never>>(() => import('../components/LabScreen'), 'LabScreen')
+const NavigateurPanel = paresseux<Record<string, never>>(() => import('../components/NavigateurPanel'), 'NavigateurPanel')
 
 const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes('Files')
 
@@ -53,6 +55,7 @@ export function ChatView() {
   const conv = useStore((s) => (s.activeId ? s.conversations[s.activeId] : undefined))
   const panel = useStore((s) => s.panel)
   const labScreenOpen = useLabScreen((s) => s.open)
+  const navOpen = usePanneauNavigateur((s) => s.open)
   const selected = useStore((s) => s.selectedModel)
   const messages = conv?.messages
   const files = useMemo(() => (messages ? conversationFiles(messages) : []), [messages])
@@ -149,7 +152,8 @@ export function ChatView() {
         )}
         {panel?.type === 'artifact' && files.length > 0 && <ArtifactPanel files={files} selectedKey={panel.key} />}
         {panel?.type === 'image' && images.length > 0 && <ImageViewer images={images} currentId={panel.id} />}
-        {labScreenOpen && !panel && <LabScreen />}
+        {navOpen && !panel && <NavigateurPanel />}
+        {labScreenOpen && !panel && !navOpen && <LabScreen />}
       </Suspense>
 
       {dragging && (
@@ -217,7 +221,9 @@ const Topbar = memo(function Topbar({ conv, files, images, robot }: { conv: Conv
   const sidebarOpen = useStore((s) => s.sidebarOpen)
   const panel = useStore((s) => s.panel)
   const labMode = useStore((s) => s.labMode)
-  const screenOpen = useLabScreen((s) => s.open) && !panel
+  const webSearch = useStore((s) => s.webSearch)
+  const navOpen = usePanneauNavigateur((s) => s.open) && !panel
+  const screenOpen = useLabScreen((s) => s.open) && !panel && !navOpen
   const numCtx = useStore((s) => s.settingsFor(conv.model).num_ctx)
   const project = useStore((s) => (conv.projectId ? s.projects[conv.projectId] : undefined))
   const { toggleSidebar, openPanel, updateConversation } = useStore.getState()
@@ -296,7 +302,19 @@ const Topbar = memo(function Topbar({ conv, files, images, robot }: { conv: Conv
           icon={Monitor}
           label="Écran du labo en direct (Windows, Linux, Android) : voir et piloter ce que fait le modèle"
           active={screenOpen}
-          onClick={() => (screenOpen ? useLabScreen.getState().close() : useLabScreen.getState().show())}
+          onClick={() => {
+            if (screenOpen) return useLabScreen.getState().close()
+            usePanneauNavigateur.setState({ open: false })
+            useLabScreen.getState().show()
+          }}
+        />
+      )}
+      {(webSearch || navOpen) && (
+        <IconButton
+          icon={Compass}
+          label="Navigateur de l’IA en direct : voir ce qu’elle fait sur un site, et prendre la main"
+          active={navOpen}
+          onClick={() => (navOpen ? usePanneauNavigateur.getState().close() : usePanneauNavigateur.getState().show())}
         />
       )}
       <IconButton
