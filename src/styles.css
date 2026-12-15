@@ -168,8 +168,9 @@ textarea {
 }
 
 /* ---------- Typo & utilitaires ---------- */
-.h1 { margin: 0; font-size: 22px; line-height: 28px; font-weight: 600; letter-spacing: -0.015em; }
-.h2 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 600; letter-spacing: -0.005em; }
+.h1 { margin: 0; font-family: var(--font-display); font-size: 26px; line-height: 34px; font-weight: 600; letter-spacing: -0.02em; }
+.h2 { margin: 0; font-family: var(--font-display); font-size: 16px; line-height: 22px; font-weight: 600; letter-spacing: -0.01em; }
+.overline { letter-spacing: 0.08em; font-weight: 600; }
 .label { font-size: 13px; line-height: 18px; font-weight: 500; }
 .label-sm { font-size: 12px; line-height: 16px; font-weight: 500; }
 .caption { font-size: 12px; line-height: 16px; }
