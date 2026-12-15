@@ -979,20 +979,29 @@ class Qwen4ExpF(Qwen35):
         if os.environ.get(VAR_EXPERTS, "").strip():             # arène imposée : telle quelle
             caches = 0
         # Moins de place aux caches (donc plus d'experts sur la carte, et moins de RAM épinglée) si la RAM manque ou si le
-        # système la refuse : un autre programme de la carte peut en tenir une part, parfois pour un instant seulement
-        reserves, raison, refuse = sorted({caches, caches // 2, 0}, reverse=True), "", False
+        # système la refuse : un autre programme de la carte peut en tenir une part, parfois pour un instant seulement.
+        # Jamais moins que les caches d'UNE conversation pleine (plancher) : sans eux, le cache qui grandit au-delà de
+        # CACHE_COMPRIS part en RAM, ses calculs avec, et la génération y reste jusqu'au chargement suivant (Qwen4
+        # 35B-A3B, RTX 5080, 15/12/2026 : 80 jetons/s, puis 36 dès une réponse de 6 800 jetons, même dans une conversation
+        # neuve). Si la RAM manque encore : les trois étages (SSD), avec toute la place des caches.
+        plancher = min(caches, max(0, int(self._octets_caches(self.capacite_max) - CACHE_COMPRIS * GIO)))
+        reserves, raison, refuse = sorted({caches, plancher}, reverse=True), "", False
         for reserve in reserves + [None]:
             if reserve is None:
                 if not refuse:
                     break
                 time.sleep(PAUSE_DIRECTS)
-            directs = ExpertsDirects(F, gguf, range(self.dim.couches), budget - (reserve or 0), score, self.journal)
+                reserve = plancher
+            directs = ExpertsDirects(F, gguf, range(self.dim.couches), budget - reserve, score, self.journal)
             besoin = directs.besoin()
-            if besoin > permis or directs.octets_relais >= budget - (reserve or 0):
+            if besoin > permis or directs.octets_relais >= budget - reserve:
                 raison = f"{besoin / GIO:.1f} Gio de RAM à réserver pour {max(0, permis) / GIO:.1f} permis"
                 continue
             try:
                 directs.charger()
+                if reserve < caches:
+                    self.journal(f"caches de conversation : {(reserve + CACHE_COMPRIS * GIO) / GIO:.2f} Gio sur la carte "
+                                 f"au lieu de {(caches + CACHE_COMPRIS * GIO) / GIO:.2f} (RAM limitée)")
                 return directs
             except MemoryError as e:
                 raison, refuse = f"{besoin / GIO:.1f} Gio demandés, {e}", True

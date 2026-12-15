@@ -958,7 +958,23 @@ export function App() {
     const surAttente = (a: { secondes: number; chargement: boolean }) => {
       const nom = connexion.current?.pc.nom ?? 'L’ordinateur'
       attente = a.chargement ? `${nom} charge le modèle… ${a.secondes} s` : `${nom} lit la demande… ${a.secondes} s`
-      image ||= requestAnimationFrame(() => afficher())
+      planifier()
+    }
+    // Affichage au plus une fois par image, et moins souvent pour une longue réponse (une image tous les 150 caractères
+    // de plus d'1 ms, 100 ms au plus) : le dernier bloc, seul redessiné (texte.tsx), peut être un long code à recolorer.
+    // image garde toujours l'image demandée : cancelAnimationFrame(image) l'annule, report compris.
+    let dernierAffichage = 0
+    const planifier = () => {
+      if (image) return
+      const tour = (t: number) => {
+        if (t - dernierAffichage < Math.min(100, (tampon.contenu.length + tampon.reflexion.length) / 150)) {
+          image = requestAnimationFrame(tour)
+          return
+        }
+        dernierAffichage = t
+        afficher()
+      }
+      image = requestAnimationFrame(tour)
     }
     const afficher = (fin?: Partial<Message>) => {
       image = 0
@@ -995,7 +1011,7 @@ export function App() {
         tampon.contenu += morceau.content
         tampon.tour += morceau.content
       }
-      image ||= requestAnimationFrame(() => afficher())
+      planifier()
     }
     try {
       let stats: Fin = { appels: [] }

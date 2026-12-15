@@ -3,7 +3,7 @@
  * Affichage : Markdown des réponses (sans bibliothèque, rendu en éléments React : aucun HTML injecté), icônes
  * dessinées pour Lumen, noms lisibles des modèles, tailles.
  */
-import { Fragment, useState, type ReactNode } from 'react'
+import { Fragment, memo, useMemo, useState, type ReactNode } from 'react'
 
 // ---------- code : coloration (mots-clés, chaînes, nombres, commentaires, fonctions, types) et bouton Copier
 
@@ -60,8 +60,10 @@ export function colorer(code: string, langue = ''): ReactNode[] {
   return sortie
 }
 
-function BlocCode({ code, langue }: { code: string; langue?: string }) {
+// Bloc déjà écrit : ni redessiné ni recoloré tant que son code et son langage ne changent pas
+const BlocCode = memo(function BlocCode({ code, langue }: { code: string; langue?: string }) {
   const [copie, setCopie] = useState(false)
+  const colore = useMemo(() => colorer(code, langue), [code, langue])
   return (
     <pre className="code">
       <span className="code-tete">
@@ -79,10 +81,10 @@ function BlocCode({ code, langue }: { code: string; langue?: string }) {
           {copie ? 'Copié' : 'Copier'}
         </button>
       </span>
-      <code>{colorer(code, langue)}</code>
+      <code>{colore}</code>
     </pre>
   )
-}
+})
 
 /** Réponse Markdown → texte à lire à voix haute (sans les symboles, les blocs de code résumés). */
 export function texteParle(md: string): string {
@@ -131,12 +133,36 @@ function enLigne(t: string, cle = 0): ReactNode[] {
 const cellules = (l: string) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim())
 
 /** Markdown → éléments React. Un bloc de code pas encore refermé (réponse en cours) s'affiche quand même. */
+/**
+ * Réponse Markdown, bloc par bloc : un bloc dont les lignes n'ont pas changé n'est pas redessiné. Pendant une réponse en
+ * flux, seul le dernier bloc change ; avant, toute la réponse était relue, recolorée et redessinée à chaque image, de
+ * plus en plus lentement à mesure qu'elle s'allongeait (la réponse semblait ralentir sur le téléphone).
+ */
 export function Markdown({ texte }: { texte: string }) {
+  return (
+    <>
+      {analyser(texte).map((b, k) => (
+        <BlocMarkdown key={k} source={b.source} />
+      ))}
+    </>
+  )
+}
+
+const BlocMarkdown = memo(function BlocMarkdown({ source }: { source: string }) {
+  return <>{analyser(source).map((b) => b.dessiner())}</>
+})
+
+/** Les blocs d'un texte Markdown : leurs lignes (source) et de quoi les dessiner, sans rien dessiner encore. Les lignes
+ *  d'un bloc, analysées seules, redonnent exactement ce bloc (chacun s'arrête à une ligne qui n'est plus à lui). */
+function analyser(texte: string): { source: string; dessiner: () => ReactNode }[] {
   const lignes = texte.replace(/\r\n?/g, '\n').split('\n')
-  const blocs: ReactNode[] = []
+  const blocs: { source: string; dessiner: () => ReactNode }[] = []
   let i = 0
   let n = 0
+  let debut = 0
+  const ajouter = (dessiner: () => ReactNode) => blocs.push({ source: lignes.slice(debut, i).join('\n'), dessiner })
   while (i < lignes.length) {
+    debut = i
     const l = lignes[i]
     const cle = n++
     const fence = /^\s*(```|~~~)\s*([\w+#.-]*)/.exec(l)
@@ -145,7 +171,7 @@ export function Markdown({ texte }: { texte: string }) {
       i++
       while (i < lignes.length && !lignes[i].trim().startsWith(fence[1])) code.push(lignes[i++])
       i++
-      blocs.push(<BlocCode key={cle} code={code.join('\n')} langue={fence[2]} />)
+      ajouter(() => <BlocCode key={cle} code={code.join('\n')} langue={fence[2]} />)
       continue
     }
     if (!l.trim()) {
@@ -156,13 +182,13 @@ export function Markdown({ texte }: { texte: string }) {
     if (titre) {
       const niveau = Math.min(titre[1].length + 2, 6)
       const Balise = `h${niveau}` as 'h3'
-      blocs.push(<Balise key={cle}>{enLigne(titre[2])}</Balise>)
       i++
+      ajouter(() => <Balise key={cle}>{enLigne(titre[2])}</Balise>)
       continue
     }
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) {
-      blocs.push(<hr key={cle} />)
       i++
+      ajouter(() => <hr key={cle} />)
       continue
     }
     if (l.includes('|') && i + 1 < lignes.length && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lignes[i + 1])) {
@@ -170,7 +196,7 @@ export function Markdown({ texte }: { texte: string }) {
       i += 2
       const rangs: string[][] = []
       while (i < lignes.length && lignes[i].includes('|') && lignes[i].trim()) rangs.push(cellules(lignes[i++]))
-      blocs.push(
+      ajouter(() =>
         <div key={cle} className="tableau">
           <table>
             <thead>
@@ -189,7 +215,7 @@ export function Markdown({ texte }: { texte: string }) {
     if (/^\s*>/.test(l)) {
       const cites: string[] = []
       while (i < lignes.length && /^\s*>/.test(lignes[i])) cites.push(lignes[i++].replace(/^\s*>\s?/, ''))
-      blocs.push(
+      ajouter(() =>
         <blockquote key={cle}>
           <Markdown texte={cites.join('\n')} />
         </blockquote>,
@@ -208,7 +234,7 @@ export function Markdown({ texte }: { texte: string }) {
         i++
       }
       const Liste = ordonnee ? 'ol' : 'ul'
-      blocs.push(
+      ajouter(() =>
         <Liste key={cle} start={ordonnee ? Number(puce[2].replace(/\D/g, '')) || 1 : undefined}>
           {elements.map((e, j) => (
             <li key={j}>
@@ -227,7 +253,7 @@ export function Markdown({ texte }: { texte: string }) {
     const para: string[] = []
     while (i < lignes.length && lignes[i].trim() && !/^\s*(```|~~~|#{1,6}\s|>|([-*+]|\d+[.)])\s)/.test(lignes[i])) para.push(lignes[i++])
     if (!para.length) para.push(lignes[i++])
-    blocs.push(
+    ajouter(() =>
       <p key={cle}>
         {para.map((x, k) => (
           <Fragment key={k}>
@@ -238,7 +264,7 @@ export function Markdown({ texte }: { texte: string }) {
       </p>,
     )
   }
-  return <>{blocs}</>
+  return blocs
 }
 
 // ---------- icônes (traits de 1,8 px, 24 × 24)
