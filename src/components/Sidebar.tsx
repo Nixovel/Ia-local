@@ -1,6 +1,6 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { BookUser, Box, Command, Cpu, Folder, FolderKanban, LoaderCircle, PanelLeft, Pencil, Plus, Search, Settings, Shield, ShieldCheck, Trash, X } from 'lucide-react'
+import { BookUser, Box, Command, Cpu, Folder, FolderKanban, LoaderCircle, MessageSquare, PanelLeft, Pencil, Plus, Search, Settings, Shield, ShieldCheck, Trash, X, type LucideIcon } from 'lucide-react'
 import { useStore, type Conversation } from '../store'
 import { dayGroup, formatBytes, fr } from '../lib/format'
 import { isGiantModel, prettyName } from '../lib/models'
@@ -15,22 +15,39 @@ import { IconeVenue } from './IconeVenue'
 
 const GROUP_ORDER = ["Aujourd'hui", 'Hier', '7 derniers jours', '30 derniers jours', 'Plus ancien']
 
-/** Entrée « VPN » : bouclier vert et pays vu par les sites quand le VPN tourne (lancé ici, par l'agent ou ailleurs). */
-function VpnItem({ active, onClick }: { active: boolean; onClick: () => void }) {
+/**
+ * Une entrée du rail (direction « Aurore ») : tuile d'icône (en dégradé aurore quand elle est active), libellé court
+ * dessous, et un petit compteur sur la tuile.
+ */
+function RailItem({ icon: Icon, label, count, active, onClick, title }: { icon: LucideIcon; label: string; count?: number | string; active: boolean; onClick: () => void; title?: string }) {
+  return (
+    <button type="button" className={`rail-item${active ? ' is-active' : ''}`} onClick={onClick} title={title ?? label} aria-current={active ? 'page' : undefined}>
+      <span className="rail-tile">
+        <Icon size={18} strokeWidth={1.7} />
+        {count ? <span className="rail-count">{count}</span> : null}
+      </span>
+      <span className="rail-label">{label}</span>
+    </button>
+  )
+}
+
+/** Entrée « VPN » du rail : bouclier teal et pays vu par les sites quand le VPN tourne (lancé ici, par l'agent ou ailleurs). */
+function VpnRail({ active, onClick }: { active: boolean; onClick: () => void }) {
   const vpn = useVpn()
   const code = vpn?.connected ? (vpn.place?.country || vpn.country || '') : ''
   return (
-    <button type="button" className={`sb-item${active ? ' is-active' : ''}`} onClick={onClick} title={vpn?.connected ? `VPN actif : ${vpn.place?.countryName ?? vpn.countryName ?? ''}` : 'VPN arrêté'}>
-      {vpn?.connected ? <ShieldCheck size={16} strokeWidth={1.6} className="vpn-on" /> : <Shield size={16} strokeWidth={1.6} />}
-      <span>VPN</span>
-      <span className="spacer" />
-      {vpn?.busy ? (
-        <LoaderCircle size={13} strokeWidth={1.8} className="muted" />
-      ) : vpn?.connected ? (
-        <span className="sb-vpn-on">
-          {flag(code)} {code.toUpperCase() || 'ON'}
-        </span>
-      ) : null}
+    <button
+      type="button"
+      className={`rail-item${active ? ' is-active' : ''}${vpn?.connected ? ' is-vpn-on' : ''}`}
+      onClick={onClick}
+      title={vpn?.connected ? `VPN actif : ${vpn.place?.countryName ?? vpn.countryName ?? ''}` : 'VPN arrêté'}
+      aria-current={active ? 'page' : undefined}
+    >
+      <span className="rail-tile">
+        {vpn?.busy ? <LoaderCircle size={18} strokeWidth={1.7} /> : vpn?.connected ? <ShieldCheck size={18} strokeWidth={1.7} /> : <Shield size={18} strokeWidth={1.7} />}
+        {vpn?.connected && !vpn.busy && <span className="rail-count is-vpn">{code.toUpperCase() || 'ON'}</span>}
+      </span>
+      <span className="rail-label">{vpn?.connected ? `${flag(code)} VPN` : 'VPN'}</span>
     </button>
   )
 }
@@ -87,90 +104,74 @@ export function Sidebar() {
 
   return (
     <aside className="sidebar">
-      <div className="sb-head">
-        <Logo />
-        <span className="brand">Lumen</span>
-        <Tag tone="accent">Local</Tag>
+      {/* Rail (direction « Aurore ») : l'orbe, puis les sections de Lumen en tuiles d'icônes */}
+      <nav className="sb-rail" aria-label="Sections de Lumen">
+        <span className="sb-rail-logo">
+          <Logo size={32} />
+        </span>
+        <RailItem icon={MessageSquare} label="Discuter" active={view === 'chat'} onClick={() => setView('chat')} />
+        <RailItem icon={FolderKanban} label="Projets" count={Object.keys(projects).length || undefined} active={view === 'projects' || view === 'project'} onClick={() => setView('projects')} />
+        <RailItem
+          icon={BookUser}
+          label="Mémoire"
+          count={memoireActive ? souvenirs || undefined : 'off'}
+          active={view === 'memoire'}
+          onClick={() => setView('memoire')}
+          title={memoireActive ? 'Ce que Lumen sait de vous' : 'Mémoire désactivée'}
+        />
+        <RailItem icon={Folder} label="Fichiers" count={fileCount || undefined} active={view === 'library'} onClick={() => setView('library')} title="Fichiers & captures" />
+        <RailItem icon={Box} label="Modèles" count={models.length || undefined} active={view === 'models'} onClick={() => setView('models')} title="Modèles locaux" />
+        <VpnRail active={view === 'vpn'} onClick={() => setView('vpn')} />
         <span className="spacer" />
         <IconButton icon={PanelLeft} label="Masquer la barre latérale" onClick={toggleSidebar} />
-      </div>
+      </nav>
 
-      <button type="button" className="sb-new" onClick={newChat}>
-        <Plus size={16} strokeWidth={1.7} />
-        <span>Nouvelle conversation</span>
-        <span className="spacer" />
-        <Kbd>
-          <Command size={11} strokeWidth={1.7} />⇧O
-        </Kbd>
-      </button>
+      <div className="sb-col">
+        <div className="sb-head">
+          <span className="brand">Lumen</span>
+          <Tag tone="success">Local</Tag>
+        </div>
 
-      <nav className="sb-nav">
-        {searching ? (
-          <div className="sb-search">
-            <Search size={16} strokeWidth={1.6} />
-            <input
-              ref={inputRef}
-              value={query}
-              placeholder="Rechercher…"
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  setQuery('')
-                  setSearching(false)
-                }
-              }}
-            />
-            <button type="button" className="sb-search-x" aria-label="Fermer la recherche" onClick={() => { setQuery(''); setSearching(false) }}>
+        <button type="button" className="sb-new" onClick={newChat}>
+          <Plus size={16} strokeWidth={1.8} />
+          <span>Nouvelle conversation</span>
+          <span className="spacer" />
+          <Kbd>
+            <Command size={11} strokeWidth={1.7} />⇧O
+          </Kbd>
+        </button>
+
+        {/* Recherche toujours visible (⌘K y met le curseur) */}
+        <div className={`sb-search${searching ? ' is-open' : ''}`}>
+          <Search size={15} strokeWidth={1.7} />
+          <input
+            ref={inputRef}
+            value={query}
+            placeholder="Rechercher"
+            aria-label="Rechercher dans les conversations"
+            onFocus={() => setSearching(true)}
+            onBlur={() => !query && setSearching(false)}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setQuery('')
+                setSearching(false)
+                e.currentTarget.blur()
+              }
+            }}
+          />
+          {query ? (
+            <button type="button" className="sb-search-x" aria-label="Effacer la recherche" onClick={() => { setQuery(''); inputRef.current?.focus() }}>
               <X size={14} />
             </button>
-          </div>
-        ) : (
-          <button type="button" className="sb-item" onClick={() => setSearching(true)}>
-            <Search size={16} strokeWidth={1.6} />
-            <span>Rechercher</span>
-            <span className="spacer" />
+          ) : (
             <Kbd>
               <Command size={11} strokeWidth={1.7} />K
             </Kbd>
-          </button>
-        )}
-        <button
-          type="button"
-          className={`sb-item${view === 'projects' || view === 'project' ? ' is-active' : ''}`}
-          onClick={() => setView('projects')}
-        >
-          <FolderKanban size={16} strokeWidth={1.6} />
-          <span>Projets</span>
-          <span className="spacer" />
-          <span className="mono-sm muted">{Object.keys(projects).length || ''}</span>
-        </button>
-        <button
-          type="button"
-          className={`sb-item${view === 'memoire' ? ' is-active' : ''}`}
-          onClick={() => setView('memoire')}
-          title={memoireActive ? 'Ce que Lumen sait de vous' : 'Mémoire désactivée'}
-        >
-          <BookUser size={16} strokeWidth={1.6} />
-          <span>Mémoire</span>
-          <span className="spacer" />
-          <span className="mono-sm muted">{memoireActive ? souvenirs || '' : 'off'}</span>
-        </button>
-        <button type="button" className={`sb-item${view === 'library' ? ' is-active' : ''}`} onClick={() => setView('library')}>
-          <Folder size={16} strokeWidth={1.6} />
-          <span>Fichiers & captures</span>
-          <span className="spacer" />
-          <span className="mono-sm muted">{fileCount}</span>
-        </button>
-        <button type="button" className={`sb-item${view === 'models' ? ' is-active' : ''}`} onClick={() => setView('models')}>
-          <Box size={16} strokeWidth={1.6} />
-          <span>Modèles locaux</span>
-          <span className="spacer" />
-          <span className="mono-sm muted">{models.length || ''}</span>
-        </button>
-        <VpnItem active={view === 'vpn'} onClick={() => setView('vpn')} />
-      </nav>
+          )}
+        </div>
 
-      <div className="sb-list">
+        <div className="sb-list">
         {groups.length === 0 && (
           <p className="sb-empty">{q ? 'Aucun résultat.' : 'Vos conversations apparaîtront ici.'}</p>
         )}
@@ -190,16 +191,17 @@ export function Sidebar() {
         ))}
       </div>
 
-      <RuntimeCard />
+        <RuntimeCard />
 
-      <div className="sb-user">
-        <span className="avatar" />
-        <div className="sb-user-text">
-          <span className="label">Mon poste</span>
-          <span className="caption muted">{webSearch ? 'Données locales · recherche web' : '100 % hors ligne · données locales'}</span>
+        <div className="sb-user">
+          <span className="avatar" />
+          <div className="sb-user-text">
+            <span className="label">Mon poste</span>
+            <span className="caption muted">{webSearch ? 'Données locales · recherche web' : '100 % hors ligne · données locales'}</span>
+          </div>
+          <span className="spacer" />
+          <IconButton icon={Settings} label="Réglages" onClick={() => setSettingsOpen(true)} />
         </div>
-        <span className="spacer" />
-        <IconButton icon={Settings} label="Réglages" onClick={() => setSettingsOpen(true)} />
       </div>
     </aside>
   )

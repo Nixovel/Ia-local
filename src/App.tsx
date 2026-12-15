@@ -130,12 +130,14 @@ export default function App() {
   if (!hydrated)
     return (
       <div className="boot">
+        <Aurore />
         <Logo size={40} glow />
       </div>
     )
 
   return (
     <div className="app">
+      <Aurore />
       {sidebarOpen && <Sidebar />}
       <main className="main">
         <Suspense fallback={null}>
@@ -147,6 +149,22 @@ export default function App() {
         {settingsOpen && <SettingsDialog />}
         {showOnboarding && !settingsOpen && <Onboarding />}
       </Suspense>
+    </div>
+  )
+}
+
+/**
+ * Fond « Aurore » : quatre nappes de couleur (teal, bleu, violet, rose) en dégradés radiaux qui dérivent lentement
+ * derrière les îlots de verre, et un fin champ d'étoiles. Décoratif seulement (ignoré par les lecteurs d'écran), sans
+ * flou de calque (coûteux) : les dégradés sont déjà doux. Immobile si l'utilisateur réduit les animations.
+ */
+function Aurore() {
+  return (
+    <div className="aurore" aria-hidden="true">
+      <i className="nappe n1" />
+      <i className="nappe n2" />
+      <i className="nappe n3" />
+      <i className="nappe n4" />
     </div>
   )
 }

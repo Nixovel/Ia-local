@@ -1,7 +1,7 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { useEffect, useState } from 'react'
 import {
-  AppWindow, ArrowDownUp, ArrowLeft, BookmarkCheck, BookmarkPlus, BookmarkX, Calculator, Camera, Check, ChevronDown, CloudSun, Code, Compass, Cpu, Download, Eye, FileDiff, FilePen, FileSearch, FileText, FlaskConical, FolderInput, FolderOpen, Globe, Keyboard, ListChecks, LoaderCircle, MousePointerClick, Package, ScanEye, Search, ShieldCheck, ShieldOff, Smartphone, Terminal, Trash2, Wrench, X,
+  AppWindow, ArrowDownUp, ArrowLeft, BookmarkCheck, BookmarkPlus, BookmarkX, Calculator, Camera, Check, ChevronDown, Circle, CircleCheck, CloudSun, Code, Compass, Cpu, Download, Eye, FileDiff, FilePen, FileSearch, FileText, FlaskConical, FolderInput, FolderOpen, Globe, Keyboard, ListChecks, LoaderCircle, MousePointerClick, Package, ScanEye, Search, ShieldCheck, ShieldOff, Smartphone, Terminal, Trash2, Wrench, X,
   type LucideIcon,
 } from 'lucide-react'
 import { useStore, type Attachment, type Message, type ToolCall } from '../store'
@@ -13,7 +13,30 @@ import { usePanneauNavigateur } from '../lib/navigateurPanneau'
 import { supprimeSurTelephone } from '../lib/agent'
 import { donneeSensible, estOutilMemoire } from '../lib/memoire'
 import { diffEdition } from '../lib/edition'
-import { avancementPlan } from '../lib/plan'
+import { avancementPlan, etapesDe } from '../lib/plan'
+
+/** Corps de la carte « Plan » : barre de progression en dégradé aurore, puis les étapes (faite, en cours, à faire). */
+function PlanCorps({ args }: { args: Record<string, unknown> }) {
+  const etapes = etapesDe(args)
+  if (!etapes.length) return null
+  const faites = etapes.filter((e) => e.etat === 'faite').length
+  return (
+    <div className="plan-corps">
+      <div className="plan-barre" role="progressbar" aria-valuemin={0} aria-valuemax={etapes.length} aria-valuenow={faites} aria-label="Avancement du plan">
+        <span style={{ width: `${Math.round((faites / etapes.length) * 100)}%` }} />
+      </div>
+      <ol className="plan-etapes">
+        {etapes.map((e, i) => (
+          <li key={i} className={`plan-etape is-${e.etat}`}>
+            {e.etat === 'faite' ? <CircleCheck size={15} strokeWidth={1.9} /> : e.etat === 'en_cours' ? <LoaderCircle size={15} strokeWidth={1.9} /> : <Circle size={15} strokeWidth={1.6} />}
+            <span>{e.texte}</span>
+            {e.etat === 'en_cours' && <span className="plan-encours">en cours</span>}
+          </li>
+        ))}
+      </ol>
+    </div>
+  )
+}
 import { Button } from './ui'
 import { CarteMemoire } from './MemoireCarte'
 
@@ -222,6 +245,8 @@ function CarteOutil({ call, msgId }: { call: ToolCall; msgId: string }) {
   const waiting = call.status === 'pending' && call.needsApproval
   // « Calculer » : ouverte d'emblée, on voit le code exécuté puis son résultat
   const calcul = call.name === 'run_python'
+  // Plan : la liste d'étapes s'affiche en clair sous l'en-tête (barre de progression, étapes cochées), toujours visible
+  const estPlan = call.name === 'plan'
   const [open, setOpen] = useState(calcul)
   // Le modèle travaille sur un écran (machine Windows, capture, téléphone) : on l'affiche à côté du chat
   const screenLab = call.name === 'android_adb' ? 'android' : call.name.startsWith('lab_') ? String(call.args.lab ?? 'linux') : ''
@@ -265,8 +290,9 @@ function CarteOutil({ call, msgId }: { call: ToolCall; msgId: string }) {
           {(call.status === 'error' || call.status === 'denied') && <X size={12} strokeWidth={2.2} />}
           {call.output === HELD_TOOL ? 'Mis de côté' : STATUS[call.status]}
         </span>
-        {!waiting && (call.output || calcul) && <ChevronDown size={13} className={`chev${open ? ' is-open' : ''}`} />}
+        {!waiting && !estPlan && (call.output || calcul) && <ChevronDown size={13} className={`chev${open ? ' is-open' : ''}`} />}
       </button>
+      {estPlan && call.status === 'done' && <PlanCorps args={call.args} />}
       {viewable && (
         <div className="tool-links">
           <Button small variant="ghost" icon={/\.(html?|svg)$/i.test(path) ? Eye : FileText} onClick={() => openPanel({ type: 'code', key: `${msgId}:tool:${call.id}` })}>
@@ -357,7 +383,7 @@ function CarteOutil({ call, msgId }: { call: ToolCall; msgId: string }) {
           <DiffVu call={call} max={200} />
         </div>
       )}
-      {calcul && open && !waiting ? <CalculVu call={call} /> : open && call.output && <SortieVue call={call} />}
+      {calcul && open && !waiting ? <CalculVu call={call} /> : open && !estPlan && call.output && <SortieVue call={call} />}
     </div>
   )
 }

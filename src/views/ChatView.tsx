@@ -1,5 +1,5 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
-import { Fragment, memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type DragEvent, type ReactNode } from 'react'
+import { Fragment, memo, startTransition, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type DragEvent, type ReactNode } from 'react'
 import {
   Brain, Check, ChevronDown, ChevronRight, Code, Compass, FileCode, FileText, FolderInput, FolderKanban, Gauge, Globe, Mail, Monitor, Palette, PanelLeft,
   PanelRight, ScanLine, Settings, Share, ShieldCheck, Terminal, TriangleExclamationPoint, Upload, WifiOff, Zap,
@@ -16,7 +16,7 @@ import { Composer } from '../components/Composer'
 import { ModelPicker } from '../components/ModelPicker'
 import { MessageView } from '../components/Message'
 import { Deroule } from '../components/Deroule'
-import { RobotAccueil, RobotMini, usePlaceRobot } from '../components/Robot'
+import { RobotMini, usePlaceRobot } from '../components/Robot'
 import { isSvgCode } from '../components/SvgImage'
 import { VoiceDock } from '../components/VoiceDock'
 import { AUTHOR, REPO_URL } from '../lib/authorship'
@@ -550,10 +550,6 @@ function Home() {
   const webSearch = useStore((s) => s.webSearch)
   const selected = useStore((s) => s.selectedModel)
   const enLigne = useStore(fournisseurEnLigne)
-  // Le robot 3D tient la zone de saisie ; sans WebGL, l'accueil garde son logo et son titre
-  const blocSaisie = useRef<HTMLDivElement>(null)
-  const [robotOk, setRobotOk] = useState(true)
-  const sansRobot = useCallback(() => setRobotOk(false), [])
   const sidebarOpen = useStore((s) => s.sidebarOpen)
   const running = useStore((s) => s.runtime.running)
   const connected = useStore((s) => s.runtime.connected)
@@ -622,17 +618,16 @@ function Home() {
       <div className="home-center">
         <div className="halo" />
         <div className="home-inner">
-          {robotOk ? (
-            <RobotAccueil bloc={blocSaisie} surEchec={sansRobot} />
-          ) : (
-            <>
-              <Logo size={48} glow />
-              <h1 className="display">
-                Que construit-on <em>{momentOfDay()}</em> ?
-              </h1>
-            </>
-          )}
-          <p className={`lead${robotOk ? ' lead-sous' : ''}`}>
+          {/* Direction « Aurore » : l'orbe Lumen, ses deux anneaux et son halo, au-dessus du titre */}
+          <div className="home-hero" aria-hidden="true">
+            <span className="anneau a1" />
+            <span className="anneau a2" />
+            <Logo size={124} glow />
+          </div>
+          <h1 className="display">
+            Que construit-on <em>{momentOfDay()}</em> ?
+          </h1>
+          <p className="lead">
             {enLigne
               ? `Ce modèle tourne chez ${enLigne} : vos messages, images et résultats d’outils lui sont envoyés, et il les facture.`
               : isPcModel(selected)
@@ -640,12 +635,11 @@ function Home() {
                 : 'Vos modèles tournent sur cette machine. Rien ne sort, tout reste rapide.'}
           </p>
           {connected === false && (
-            <div className="home-banner" style={robotOk ? { order: -1 } : undefined}>
+            <div className="home-banner">
               <OfflineBanner />
             </div>
           )}
-          {/* Avec le robot : il est en tête, la zone de saisie juste sous ses mains, la phrase et la suite dessous */}
-          <div className="home-composer" ref={blocSaisie} style={robotOk ? { order: -1 } : undefined}>
+          <div className="home-composer">
             {voiceOn ? <VoiceDock /> : <Composer placeholder="Décrivez une tâche, collez du code ou glissez une capture d'écran…" autoFocus />}
           </div>
           <div className="chips">

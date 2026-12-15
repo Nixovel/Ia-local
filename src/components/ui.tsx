@@ -1,6 +1,6 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { useCallback, useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode, type RefObject } from 'react'
-import { AppWindow, File, FileArchive, FileCode, FileText, Film, Smartphone, Sparkles, type LucideIcon } from 'lucide-react'
+import { AppWindow, File, FileArchive, FileCode, FileText, Film, Smartphone, type LucideIcon } from 'lucide-react'
 import { letterFor, toneFor, type Tone } from '../lib/models'
 import { copyText } from '../lib/files'
 
@@ -56,12 +56,12 @@ export function Button({ icon: Icon, variant = 'secondary', small, children, cla
   )
 }
 
+/**
+ * L'orbe Lumen (direction « Aurore ») : une sphère de lumière teal → bleu → violet, avec son reflet. Toutes ses mesures
+ * sont en em (font-size = taille) : la même orbe de 18 à 124 px. `glow` : halo qui respire (accueil, démarrage).
+ */
 export function Logo({ size = 28, glow }: { size?: number; glow?: boolean }) {
-  return (
-    <span className={`logo${glow ? ' logo-glow' : ''}`} style={{ width: size, height: size, borderRadius: size * 0.29 }}>
-      <Sparkles size={Math.round(size * 0.56)} strokeWidth={0} fill="currentColor" />
-    </span>
-  )
+  return <span className={`logo orbe${glow ? ' logo-glow' : ''}`} style={{ width: size, height: size, fontSize: size }} aria-hidden="true" />
 }
 
 export function LetterTile({ name, size = 32 }: { name: string; size?: number }) {

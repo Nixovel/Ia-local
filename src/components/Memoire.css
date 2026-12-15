@@ -4,11 +4,11 @@
 /* ---------- Carte « Retenu » : discrète, une ligne ---------- */
 .souv-carte {
   display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 5px 6px 5px 8px; border-radius: 10px;
-  background: linear-gradient(90deg, rgba(242, 166, 90, 0.07), transparent 70%), var(--bg-surface);
+  background: linear-gradient(90deg, rgba(108, 140, 255, 0.07), transparent 70%), var(--bg-surface);
   box-shadow: inset 0 0 0 1px var(--border-subtle); animation: write-in-soft 0.3s ease-out both;
 }
 .souv-carte.is-annule, .souv-carte.is-neutre { background: var(--bg-surface); }
-.souv-carte.is-refus { background: var(--bg-surface); box-shadow: inset 0 0 0 1px rgba(248, 113, 113, 0.22); }
+.souv-carte.is-refus { background: var(--bg-surface); box-shadow: inset 0 0 0 1px rgba(255, 92, 122, 0.22); }
 .souv-carte-icone {
   width: 22px; height: 22px; display: grid; place-items: center; flex-shrink: 0; border-radius: 7px;
   background: var(--accent-soft); color: var(--accent);

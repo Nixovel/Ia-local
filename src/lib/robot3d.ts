@@ -89,7 +89,8 @@ function textures() {
   c.width = c.height = 512
   const g = c.getContext('2d')!
   const cg = g.createConicGradient(-Math.PI / 2, 256, 256)
-  ;['#ffd08a', '#ff7a45', '#ff4f8b', '#9b7bff', '#62d8ff', '#ffd08a'].forEach((col, i, t) => cg.addColorStop(i / (t.length - 1), col))
+  // Couleurs de l'aurore (direction « Aurore ») : teal → bleu → violet → rose
+  ;['#7ff3df', '#22e1c3', '#3d7bff', '#8e5bff', '#ff5fa8', '#7ff3df'].forEach((col, i, t) => cg.addColorStop(i / (t.length - 1), col))
   g.fillStyle = cg
   g.fillRect(0, 0, 512, 512)
   const conique = new THREE.CanvasTexture(c)
