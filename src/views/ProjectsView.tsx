@@ -338,7 +338,7 @@ function Knowledge({ project }: { project: Project }) {
     if (!list.length) return
     const atts = await filesToAttachments(list)
     const docs = atts.filter((a) => a.kind === 'file' && a.text)
-    if (docs.length < atts.length) toast('Les images ne vont pas dans les documents du projet : joignez-les à un message.', 'danger')
+    if (atts.some((a) => a.kind === 'image')) toast('Les images ne vont pas dans les documents du projet : joignez-les à un message.', 'danger')
     if (!docs.length) return
     // Même nom : la nouvelle version remplace l'ancienne
     const names = new Set(docs.map((d) => d.name))

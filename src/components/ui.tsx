@@ -1,6 +1,6 @@
 // Lumen — © 2026 Nixovel. Tous droits réservés. Licence : voir LICENSE (https://github.com/Nixovel/Ia-local)
 import { useCallback, useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode, type RefObject } from 'react'
-import { Sparkles, type LucideIcon } from 'lucide-react'
+import { AppWindow, File, FileArchive, FileCode, FileText, Film, Smartphone, Sparkles, type LucideIcon } from 'lucide-react'
 import { letterFor, toneFor, type Tone } from '../lib/models'
 import { copyText } from '../lib/files'
 
@@ -10,6 +10,13 @@ export function Tag({ tone = 'neutral', children, title, className }: { tone?: T
       {children}
     </span>
   )
+}
+
+const ICONES_FICHIER: Record<string, LucideIcon> = { android: Smartphone, programme: AppWindow, archive: FileArchive, document: FileText, texte: FileText, media: Film, binaire: File }
+/** Fichier joint, d'après ce que le pont y a reconnu (agent/joints.ts) ; sans genre : texte ou code dans le message. */
+export function IconeFichier({ genre, size }: { genre?: string; size: number }) {
+  const Icone = ICONES_FICHIER[genre ?? ''] ?? FileCode
+  return <Icone size={size} strokeWidth={1.6} />
 }
 
 type IconButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {

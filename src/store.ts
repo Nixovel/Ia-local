@@ -23,6 +23,15 @@ export type Attachment = {
   text?: string // fichiers texte / code
   width?: number
   height?: number
+  // Ni image ni petit texte (.apk, .exe, archive, PDF, gros journal…) : rangé dans le labo par le pont, qui le décrit
+  // (agent/joints.ts). Le contenu n'est jamais dans la conversation : seulement où il est, et sa fiche
+  chemin?: string // sur l'ordinateur
+  labo?: string // dans le labo Linux (/workspace/joints/…)
+  android?: boolean // aussi dans le labo Android, au même endroit
+  etiquette?: string // « Application Android »
+  genre?: string // icône (lib/files.ts, tonFichier)
+  fiche?: string // ce que Lumen y a lu, envoyé au modèle
+  enCours?: boolean // copie en cours : le message attend
 }
 
 /** ctx : mémoire (contexte) réellement utilisée pour cette réponse, parfois plus grande que le réglage (outils). */
@@ -269,6 +278,7 @@ export type State = Persisted & {
   toggleSidebar: () => void
   setDraft: (patch: Partial<State['draft']>) => void
   addDraftAttachments: (a: Attachment[]) => void
+  majDraftAttachment: (id: string, a: Partial<Attachment>) => void
   removeDraftAttachment: (id: string) => void
   setStreaming: (convId: string, on: boolean) => void
   pushTps: (tps: number) => void
@@ -766,6 +776,8 @@ export const useStore = create<State>()(
       toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
       setDraft: (patch) => set((s) => ({ draft: { ...s.draft, ...patch } })),
       addDraftAttachments: (a) => set((s) => ({ draft: { ...s.draft, attachments: [...s.draft.attachments, ...a] } })),
+      majDraftAttachment: (id, a) =>
+        set((s) => ({ draft: { ...s.draft, attachments: s.draft.attachments.map((x) => (x.id === id ? { ...x, ...a } : x)) } })),
       removeDraftAttachment: (id) =>
         set((s) => ({ draft: { ...s.draft, attachments: s.draft.attachments.filter((a) => a.id !== id) } })),
 

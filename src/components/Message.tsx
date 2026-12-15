@@ -7,14 +7,14 @@ import { formatBytes, formatSeconds, formatTime, fr, compact } from '../lib/form
 import { formatCtx, prettyName } from '../lib/models'
 import { attenteModele } from '../lib/etatMoteur'
 import { langLabel } from '../lib/highlight'
-import { basename, downloadText } from '../lib/files'
+import { basename, downloadText, tonFichier } from '../lib/files'
 import type { CodeFile } from '../lib/codeblocks'
 import { genreArtefact } from '../lib/artefacts'
 import { useVerif } from '../lib/verifEtat'
 import { LIBELLE_NIVEAU, type NiveauReflexion } from '../lib/reflexion'
 import { Markdown } from './Markdown'
 import { ToolCallView } from './ToolCall'
-import { Button, IconButton, Logo, Tag, useCopy } from './ui'
+import { Button, IconButton, IconeFichier, Logo, Tag, useCopy } from './ui'
 import { useVoice } from '../voice/state'
 import { readAloud } from '../voice/conversation'
 
@@ -47,12 +47,15 @@ function UserMessage({ msg }: Props) {
           ))}
           {files.map((a) => (
             <button type="button" key={a.id} className="filechip" onClick={() => openPanel({ type: 'code', key: `${msg.id}:att:${a.id}` })}>
-              <span className="ftile tone-info">
-                <FileCode size={16} strokeWidth={1.5} />
+              <span className={`ftile tone-${tonFichier(a.genre)}`}>
+                <IconeFichier genre={a.genre} size={16} />
               </span>
               <span className="filechip-text">
                 <span className="label-sm">{a.name}</span>
-                <span className="caption muted">{formatBytes(a.size)}</span>
+                <span className="caption muted">
+                  {a.etiquette ? `${a.etiquette} · ` : ''}
+                  {formatBytes(a.size)}
+                </span>
               </span>
             </button>
           ))}

@@ -44,6 +44,13 @@ modèle), code coloré avec bouton Copier, régénérer la réponse, modifier sa
 téléphone, hors ligne), partage, vibrations, consignes pour l'IA, suggestions de départ, historique avec recherche
 (index léger, sans photos), glisser depuis le bord pour la liste, bouton retour d'Android.
 
+**Sur le PC, depuis le téléphone** (permission « Agir sur ce PC », donnée sur l'ordinateur ; modèles de l'ordinateur) :
+l'assistant crée un site, une appli, un script, lance des commandes, ouvre un programme ou le VPN de Lumen **sur
+l'ordinateur**, avec les outils du mode Agent (agent/distant-pc.ts). Chaque action qui change quelque chose s'affiche
+sur le téléphone : Accepter, Refuser, ou Tout accepter (pour cette réponse). **Envoyer des fichiers au PC** (bouton
+image → « Envoyer des fichiers au PC ») : tout type (photos, vidéos, APK, archives), par morceaux de 3 Mo avec reprise,
+rangés dans Téléchargements\Lumen sans être ouverts ; leur chemin s'ajoute au message, pour enchaîner (« installe-le »).
+
 ## Sécurité
 
 | Risque | Parade |
@@ -53,6 +60,7 @@ téléphone, hors ligne), partage, vibrations, consignes pour l'IA, suggestions 
 | Téléphone perdu | « Révoquer » dans Lumen ; le jeton est dans le trousseau (iOS) / chiffré par le Keystore (Android) |
 | Téléphone qui demande autre chose que discuter | Liste blanche : jamais `/agent/*` (commandes, fichiers, VPN), `/ollama`, `/strata`, fichiers de Vite. Les outils décrits par le téléphone ne sont que du texte pour le modèle ; le seul travail fait par l'ordinateur pour eux est la lecture du web public (désactivable dans Lumen) |
 | Actions de l'IA | Appel, SMS, e-mail, agenda, itinéraire : un bouton que l'utilisateur touche lui-même ; jamais de code de service (renvoi d'appel) |
+| Agir sur le PC depuis le téléphone | Permission « Agir sur ce PC » par appareil, coupée par défaut, donnée sur l'ordinateur (avec confirmation) ; `/v1/pc/outil` limité aux outils du mode Agent (commandes, fichiers, dossier, ouvrir, VPN ; ni capture d'écran ni AppleScript) ; chaque action qui modifie quelque chose est acceptée sur le téléphone ; `~/.lumen/distant/actions.jsonl` (sans le contenu des fichiers). Fichiers reçus (`/v1/pc/fichier`) : jamais ouverts ni exécutés, nom nettoyé, 8 Go au plus |
 | Essais de jetons au hasard | Jeton de 256 bits ; 10 échecs par minute → adresse bloquée 15 min |
 | Abus d'un appareil | 60 requêtes par minute, une réponse à la fois, corps ≤ 32 Mo |
 | Traçabilité | `~/.lumen/distant/journal.jsonl` : date, adresse, appareil, route, statut, durée, modèle (jamais le texte) |

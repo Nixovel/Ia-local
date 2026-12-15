@@ -32,6 +32,7 @@ import { DOSSIER_SORTIES, editerFichier, enregistrerSortie, lireFichier, listerD
 import { collecteur, sortiePourOutil } from './sortie'
 import { demarrerVeille } from './machines'
 import { occupationMemoire } from './occupation'
+import { inspecter, routeJoint } from './joints'
 
 const TOKEN = randomBytes(24).toString('hex')
 const isMac = process.platform === 'darwin'
@@ -242,6 +243,9 @@ async function runTool(name: string, a: Record<string, unknown>, cwd: string): P
     // « Calculer » : Python dans un bac à sable (agent/calcul.ts) ; ni le dossier de travail ni le shell ne servent
     case 'run_python':
       return calculer(a)
+    // Lire dans un fichier joint (.apk, .exe, archive, PDF…) sans l'exécuter : agent/joints.ts, dans « Lumen Labo » seulement
+    case 'inspect_file':
+      return inspecter(a)
     default:
       // Compilateur .exe (agent/exe.ts) et labos isolés (agent/lab.ts)
       if (name === 'build_exe') return buildExe(a)
@@ -507,6 +511,11 @@ const handler: Connect.NextHandleFunction = async (req, res, next) => {
       if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })
       // await : sans lui, une écriture refusée échappe au catch plus bas et arrête tout le serveur (rejet non géré)
       return await routeDonnees(req, res, send)
+    }
+    // Fichier joint à un message, ni image ni petit texte (.apk, .exe, PDF…) : copié dans le labo et décrit (agent/joints.ts)
+    if (req.url === '/agent/joint' || req.url.startsWith('/agent/joint?')) {
+      if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })
+      return routeJoint(req, res, send)
     }
     // Page « VPN » de l'interface (agent/vpn.ts)
     if (req.url === '/agent/vpn' || req.url?.startsWith('/agent/vpn/') || req.url?.startsWith('/agent/vpn?')) {

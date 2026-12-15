@@ -26,6 +26,7 @@
  */
 export const OUTILS_LECTURE = new Set([
   'read_file', 'list_dir', 'lab_read_file', 'web_search', 'web_fetch', 'web_view', 'weather', 'system_info', 'list_tools',
+  'inspect_file',
 ])
 
 const LECTURES_WEB = new Set(['web_search', 'web_fetch', 'web_view'])
