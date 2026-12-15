@@ -21,3 +21,11 @@ from .decoupages import QWEN35
 class Qwen35(BpeOctets):
     famille = "qwen35"
     MOTIFS = (QWEN35,)
+
+
+class Qwen4(Qwen35):
+    """tokenizer.ggml.pre = « qwen4 » (Qwen4-35B-A3B) : comme llama.cpp (llama-vocab.cpp, pre « qwen4 »), même
+    pré-découpage que qwen35 (pre_type QWEN35), mais ignore_merges vrai : un morceau déjà dans le vocabulaire est un
+    seul jeton."""
+    famille = "qwen4"
+    IGNORE_FUSIONS = True

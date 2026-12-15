@@ -119,4 +119,5 @@ DECOUPAGES: dict[str, tuple[str, ...]] = {
     "dbrx": (LLAMA3,),                      # Phi-4 14B (cl100k), DBRX : l'expression de Llama 3, sans ses drapeaux
     "deepseek-llm": DEEPSEEK_LLM,           # DeepSeek V2, V2.5
     "deepseek-v3": DEEPSEEK_V3,             # DeepSeek V3, R1
+    "joyai-llm": DEEPSEEK_V3,               # DeepSeek V4, V4.1 (nom que leur donne le convertisseur de llama.cpp)
 }

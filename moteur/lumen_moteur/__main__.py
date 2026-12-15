@@ -234,8 +234,12 @@ def main() -> None:
             # grandissent à la demande), puis borné après le chargement à ce que permet la mémoire (contexte.py)
             extensible = (contexte_auto and getattr(cls, "contexte_extensible", False)
                           and (F is None or getattr(F, "nom", "") == "mlx"))
-            contexte_plan = (int(g.meta.get(f"{nom_arch}.context_length") or CONTEXTE_DEFAUT) if extensible
-                             else CONTEXTE_DEFAUT if contexte_auto else a.contexte)
+            # Archi non extensible qui tient un long contexte pour peu de mémoire (contexte_defaut_auto, deepseek41) :
+            # ce contexte-là, jamais plus que celui du modèle
+            ctx_modele = int(g.meta.get(f"{nom_arch}.context_length") or CONTEXTE_DEFAUT)
+            defaut_auto = min(getattr(cls, "contexte_defaut_auto", None) or CONTEXTE_DEFAUT, ctx_modele)
+            contexte_plan = (ctx_modele if extensible
+                             else defaut_auto if contexte_auto else a.contexte)
             modele = architectures.ouvrir(g, F, architectures.Plan(contexte=contexte_plan, memoire=memoire,
                                                                    mtp=mtp == "auto", mtp_force=mtp_force))
     except (ModeleNonPrisEnCharge, calcul.CalculIndisponible, FileNotFoundError) as e:

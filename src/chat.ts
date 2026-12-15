@@ -2,9 +2,9 @@
 import { depotMemoire, thinkModeOf, toast, useStore, type Attachment, type Conversation, type Message, type Project, type Stats, type ToolCall } from './store'
 import { draftOptions, isApiModel, isPcModel, isRemoteModel, ollama, type ApiMessage, type ApiToolCall, type ChatOptions, type ModelInfo, type OutilApi } from './lib/ollama'
 import { notifier } from './lib/notifications'
-import { formatCtx, isChatModel, prettyName, sameModel, supportsThinking, supportsTools, supportsVision } from './lib/models'
+import { formatCtx, isChatModel, isGiantModel, prettyName, sameModel, supportsThinking, supportsTools, supportsVision } from './lib/models'
 import {
-  agentInfo, CALC_TOOL_NAMES, calculInfo, callTool, CLIENT_TOOLS, corrigerChoix, LAB_TOOL_NAMES, needsApproval, parseTextToolCalls, TOOL_NAMES, WEB_TOOL_NAMES,
+  agentInfo, CALC_TOOL_NAMES, calculInfo, callTool, CLIENT_TOOLS, corrigerChoix, dossierDe, LAB_TOOL_NAMES, needsApproval, noterDossier, parseTextToolCalls, posteIci, TOOL_NAMES, WEB_TOOL_NAMES,
   type ToolResult,
 } from './lib/agent'
 import { weather, webFetch, webSearch, webView } from './lib/web'
@@ -18,7 +18,7 @@ import { captureScreen, isTextFile, normalizeImage, readAsDataUrl } from './lib/
 import { voiceActive } from './voice/state'
 import { asksForUpdate, wantsCalc, wantsHostAction, wantsLab, wantsWeb } from './lib/intent'
 import {
-  BUDGET_REFLEXION, demandeDeReflexion, FIN_REFLEXION_BUDGET, FIN_REFLEXION_UTILISATEUR, niveauEtape, niveauReflexion, niveauSelonMode, plusHaut,
+  demandeDeReflexion, FIN_REFLEXION_BUDGET, FIN_REFLEXION_UTILISATEUR, niveauEtape, niveauReflexion, niveauSelonMode, plusHaut,
   thinkPour, type Jugement, type NiveauReflexion,
 } from './lib/reflexion'
 import { annonceSansAction, noteBrouillon, noteRelance, notesPourReponse, RELANCES_MAX } from './lib/brouillon'
@@ -60,7 +60,10 @@ export function jugerMessage(m?: Pick<Message, 'content' | 'attachments'>): Juge
 /** Niveau retenu pour un message qui part : le réglage du modèle passe avant (Réflexion toujours / jamais). */
 function niveauAEnvoyer(model: string, m: Pick<Message, 'content' | 'attachments'>, think?: boolean): NiveauReflexion {
   if (think === false) return 'aucune'
-  const auto = jugerMessage(m).niveau
+  const jugement = jugerMessage(m)
+  // Écrire du code (jeu, programme…) : réflexion poussée pour tous les modèles, avec sa consigne de vérification
+  // (NOTE_POUSSEE) : le modèle relit son code avant de répondre, c'est là qu'il fait le moins d'erreurs
+  const auto = jugement.raison === 'code' ? plusHaut(jugement.niveau, 'poussee') : jugement.niveau
   return think === true ? plusHaut('moyenne', auto) : niveauSelonMode(thinkModeOf(useStore.getState().settingsFor(model).think), auto)
 }
 
@@ -196,7 +199,8 @@ async function summarize(
             "Résume cette conversation pour qu'un autre assistant puisse la reprendre sans rien perdre d'important : " +
             "objectif de l'utilisateur, faits et décisions (celles prises en réfléchissant comprises), fichiers et code (noms, chemins, points clés), actions déjà faites " +
             'et leurs résultats (pour ne pas les refaire), tâches en cours ou à faire. ' +
-            `Liste à puces, 250 mots maximum.\n\n---\n${transcript}`,
+            "N'ajoute rien qui ne soit pas écrit dans la conversation : pas de supposition, pas de détail inventé. " +
+            `Liste à puces, 500 mots maximum.\n\n---\n${transcript}`,
         },
       ],
       // Mêmes options de décodage spéculatif que la réponse : le modèle reste chargé tel quel
@@ -294,6 +298,7 @@ export async function send(text_?: string, opts?: { think?: boolean }) {
     ...(reflexion !== 'aucune' ? { reflexion } : {}),
     ...(noteMemoire ? { noteMemoire } : {}),
     dossier: dossierActuel(convId),
+    poste: posteIci(),
   })
   if (text_ === undefined) s.setDraft({ text: '', attachments: [] })
   // « Retiens que … » à un modèle qui ne peut pas écrire dans la mémoire (sans outils) : Lumen le range lui-même
@@ -496,6 +501,7 @@ function deliverQueued(convId: string): boolean {
     ...(reflexion !== 'aucune' ? { reflexion } : {}),
     ...(noteMemoire ? { noteMemoire } : {}),
     dossier: dossierActuel(convId),
+    poste: posteIci(),
   })
   return true
 }
@@ -506,7 +512,7 @@ function deliverQueued(convId: string): boolean {
  */
 function dossierActuel(convId: string): string {
   const s = useStore.getState()
-  return s.conversations[convId]?.cwd || s.agentCwd || ''
+  return dossierDe(s.conversations[convId]) || s.agentCwd || ''
 }
 
 /** Remet des messages pas encore lus par le modèle dans la zone de saisie, avant ce qui y est déjà : rien ne se perd. */
@@ -623,7 +629,7 @@ async function executeTools(convId: string, msgId: string, signal: AbortSignal, 
   } catch (e) {
     sansPont = (e as Error).message
   }
-  let cwd = s.conversations[convId]?.cwd || s.agentCwd || info?.home || ''
+  let cwd = dossierDe(s.conversations[convId]) || s.agentCwd || info?.home || ''
   await executerAppels(calls, {
     signal,
     arreter: (call) => patch(call.id, { status: 'denied', needsApproval: false, output: "Arrêté par l'utilisateur." }),
@@ -681,7 +687,7 @@ async function executeTools(convId: string, msgId: string, signal: AbortSignal, 
             })
             if (call.name === 'set_working_dir' && r.ok && r.cwd) {
               cwd = r.cwd
-              useStore.getState().updateConversation(convId, { cwd })
+              useStore.getState().updateConversation(convId, noterDossier(useStore.getState().conversations[convId], cwd))
             }
           } catch (e) {
             if (vivant()) patch(call.id, { status: 'error', output: `Pont de l'agent injoignable : ${(e as Error).message}` })
@@ -861,7 +867,7 @@ async function promptSetup(
   if (agent) {
     try {
       pont = await agentInfo()
-      cwd = conv?.cwd || s.agentCwd || pont.home
+      cwd = dossierDe(conv) || s.agentCwd || pont.home
     } catch (e) {
       agent = false
       onAgentError?.(e as Error)
@@ -888,9 +894,14 @@ async function promptSetup(
       : null,
     voix: voiceActive(),
   }
-  // Jamais plus que la mémoire réelle du moteur (voir engineCtx)
-  const wantedCtx = contextFor(settings.num_ctx, outilsDeLaRequete(entrees).length > 0, info?.details?.context_length, s.lowMemory)
+  // Jamais plus que la mémoire réelle du moteur (voir engineCtx). Moteur chargé : TOUT son contexte, pour tous les modèles
+  // (petits comme géants) : ses caches sont déjà réservés au chargement, s'en servir ne coûte rien de plus, et la
+  // conversation n'est plus raccourcie (résumée) à 8 192 jetons alors que le moteur en tient 32 768 ou plus. Machine à
+  // peu de mémoire (sauf gros modèle) : l'ancien calcul (réglage num_ctx, plancher des outils)
   const realCtx = engineCtx(model)
+  const wantedCtx = realCtx && (isGiantModel(info) || !s.lowMemory)
+    ? realCtx
+    : contextFor(settings.num_ctx, outilsDeLaRequete(entrees).length > 0, info?.details?.context_length, s.lowMemory)
   const numCtx = realCtx ? Math.min(wantedCtx, realCtx) : wantedCtx
   // Projet : ses consignes et ses documents, dans chaque conversation qui lui appartient
   const project = projectOf(conv)
@@ -1101,13 +1112,15 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
   // que demande le modèle et montent d'un cran après un échec. Le réglage de l'utilisateur (jamais, toujours, ou un niveau
   // choisi à la main) et la voix (opts.think) passent avant
   const mode = opts?.think === false ? 'off' : opts?.think === true ? 'on' : thinkModeOf(settings.think)
-  const premier = niveauSelonMode(mode, plusHaut(jugerMessage(isStep ? task : lastUser).niveau, code ? 'moyenne' : 'aucune'))
+  const premier = niveauSelonMode(mode, plusHaut(jugerMessage(isStep ? task : lastUser).niveau, code ? 'poussee' : 'aucune'))
   const etape = niveauEtape(mode, premier, isStep ? pasDuTour(conv.messages) : { etape: 0 })
   const niveau: NiveauReflexion = etape.niveau
   const think = thinkPour(niveau, isApiModel(model))
   const enReflexion = supportsThinking(info) && niveau !== 'aucune'
-  // Plafond de réflexion de l'étape (le moteur de Lumen referme lui-même la réflexion ; voir aussi `seuil` plus bas)
-  const plafond = enReflexion ? BUDGET_REFLEXION[niveau] : 0
+  // Aucun plafond de réflexion, pour aucun modèle (petits comme géants) : il réfléchit autant qu'il veut, seulement borné
+  // par le contexte du moteur. Avec 0, ni `seuil` ni lumen_reflexion ne partent (plus bas). Pour réactiver un plafond :
+  // enReflexion ? BUDGET_REFLEXION[niveau] : 0 (lib/reflexion.ts)
+  const plafond: number = 0
   // Moteurs locaux : les notes de réflexion des réponses passées repartent avec elles (lib/brouillon.ts)
   const pensees = !isApiModel(model)
   if (!vision && lastUser?.attachments?.some((a) => a.kind === 'image') && prev?.role === 'user')
@@ -1146,9 +1159,12 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
     const handoff = !!prevModel && !sameModel(prevModel, model, s.runtime.models)
     const lastUserIdx = conv.messages.length - 1 // le message de l'utilisateur qu'on traite
     const start = summary ? conv.messages.findIndex((m) => m.id === summary!.uptoId) + 1 : 0
-    const older = conv.messages.slice(Math.max(0, start), lastUserIdx)
     // Consignes et définitions d'outils comptent aussi : avec l'agent, elles prennent à elles seules une bonne part de la mémoire.
     const fixed = tokensOf(system) + (tools.length ? tokensOf(JSON.stringify(tools)) : 0)
+    // Les derniers échanges restent mot pour mot (la moitié de la place laissée à l'historique) : seul ce qui précède est
+    // résumé. Avant, tout sauf le dernier message partait au résumé, et le modèle « oubliait » ce qu'il venait de dire
+    const garde = tailStart(conv.messages, Math.max(0, start), Math.max(0, (numCtx * 0.7 - fixed) * 0.5))
+    const older = conv.messages.slice(Math.max(0, start), Math.min(garde, lastUserIdx))
     const tooLong = fixed + estimateTokens(conv.messages.slice(Math.max(0, start)), summary?.text) > numCtx * 0.7
     // « Continuer » choisi pour cette conversation (mémoire pleine) : pas de résumé, seule la fin est envoyée
     const wantSummary = older.length >= 2 && ((handoff && s.handoffMode === 'summary') || (tooLong && conv.overflow !== 'trim'))
@@ -1246,7 +1262,7 @@ async function runGeneration(convId: string, signal: AbortSignal, opts?: { think
         const pont = await agentInfo().catch(() => null)
         if (!pont) return
         const st = useStore.getState()
-        const cwd = st.conversations[convId]?.cwd || st.agentCwd || pont.home
+        const cwd = dossierDe(st.conversations[convId]) || st.agentCwd || pont.home
         const mode = await modeOutil(convId, call, cwd, pont.home, pont.sorties)
         if (typeof mode === 'string' || !mode.parallele || t !== tentative || signal.aborted) return
         const r = executerOutil(call, cwd)

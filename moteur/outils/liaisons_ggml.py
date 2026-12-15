@@ -55,7 +55,8 @@ SELECTION = {
         ggml_permute ggml_transpose ggml_get_rows ggml_set_rows ggml_soft_max ggml_soft_max_ext
         ggml_soft_max_add_sinks ggml_rope_ext ggml_rope_multi ggml_flash_attn_ext ggml_flash_attn_ext_get_prec
         ggml_flash_attn_ext_add_sinks ggml_ssm_conv ggml_gated_delta_net_ext ggml_dsv4_hc_pre ggml_dsv4_hc_pre_gated
-        ggml_dsv4_hc_post ggml_argsort ggml_top_k ggml_arange
+        ggml_dsv4_hc_post ggml_dsv4_hc_comb ggml_lightning_indexer ggml_top_k_mask ggml_swiglu_clamp
+        ggml_argsort ggml_top_k ggml_arange
         ggml_new_graph ggml_new_graph_custom ggml_graph_overhead ggml_graph_overhead_custom ggml_graph_clear
         ggml_graph_reset ggml_graph_size ggml_graph_node ggml_graph_n_nodes ggml_graph_add_node
         ggml_build_forward_expand ggml_graph_get_tensor

@@ -38,7 +38,26 @@ export type EtatPc = {
   gzip?: boolean
   /** L'ordinateur reçoit les photos en avance (POST /v1/images), dès qu'elles sont jointes. */
   images_avance?: boolean
+  /** Ce que CE téléphone peut faire sur l'ordinateur (donné sur le PC) : pc = agir sur lui (commandes, fichiers, VPN,
+   *  chaque action acceptée ici) ; fichiers = lui envoyer des fichiers. Absent : ancienne version de Lumen. */
+  permissions?: { gestion?: boolean; synchro?: boolean; pc?: boolean; fichiers?: boolean }
+  /** Système de l'ordinateur (seulement avec la permission « pc ») : ses commandes et ses chemins. */
+  systeme?: SystemePc
 }
+export type SystemePc = { plateforme: string; shell: string; dossier: string }
+
+/** Morceau d'un fichier envoyé à l'ordinateur (avant base64) : le module natif garde le corps en mémoire. */
+const MORCEAU = 3 * 1024 * 1024
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/** Contenu d'un morceau de fichier, en base64. */
+const base64De = (b: Blob) =>
+  new Promise<string>((resolve, reject) => {
+    const l = new FileReader()
+    l.onload = () => resolve(String(l.result).replace(/^data:[^,]*,/, ''))
+    l.onerror = () => reject(l.error ?? new Error('Fichier illisible'))
+    l.readAsDataURL(b)
+  })
 export type Fin = { jetons?: number; duree?: number; appels: AppelOutil[] }
 export type Modele = {
   name: string
@@ -259,7 +278,7 @@ export class Connexion {
     await enregistrer(this.pc)
   }
 
-  private async appel(chemin: string, options: { methode?: string; corps?: unknown; delai?: number; signal?: AbortSignal; surLigne?: (l: string) => void } = {}, reprise = false): Promise<Reponse> {
+  private async appel(chemin: string, options: { methode?: string; corps?: unknown; delai?: number; signal?: AbortSignal; surLigne?: (l: string) => void; gzip?: boolean } = {}, reprise = false): Promise<Reponse> {
     if (!this.adresse) await this.trouver()
     try {
       // la discussion n'ouvre sa réponse tout de suite qu'avec un Lumen récent (celui qui garde les photos)
@@ -335,6 +354,60 @@ export class Connexion {
     const r = await this.appel('/v1/web/recherche', { methode: 'POST', corps: q, delai: 30, signal })
     if (r.statut !== 200) throw new Error(erreurDe(r.texte, r.statut))
     return JSON.parse(r.texte) as { ok: boolean; output: string; resultats: Source[] }
+  }
+
+  /** Un outil de l'agent exécuté SUR L'ORDINATEUR (agent/distant-pc.ts) : commande, fichier, dossier, VPN. Seulement
+   *  avec la permission « pc » (sinon 403, avec l'explication). `dossier` : dossier de travail (vide = personnel). */
+  async outilPc(nom: string, args: Record<string, unknown>, dossier: string, signal?: AbortSignal) {
+    const r = await this.appel('/v1/pc/outil', { methode: 'POST', corps: { nom, arguments: args, dossier }, delai: 330, signal })
+    if (r.statut !== 200) throw new Error(erreurDe(r.texte, r.statut))
+    return JSON.parse(r.texte) as { ok: boolean; output: string; dossier?: string }
+  }
+
+  /**
+   * Envoie un fichier (photo, APK, archive… tout type) à l'ordinateur, par morceaux : il arrive dans
+   * Téléchargements\Lumen (jamais ouvert ni exécuté là-bas). Après une coupure, reprend où l'ordinateur s'est arrêté.
+   * Renvoie son chemin sur l'ordinateur.
+   */
+  async envoyerFichier(fichier: File, progression?: (envoyes: number, total: number) => void, signal?: AbortSignal): Promise<string> {
+    const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`
+    const total = fichier.size
+    let debut = 0
+    let echecs = 0
+    for (;;) {
+      if (signal?.aborted) throw new ErreurLien('annule', 'Envoi annulé')
+      const fin = Math.min(total, debut + MORCEAU)
+      const donnees = fin > debut ? await base64De(fichier.slice(debut, fin)) : ''
+      let r: Reponse
+      try {
+        // base64 : la compression n'y gagnerait presque rien
+        r = await this.appel('/v1/pc/fichier', { methode: 'POST', corps: { id, nom: fichier.name, total, debut, donnees }, delai: 180, signal, gzip: false })
+      } catch (e) {
+        if (++echecs > 5 || signal?.aborted || e instanceof ErreurRevoque) throw e
+        await pause(1500 * echecs)
+        continue
+      }
+      const v = (() => {
+        try {
+          return JSON.parse(r.texte || '{}') as { recu?: number; chemin?: string; occupe?: boolean }
+        } catch {
+          return {}
+        }
+      })()
+      // reprise : l'ordinateur a déjà (ou pas encore) ce morceau, on repart de ce qu'il a
+      if (r.statut === 409 && (typeof v.recu === 'number' || v.occupe)) {
+        if (++echecs > 8) throw new Error(erreurDe(r.texte, r.statut))
+        if (typeof v.recu === 'number') debut = v.recu
+        else await pause(1000)
+        continue
+      }
+      if (r.statut !== 200) throw new Error(erreurDe(r.texte, r.statut))
+      echecs = 0
+      debut = typeof v.recu === 'number' ? v.recu : fin
+      progression?.(debut, total)
+      if (v.chemin) return v.chemin
+      if (debut >= total) throw new Error("L'ordinateur n'a pas confirmé la fin de l'envoi.")
+    }
   }
 
   /** Texte d'une page web publique, lu par l'ordinateur. */

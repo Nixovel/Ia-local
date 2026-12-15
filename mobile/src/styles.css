@@ -905,6 +905,62 @@ textarea {
   background: var(--bg-hover);
 }
 
+/* Action sur l'ordinateur à accepter (agent du PC, depuis le téléphone) */
+.accord {
+  margin: auto 10px calc(var(--bas) + 10px);
+  width: 100%;
+  max-height: 78vh;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 18px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--accent-border);
+  animation: monte 0.2s ease-out;
+}
+.accord-tete {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+}
+.accord pre {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-overlay);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.accord-contenu {
+  overflow: auto;
+  min-height: 0;
+  flex: 1 1 auto;
+  color: var(--text-secondary);
+}
+.accord-boutons {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 8px;
+}
+.accord-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.avis.envoi-pc {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.avis.envoi-pc button {
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .avis {
   position: fixed;
   z-index: 20;

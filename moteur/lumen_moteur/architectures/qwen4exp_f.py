@@ -99,6 +99,7 @@ LUMEN_GGML_EXPERTS_DIRECTS=0 coupe les experts directs.
 """
 from __future__ import annotations
 
+import copy
 import os
 import threading
 import time
@@ -114,6 +115,7 @@ from ..quants import decoder
 from . import EtatCouches, Plan, rejeu_ggml_permis
 from . import qwen35
 from .experts_directs import ExpertsDirects
+from .experts_etages import ExpertsEtages
 from .qwen35 import Qwen35, _court, entree_porte_generique, gdn_generique
 
 ARCH = "qwen4exp"
@@ -159,6 +161,7 @@ PERIODE_ADAPTATION = 8                # jetons de génération entre deux révis
 ECHANGES_MAX = 16                     # experts échangés au plus par révision (≈ 2 Mio chacun, copiés vers la carte)
 SEUIL_ECHANGE = 0.03                  # gain de score minimal d'un échange (demandes par jeton)
 PART_PROFIL = 0.25                    # poids du profil d'usage dans le score (le reste : usage récent)
+VAR_ETAGES = "LUMEN_GGML_EXPERTS_ETAGES"     # 0 : jamais d'experts lus sur le SSD en cours de jeton (experts_etages.py)
 VAR_DIRECTS = "LUMEN_GGML_EXPERTS_DIRECTS"   # 0 : jamais d'experts en RAM épinglée lus par la carte (experts_directs.py)
 MARGE_DIRECTS = 3.0                   # Gio de RAM disponible laissés au système à côté de la RAM épinglée
 PART_DIRECTS = 0.5                    # RAM épinglée : au plus cette part de la RAM totale (limite de Windows)
@@ -172,6 +175,11 @@ ECHANGES_DIRECTS = 64                 # échanges au plus par révision (tous le
 ECHANGES_PROMPT = 512                 # et après un prompt : ses experts annoncent ceux de la réponse
 SEUIL_DIRECTS = 0.02                  # gain de score minimal d'un échange (demandes par jeton)
 DEMI_VIE_DIRECTS = 128                # jetons : demi-vie de l'usage récent
+MARGE_ETAGES = 4.0                    # experts sur trois étages (experts_etages.py) : Gio de RAM disponible laissés au système
+PART_ETAGES = 0.45                    # et part de la RAM totale à ne pas dépasser (RAM épinglée)
+MIN_ETAGES = 4.0                      # Gio de RAM épinglée : en deçà, trop de lectures du SSD, experts partagés avec le processeur
+SEUIL_JETONS_ETAGES = 4               # jusqu'à ce nombre de jetons, un prompt se lit comme la génération, un jeton à la fois
+RAPATRIES_PROMPT = 400                # experts du SSD rangés en RAM au plus après un prompt (≈ 0,3 ms chacun)
 JETONS_PROFIL = 64                    # le profil d'usage pèse autant que ce nombre de jetons récents
                                       # (ces cinq réglages : les moins chers de 162 essayés en simulation, sur les choix
                                       # du routeur de 23 conversations de Qwen4-35B-A3B, 13/12/2026 ; 28 experts lus
@@ -816,6 +824,8 @@ class Qwen4ExpF(Qwen35):
         self._par_couche = False                 # pendant _passe_par_couche : pas de rappel hôte (fichier projeté)
         self._relais = None                      # (couche, poids du relais) pendant un long prompt
         self.directs = False                     # experts : ExpertsDirects (tout sur la carte) au lieu d'ExpertsCarte
+        self._carte_pleine = False               # trois étages : dit une fois
+        self.etages = False                      # … et ils ne tiennent pas en mémoire : ExpertsEtages (carte, RAM, SSD)
         self._choix: list | None = None          # experts directs : choix du routeur de la passe, pour l'usage
         self._rangs: dict = {}                   # (T, k) → rangs 0 … T·k − 1 sur la carte
 
@@ -906,6 +916,7 @@ class Qwen4ExpF(Qwen35):
         profil = self._profil()
         directs = self._experts_directs(gguf, profil)
         self.directs = directs is not None
+        self.etages = isinstance(directs, ExpertsEtages)
         self.experts = directs or ExpertsCarte(F, gguf, range(d.couches), self._budget_experts(), profil, self.journal)
         self.budget_experts_gio = round(self.experts.octets_arene / GIO, 2)
         self._profil_jeton = None                    # profil en demandes par jeton (score de l'arène adaptative)
@@ -933,6 +944,9 @@ class Qwen4ExpF(Qwen35):
                 self.budget_ram_gio = round(self.ram.cache.octets_arene / GIO, 2)
             self.experts.etage_ram = self.ram
         self.prechargeur = None if self.directs else Prechargeur(self.experts.matrices, self.experts.nombre)
+        if self.etages:
+            brut = w = p = None                      # les dernières vues du fichier
+            self._lacher_fichiers(gguf)
         self._etape_rejouee = F.rejouable(self._etape)
         self._etape_verif_rejouee = None
         self.rejouer = str(getattr(F, "nom", "")).startswith("ggml") and rejeu_ggml_permis()
@@ -983,8 +997,49 @@ class Qwen4ExpF(Qwen35):
             except MemoryError as e:
                 raison, refuse = f"{besoin / GIO:.1f} Gio demandés, {e}", True
                 self.journal(f"experts lus par la carte : {raison}")
-        self.journal(f"experts lus par la carte : impossible ({raison}) ; experts partagés avec le processeur")
-        return None
+        etages, pourquoi = self._experts_etages(gguf, score, budget - reserves[0], disponible, totale)
+        if etages is None:
+            self.journal(f"experts lus par la carte : impossible ({raison} ; avec le SSD : {pourquoi}) ; experts partagés "
+                         f"avec le processeur")
+        return etages
+
+    def _experts_etages(self, gguf, score, budget: int, disponible: int, totale: int) -> tuple:
+        """Les experts sur trois étages, carte, RAM épinglée et SSD (experts_etages.py) : (ExpertsEtages, "") ou (None,
+        raison). Si le système refuse la RAM épinglée, deux essais avec moins."""
+        if (os.environ.get(VAR_ETAGES, "").strip().lower() in ("0", "non", "faux", "false", "no")
+                or not rejeu_ggml_permis() or getattr(self.F, "arret", None) is None):
+            return None, "désactivé"
+        permis, raison = min(disponible - MARGE_ETAGES * GIO, PART_ETAGES * totale), ""
+        for essai, part in enumerate((1.0, 0.85, 0.7)):
+            budget_ram = int(permis * part)
+            if budget_ram < MIN_ETAGES * GIO:
+                return None, raison or f"{max(0, permis) / GIO:.1f} Gio de RAM permis, {MIN_ETAGES:.0f} au moins"
+            etages = ExpertsEtages(self.F, gguf, range(self.dim.couches), budget, budget_ram, self.k, score, self.journal)
+            if etages.octets_relais >= budget or not etages.suffisant:
+                return None, "pas assez de mémoire sur la carte"
+            try:
+                etages.charger()
+                return etages, ""
+            except MemoryError as e:
+                raison = f"{etages.besoin() / GIO:.1f} Gio demandés, {e}"
+                self.journal(f"experts lus par la carte et le SSD : {raison}")
+                time.sleep(PAUSE_DIRECTS if essai else 0.0)
+        return None, raison
+
+    def _lacher_fichiers(self, gguf) -> None:
+        """Trois étages : les fichiers des experts, lus en direct à chaque jeton, ne restent pas projetés en mémoire (sous
+        Windows, un expert prend sinon 0,75 ms au lieu de 0,46 : Gguf.lacher). La table des mots, si elle y est lue,
+        passe en RAM ; la table n-gram reste projetée, c'est un autre fichier pour Flash-Next."""
+        if getattr(self.emb, "projection", False):
+            t = gguf.tenseurs["token_embd.weight"]
+            liee = self.sortie is self.emb
+            self.emb = self.F.poids_octets(np.frombuffer(gguf.octets("token_embd.weight"), np.uint8).copy(), t.nom_type,
+                                           tuple(reversed(t.dims)), nom="token_embd.weight")
+            self.sortie = self.emb if liee else self.sortie
+        table = gguf.tenseurs[TABLE_PLE].fichier if self.table is not None else None
+        for fichier in {mat.fichier for mats in self.experts.matrices.values() for mat in mats}:
+            if fichier == table or not gguf.lacher(fichier):
+                self.journal(f"{os.path.basename(fichier)} reste projeté en mémoire : experts lus moins vite sur le SSD")
 
     def _octets_caches(self, positions: int) -> int:
         """Octets des caches (K, V, clés de l'indexeur) d'une conversation de `positions` jetons (voir _reserver)."""
@@ -1114,6 +1169,66 @@ class Qwen4ExpF(Qwen35):
     def tronquable(self, n: int, c: int) -> bool:
         return False
 
+    def copier_etat(self, etat: EtatCouches) -> EtatCouches:
+        """Trois étages : la carte n'a de place que pour la conversation en cours (elle doit y être tout entière, voir
+        _monter). Une copie va donc toujours en RAM ; avancer la remonte sur la carte si elle reprend du service."""
+        if not self.etages:
+            return super().copier_etat(etat)
+        F, n = self.F, etat.longueur
+
+        def copie(k, v):
+            return None if v is None else self._copie_utile(k, v, n, "ram")
+
+        neuf = EtatCouches(F, [{k: copie(k, v) for k, v in c.items()} for c in etat.couches], n, list(etat.ids),
+                           {k: copie(k, v) if k == "ple_hist" else copy.deepcopy(v) for k, v in etat.extra.items()})
+        F.calculer_async(*self._tenseurs(neuf))                          # dans l'ordre : avant les jetons qui suivent
+        return neuf
+
+    def _copie_utile(self, k: str, v, longueur: int, ou: str):
+        """Copie d'un tenseur d'état ; d'un cache, seulement les paliers que `longueur` positions occupent."""
+        F = self.F
+        if k in ("K", "V", "kb", "Kb"):
+            n = min(F.forme(v)[0], _haut(max(1, longueur), self.pas) // (BLOC if k == "Kb" else 1))
+            v = F.vue(v, 0, 0, n) if n < F.forme(v)[0] else v
+        return F.copier(v, ou)
+
+    def _ceder_fixes(self, etat: EtatCouches) -> None:
+        """La conversation dont les états sont dans la mémoire fixe, si ce n'est pas `etat` et si elle sert encore
+        (instantané), en reçoit une copie à elle."""
+        ancien = self._proprio() if self._proprio is not None else None
+        if ancien is None or ancien is etat:
+            return
+        F, copies = self.F, []
+        for c, f in list(zip(ancien.couches, self._fixes)) + [(ancien.extra, self._fixes_extra)]:
+            for k, v in list(c.items()):
+                if k not in _HORS_TENSEURS and v is not None and v is f.get(k):
+                    c[k] = self._copie_utile(k, v, ancien.longueur, "ram") if self.etages else F.copier(v)
+                    copies.append(c[k])
+        if copies:
+            F.calculer_async(*copies)
+        self._proprio = None
+
+    def _monter(self, etat: EtatCouches) -> bool:
+        """Trois étages : les états de cette conversation, tous sur la carte (la génération s'arrête à chaque couche, et un
+        graphe à cheval sur la RAM ne le peut pas). Au besoin, la mémoire fixe de la conversation d'avant est rendue."""
+        F, etats = self.F, self._tenseurs(etat)
+        if F.monter_sur_carte(etats):
+            return True
+        if self._fixes is not None and (self._proprio is None or self._proprio() is not etat):
+            self._ceder_fixes(etat)
+            F.m.synchroniser()
+            self._fixes = self._fixes_extra = self._proprio = None
+        liberer = getattr(self._etape_rejouee, "liberer", None)
+        if callable(liberer):
+            liberer()                                                    # leurs tampons de calcul, et les états qu'ils lisent
+        F.m.reserve_carte.vider()
+        if F.monter_sur_carte(etats):
+            return True
+        if not self._carte_pleine:
+            self._carte_pleine = True
+            self.journal(f"carte pleine : conversation de {etat.longueur} jetons en partie en RAM, génération plus lente")
+        return False
+
     def _reserver(self, c: dict, utile: int, besoin: int) -> None:
         """Caches d'une couche QSA (K, V, clés brutes, clés de blocs) assez grands pour `besoin` positions : agrandis
         par paliers, les `utile` premières positions (et leurs blocs) recopiées."""
@@ -1144,16 +1259,7 @@ class Qwen4ExpF(Qwen35):
             return
         if self._fixes is None:
             self._fixes, self._fixes_extra = [{} for _ in self.couches], {}
-        ancien = self._proprio() if self._proprio is not None else None
-        if ancien is not None and ancien is not etat:
-            copies = []
-            for c, f in list(zip(ancien.couches, self._fixes)) + [(ancien.extra, self._fixes_extra)]:
-                for k, v in list(c.items()):
-                    if k not in _HORS_TENSEURS and v is not None and v is f.get(k):
-                        c[k] = F.copier(v)
-                        copies.append(c[k])
-            if copies:
-                F.calculer_async(*copies)
+        self._ceder_fixes(etat)
         for c, f in list(zip(etat.couches, self._fixes)) + [(etat.extra, self._fixes_extra)]:
             for k, v in list(c.items()):
                 if k in _HORS_TENSEURS or v is None:
@@ -1324,6 +1430,16 @@ class Qwen4ExpF(Qwen35):
         ids, w = F.noyau("routeur_softmax", routeur_generique)(F, choix, k)
         ex = self.experts
         relais = getattr(self, "_relais", None)
+        if self.etages:
+            if relais is None:                                          # génération : arrêt, places, fiches
+                y = F.moe(x, ex.poids(l, ids, w), self._rangs_fiches(T, k), w)
+            else:                                                       # prompt : les experts demandés, au relais
+                F.calculer(x, ids, w)
+                demandes = F.vers_numpy(ids)
+                self._choix.append((l, demandes))
+                poids, rangs = ex.relais_choisis(demandes)
+                y = F.moe(x, poids, F.entree(rangs), w)
+            return self._avec_partage(x, p, y, porte)
         if self.directs:
             if self._choix is not None:
                 self._choix.append((l, ids))
@@ -1474,12 +1590,19 @@ class Qwen4ExpF(Qwen35):
             sortie = self._passe(ids, etat, tous_les_logits, True, images)
             self._apres_jeton()
             return sortie
+        if (self.etages and len(ids) <= SEUIL_JETONS_ETAGES and not tous_les_logits and not images
+                and getattr(self, "rejouer", False)):
+            for i in ids:
+                sortie = self._un_jeton(i, etat)
+            return sortie
         if self.directs:
-            par_couche, morceau = len(ids) > SEUIL_RELAIS_DIRECTS, LOT_DIRECTS
+            par_couche, morceau = self.etages or len(ids) > SEUIL_RELAIS_DIRECTS, LOT_DIRECTS
             self._choix = []
         else:
             par_couche, morceau = len(ids) > SEUIL_COUCHE and getattr(self, "prechargeur", None) is not None, self.morceau
         pas = GROUPE_COUCHE if par_couche else morceau
+        if self.etages:
+            self._monter(etat)
         sorties = []
         for a in range(0, len(ids), pas):
             dernier = a + pas >= len(ids)
@@ -1525,7 +1648,10 @@ class Qwen4ExpF(Qwen35):
         try:
             self._par_couche = True
             for l, c in enumerate(etat.couches):
-                if directs:                     # couche l : recopiée par la carte, après les calculs déjà lancés
+                if self.etages:                 # couche l : ses experts viendront au relais une fois choisis (_moe)
+                    ex.ouvrir_relais(l)
+                    self._relais = (l, None)
+                elif directs:                   # couche l : recopiée par la carte, après les calculs déjà lancés
                     self._relais = (l, ex.charger_relais(l))
                 elif relais:                    # couche l : de la RAM au relais de la carte ; couche l + 1 : lue
                     for f in futurs:            # dans la RAM pendant le calcul de la couche l
@@ -1607,6 +1733,12 @@ class Qwen4ExpF(Qwen35):
             if not couche.gdn:
                 self._reserver(c, p0, p0 + 1)
         self._adopter(etat)
+        if self.etages and not self._monter(etat):
+            # carte pleine : le graphe à arrêts veut tout sur la carte, la lecture couche par couche s'en passe
+            self._choix = []
+            sortie = self._passe_par_couche([i], etat, False, True)
+            self._apres_prompt()
+            return sortie
         e = self._e_ple([i], etat)
         ext, _ = self._plan_rope(etat, 1)                 # après une image : positions décalées (texte, neox)
         pos, clairseme = self._positions(p0, 1, ext, p0 - p0 % BLOC)
@@ -1624,7 +1756,9 @@ class Qwen4ExpF(Qwen35):
         etat.longueur += 1
         etat.ids.append(i)
         sortie = F.vers_numpy(logits)
-        if choix is not None:
+        if self.etages:
+            self._noter_usage(self.experts.finir_jeton()[:, None, :])
+        elif choix is not None:
             self._noter_usage(F.vers_numpy(choix)[:, None, :])
         self._apres_jeton()
         return sortie
@@ -1649,11 +1783,16 @@ class Qwen4ExpF(Qwen35):
         F, choix, self._choix = self.F, self._choix, None
         if not choix:
             return
-        F.calculer(*(i for _, i in choix))
+        if not self.etages:
+            F.calculer(*(i for _, i in choix))
         par_couche: list[list] = [[] for _ in self.couches]         # les morceaux d'une couche, dans l'ordre du prompt
         for l, i in choix:
-            par_couche[l].append(F.vers_numpy(i))
-        self._noter_usage(np.stack([np.concatenate(m) for m in par_couche]))
+            par_couche[l].append(i if self.etages else F.vers_numpy(i))
+        choix = np.stack([np.concatenate(m) for m in par_couche])
+        self._noter_usage(choix)
+        if self.etages:
+            self.experts.finir_prompt(choix)
+            self.experts.rapatrier(RAPATRIES_PROMPT)
         if self.adaptative:
             self.experts.adapter(self._score_directs(), ECHANGES_PROMPT, SEUIL_DIRECTS)
 
@@ -1686,7 +1825,7 @@ class Qwen4ExpF(Qwen35):
         x0 = F.get_rows(self.emb, ids)
         R = F.repeat(F.reshape(x0, (1, 1, d.plongement)), hc, 1)
         j = 0
-        self._choix = [] if self.directs else None
+        self._choix = [] if self.directs and not self.etages else None
         for l, couche in enumerate(self.couches):
             noms = ("conv", "S") if couche.gdn else ("K", "V", "kb", "Kb")
             c = dict(zip(noms, etats[j:j + len(noms)]))

@@ -113,6 +113,83 @@ def identifiant_mistral(ident: Any) -> Any:
     return hashlib.sha1(ident.encode("utf-8")).hexdigest()[:9]
 
 
+# Niveaux de réflexion des gabarits connus, du plus faible au plus fort
+_ORDRE_NIVEAUX = ("none", "off", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def niveaux_acceptes(source: str) -> tuple[str, ...] | None:
+    """Niveaux de réflexion que le gabarit vérifie (Qwen4 : « reasoning_effort not in ('xhigh', 'high', 'low',
+    'off') » puis raise_exception ; DeepSeek V4.1 : « effort_levels = {'low': 50, 'high': 75, 'max': 100} », tout autre
+    mot lève une erreur) ; None s'il n'en vérifie aucun et prend le niveau tel quel. La variable reçue
+    seulement : Qwen3.8 vérifie « resolved_reasoning_effort », après avoir changé « high » en « xhigh »."""
+    m = re.search(r"(?<![\w.])reasoning_effort\s+not\s+in\s*[(\[]([^)\]]*)[)\]]", source)
+    m = m or re.search(r"(?<![\w.])effort_levels\s*=\s*\{([^}]*)\}", source)
+    niveaux = tuple(re.findall(r"""['"]([^'"]+)['"]""", m.group(1))) if m else ()
+    return niveaux or None
+
+
+def niveau_accepte(acceptes: tuple[str, ...] | None, niveau: str) -> str:
+    """Le niveau demandé s'il est accepté, sinon le plus proche que le gabarit accepte (à égale distance, le plus
+    fort) : Lumen demande « medium » à tout gabarit qui connaît « xhigh », et celui de Qwen4 le refuse. « off » et
+    « none » ne remplacent qu'eux-mêmes (avec enable_thinking=true, « off » lève une erreur)."""
+    if not acceptes or niveau in acceptes or niveau not in _ORDRE_NIVEAUX:
+        return niveau
+    sans = ("none", "off")
+    candidats = [n for n in acceptes if n in _ORDRE_NIVEAUX and (n not in sans) == (niveau not in sans)]
+    if not candidats:
+        return niveau
+    i = _ORDRE_NIVEAUX.index(niveau)
+    return min(candidats, key=lambda n: (abs(_ORDRE_NIVEAUX.index(n) - i), -_ORDRE_NIVEAUX.index(n)))
+
+
+# Niveau que Lumen demande pour une réflexion normale (« Réflexion auto ») : la tête du prompt sans réflexion est
+# rendue à ce niveau-là, pour que passer de l'un à l'autre ne change pas le début du prompt (voir fermeture_reflexion)
+NIVEAU_PIVOT = "medium"
+_SONDE_SYSTEME, _SONDE_UTILISATEUR = "SONDE-SYSTEME-LUMEN", "SONDE-UTILISATEUR-LUMEN"
+
+
+def fermeture_reflexion(rendre) -> str | None:
+    """
+    Gabarits qui écrivent le réglage de réflexion EN TÊTE du prompt (Qwen4 : « Reasoning effort is set to off. »
+    contre « … set to high. » dans le tout premier message système) : changer de réglage d'un message à l'autre
+    change le début du prompt, et le moteur doit tout relire (≈ 15 s pour 6 000 jetons sur une RTX 5080), alors que
+    « Réflexion auto » passe souvent de « sans réflexion » à « normale ».
+    Ces gabarits coupent déjà la réflexion par la fin du prompt (« <think></think> ») : on peut donc rendre la tête
+    au niveau pivot et couper la réflexion par la fin seule. Rend ce qu'il faut ajouter au prompt « avec réflexion »
+    pour la couper (« </think> »), ou None si le gabarit n'en a pas besoin ou si la sonde ne le prouve pas :
+      - la tête (avant le premier contenu) diffère entre avec et sans réflexion ;
+      - le reste du prompt sans réflexion est celui avec réflexion, plus une fin ;
+      - cette fin ferme la balise qui ouvre la réflexion à la fin du prompt avec réflexion (« <think> » → « </think> »).
+    DeepSeek V4.1 ouvre OU ferme la réflexion (« <think> » avec, « </think> » sans, au même endroit) : la fin remplace
+    alors la balise ouvrante (Gabarit.rendre), au lieu de la suivre.
+    Qwen3.8 (même tête avec « medium » et sans réflexion), gpt-oss, Gemma, DeepSeek V3… : None, rendu inchangé.
+    """
+    msgs = [{"role": "system", "content": _SONDE_SYSTEME}, {"role": "user", "content": _SONDE_UTILISATEUR}]
+    try:
+        avec = rendre(msgs, reflexion=True, niveau=NIVEAU_PIVOT)
+        sans = rendre(msgs, reflexion=False, niveau=None)
+    except Exception:
+        return None
+    debuts = []
+    for texte in (avec, sans):
+        positions = [p for p in (texte.find(_SONDE_SYSTEME), texte.find(_SONDE_UTILISATEUR)) if p >= 0]
+        if not positions:
+            return None
+        debuts.append(min(positions))
+    (i_avec, i_sans), corps_avec, corps_sans = debuts, avec[debuts[0]:], sans[debuts[1]:]
+    if avec[:i_avec] == sans[:i_sans]:
+        return None
+    if corps_avec.endswith("<think>") and corps_sans == corps_avec.removesuffix("<think>") + "</think>":
+        return "</think>"
+    if not corps_sans.startswith(corps_avec):
+        return None
+    fin = corps_sans[len(corps_avec):]
+    ouvrante = re.search(r"<([A-Za-z_][\w|]*)>\s*$", avec)
+    if not ouvrante or fin.strip() != f"</{ouvrante.group(1)}>":
+        return None
+    return fin
+
+
 def _lit_variable(source: str, nom: str) -> bool:
     """Vrai si le gabarit lit `nom` comme variable (pas comme attribut : message.thinking ne compte pas)."""
     return re.search(rf"(?<![\w.'\"]){re.escape(nom)}(?![\w'\"])", source) is not None
@@ -167,13 +244,18 @@ class Gabarit:
         env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True,
                                             extensions=[_Generation, loopcontrols])
         env.filters["tojson"] = _tojson
+        env.filters["from_json"] = json.loads                    # DeepSeek V4.1 : arguments d'appels passés en chaîne
         env.globals["raise_exception"] = _lever
         env.globals["strftime_now"] = lambda fmt: datetime.now().strftime(fmt)
         self._gabarit = env.from_string(source)
+        self._niveaux = niveaux_acceptes(source)
         jetons = meta.get("tokenizer.ggml.tokens", [])
         bos, eos = meta.get("tokenizer.ggml.bos_token_id"), meta.get("tokenizer.ggml.eos_token_id")
         self._bos = jetons[bos] if bos is not None and bos < len(jetons) else ""
         self._eos = jetons[eos] if eos is not None and eos < len(jetons) else ""
+        self._fermeture = fermeture_reflexion(self._rendre)
+        self._ouvre_ou_ferme = self._fermeture is not None and not self._rendre(
+            [{"role": "user", "content": "x"}], reflexion=False).endswith("<think>" + self._fermeture)
 
     def rendre(
         self,
@@ -188,8 +270,20 @@ class Gabarit:
         messages : [{"role": "system"|"user"|"assistant"|"tool", "content": …, "tool_calls": …, "reasoning_content": …}]
         outils : définitions au format OpenAI ({"type": "function", "function": {…}}).
         reflexion : None = comportement par défaut du modèle, False = sans réflexion, True = avec.
-        niveau : « low », « medium » ou « high » (sinon le défaut du modèle).
+        niveau : « low », « medium » ou « high » (sinon le défaut du modèle) ; un niveau que le gabarit refuse
+        devient le plus proche qu'il accepte (niveau_accepte).
+        Sans réflexion, avec un gabarit qui écrit le réglage en tête (Qwen4) : tête au niveau pivot, réflexion coupée
+        par la fin du prompt (fermeture_reflexion) ; le début du prompt ne change plus avec « Réflexion auto ».
         """
+        if reflexion is False and self._fermeture is not None:
+            prompt = self._rendre(messages, outils, True, NIVEAU_PIVOT, garder_reflexions, invite_reponse)
+            if not invite_reponse:
+                return prompt
+            return (prompt.removesuffix("<think>") if self._ouvre_ou_ferme else prompt) + self._fermeture
+        return self._rendre(messages, outils, reflexion, niveau, garder_reflexions, invite_reponse)
+
+    def _rendre(self, messages, outils=None, reflexion=None, niveau=None, garder_reflexions=None,
+                invite_reponse=True) -> str:
         variables: dict[str, Any] = {
             "messages": adapter_messages(self._source, messages, outils),
             "add_generation_prompt": invite_reponse,
@@ -203,7 +297,7 @@ class Gabarit:
             if _lit_variable(self._source, "thinking"):         # DeepSeek V3.1
                 variables["thinking"] = reflexion
         if niveau is not None:
-            variables["reasoning_effort"] = niveau
+            variables["reasoning_effort"] = niveau_accepte(self._niveaux, niveau)
         if garder_reflexions is not None:
             variables["preserve_thinking"] = garder_reflexions
         return self._gabarit.render(**variables)

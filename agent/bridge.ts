@@ -18,8 +18,9 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { isLab, LAB_TOOL_NAMES, labAction, labInput, labScreen, labStatus, labTool, parseScreenInput } from './lab'
+import { adbInstalle, isLab, LAB_TOOL_NAMES, labAction, labInput, labScreen, labStatus, labTool, parseScreenInput } from './lab'
 import { buildExe } from './exe'
+import { PHONE_TOOL_NAMES, phoneTool } from './telephone'
 import { vpnRoute, vpnTool } from './vpn'
 import { lirePage, routeWeb } from './web'
 import { routeVoirPage } from './navigateur'
@@ -62,7 +63,8 @@ type ToolResult = { ok: boolean; output: string; image?: string; cwd?: string; c
 
 const expand = (p: string, cwd: string) => {
   let x = p.trim()
-  if (x === '~' || x.startsWith('~/')) x = path.join(os.homedir(), x.slice(1))
+  // Windows : « ~\Documents » aussi (sinon un dossier nommé « ~ » serait créé dans le dossier de travail)
+  if (x === '~' || x.startsWith('~/') || (isWin && x.startsWith('~\\'))) x = path.join(os.homedir(), x.slice(1))
   return path.resolve(cwd, x)
 }
 
@@ -143,6 +145,25 @@ async function captureScreen(file: string): Promise<{ ok: true } | { ok: false; 
     }
   }
   return { ok: false, error: "Aucun outil de capture trouvé : installez par exemple « gnome-screenshot », « grim » ou « scrot »." }
+}
+
+/**
+ * Outils de l'agent qu'un appareil jumelé (le téléphone) fait exécuter sur cet ordinateur, avec sa permission « pc »
+ * (agent/distant.ts → agent/distant-pc.ts) : les mêmes que le mode Agent du bureau, même code (runTool), pour créer un
+ * site, une appli, lancer des commandes, le VPN… Le téléphone fait accepter chaque action qui change quelque chose.
+ * Ni capture d'écran (image trop lourde pour le téléphone), ni AppleScript, ni labos.
+ */
+export const OUTILS_APPAREIL = new Set(['set_working_dir', 'run_command', 'read_file', 'edit_file', 'write_file', 'list_dir', 'open', 'vpn'])
+
+/** Un outil de OUTILS_APPAREIL exécuté ici, depuis le dossier de travail `cwd` (dossier personnel s'il est vide). */
+export async function outilAppareil(name: string, a: Record<string, unknown>, cwd: string): Promise<ToolResult> {
+  if (!OUTILS_APPAREIL.has(name)) return { ok: false, output: `Outil « ${name} » non permis depuis un appareil jumelé.` }
+  const dossier = cwd && (await fs.stat(cwd).then((s) => s.isDirectory(), () => false)) ? cwd : os.homedir()
+  try {
+    return await runTool(name, a, dossier)
+  } catch (e) {
+    return { ok: false, output: (e as Error).message || String(e) }
+  }
 }
 
 async function runTool(name: string, a: Record<string, unknown>, cwd: string): Promise<ToolResult> {
@@ -226,6 +247,7 @@ async function runTool(name: string, a: Record<string, unknown>, cwd: string): P
       if (name === 'build_exe') return buildExe(a)
       if (name === 'vpn') return vpnTool(a) // Lumen VPN (agent/vpn.ts → vpn/vpn.ts)
       if (LAB_TOOL_NAMES.has(name)) return labTool(name, a, cwd)
+      if (PHONE_TOOL_NAMES.has(name)) return phoneTool(name, a, cwd) // vrai téléphone branché en USB (agent/telephone.ts)
       return { ok: false, output: `Outil inconnu : ${name}` }
   }
 }
@@ -423,7 +445,7 @@ const handler: Connect.NextHandleFunction = async (req, res, next) => {
   try {
     if (req.url === '/agent/token' && req.method === 'GET') {
       // sorties : dossier des sorties de commandes complètes (lues sans validation, voir needsApproval)
-      return send(res, 200, { token: TOKEN, home: os.homedir(), platform: process.platform, arch: process.arch, shell: shellFor('')[0], sorties: DOSSIER_SORTIES })
+      return send(res, 200, { token: TOKEN, home: os.homedir(), platform: process.platform, arch: process.arch, shell: shellFor('')[0], sorties: DOSSIER_SORTIES, telephone: !!adbInstalle() })
     }
     if (req.url === '/agent/lab') {
       if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })
@@ -539,6 +561,9 @@ const handler: Connect.NextHandleFunction = async (req, res, next) => {
       if (req.headers['x-lumen-token'] !== TOKEN) return send(res, 401, { ok: false, output: 'Jeton invalide' })
       const body = (await readBody(req)) as { name?: string; args?: Record<string, unknown>; cwd?: string }
       const cwd = expand(body.cwd || '~', os.homedir())
+      // Dossier de travail d'un autre ordinateur (conversation synchronisée), ou supprimé depuis : rien ne part d'ailleurs
+      if (body.name === 'run_command' && !body.args?.cwd && !(await fs.stat(cwd).then((s) => s.isDirectory(), () => false)))
+        return send(res, 200, { ok: false, output: `Dossier de travail introuvable sur cet ordinateur : ${cwd}. Rien n'a été lancé. Choisis d'abord un dossier d'ici avec set_working_dir (dossier personnel : ${os.homedir()}).` })
       const result = await runTool(String(body.name ?? ''), body.args ?? {}, cwd).catch(
         (e: Error): ToolResult => ({ ok: false, output: e.message }),
       )

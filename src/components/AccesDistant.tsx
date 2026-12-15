@@ -29,7 +29,7 @@ type AccesTor = { demande: boolean; etat: 'arrete' | 'demarrage' | 'pret' | 'err
 type Eveil = { demande: boolean; voulu: boolean; etat: 'libre' | 'demarrage' | 'tenu' | 'erreur' | 'indisponible'; erreur: string | null; depuis: string | null }
 /** Démarrer Lumen avec Windows (agent/demarrage.ts), coupé par défaut. */
 type Demarrage = { pris: boolean; actif: boolean; raccourci: boolean; registre: boolean; bureau: string | null; lanceParBureau: boolean }
-type Appareil = { id: string; nom: string; plateforme: string; ordinateur?: boolean; gestion?: boolean; cree: string; vu: string | null; ip: string | null; enLigne: boolean; synchro?: boolean; synchroEtat?: AppareilSynchro }
+type Appareil = { id: string; nom: string; plateforme: string; ordinateur?: boolean; gestion?: boolean; pc?: boolean; cree: string; vu: string | null; ip: string | null; enLigne: boolean; synchro?: boolean; synchroEtat?: AppareilSynchro }
 type Ligne = { t: string; ip: string; appareil: string | null; nom?: string; methode: string; route: string; statut: number; ms: number; modele?: string; internet?: boolean }
 type Etat = {
   actif: boolean
@@ -308,6 +308,7 @@ export function AccesDistantSection() {
   const [qr, setQr] = useState<Jumelage | null>(null)
   const [ordi, setOrdi] = useState<JumelageOrdinateur | null>(null)
   const [confirmerGestion, setConfirmerGestion] = useState<string | null>(null)
+  const [confirmerPc, setConfirmerPc] = useState<string | null>(null)
   const [copie, copier] = useCopy()
   const nbAppareils = useRef(-1)
 
@@ -389,6 +390,17 @@ export function AccesDistantSection() {
     }
   }
 
+  // Agir sur ce PC depuis l'appareil (outils de l'agent, VPN ; agent/distant-pc.ts) : coupé par défaut, donné ici seulement
+  const permettrePc = async (a: Appareil, pc: boolean) => {
+    setConfirmerPc(null)
+    try {
+      setEtat(await appel<Etat>('/permission', { id: a.id, pc }))
+      toast(pc ? `« ${a.nom} » peut agir sur ce PC (chaque action acceptée sur lui)` : `« ${a.nom} » ne peut plus agir sur ce PC`, 'success')
+    } catch (err) {
+      toast((err as Error).message, 'danger')
+    }
+  }
+
   // Télécharger et supprimer des modèles depuis cet appareil : coupé par défaut, donné ici seulement
   const permettre = async (a: Appareil, gestion: boolean) => {
     setConfirmerGestion(null)
@@ -417,7 +429,10 @@ export function AccesDistantSection() {
         Discutez avec les modèles du moteur de Lumen depuis l’appli Lumen de votre iPhone ou Android. Connexion chiffrée (HTTPS,
         certificat propre à cet ordinateur), un jeton par téléphone, révocable. Le téléphone n’a accès qu’aux discussions, à la liste
         des modèles, au mode mémoire, à la copie des petits modèles qu’il peut faire tourner lui-même (Android, à la maison
-        seulement) et, si vous le permettez, à la recherche sur Internet : jamais aux commandes, à vos fichiers ni au VPN.
+        seulement) et, si vous le permettez, à la recherche sur Internet. Il peut vous envoyer des fichiers de tout type (photos,
+        APK…), rangés dans Téléchargements\Lumen sans jamais être ouverts. Agir sur ce PC (commandes, créer un site ou une appli,
+        fichiers, VPN), comme le mode Agent, seulement si vous le permettez ci-dessous pour ce téléphone : chaque action est alors
+        montrée et acceptée sur le téléphone avant d’être faite ici, et notée dans ~/.lumen/distant/actions.jsonl.
       </p>
       <p className="caption muted">
         Le Lumen d’un autre ordinateur (votre Mac) peut aussi s’en servir comme serveur : choisir, charger, décharger et préchauffer un
@@ -575,6 +590,46 @@ export function AccesDistantSection() {
                           Permettre
                         </Button>{' '}
                         <Button small variant="ghost" onClick={() => setConfirmerGestion(null)}>
+                          Annuler
+                        </Button>
+                      </span>
+                    </span>
+                  </div>
+                ) : null}
+                {/* Agir sur ce PC depuis cet appareil : outils de l'agent et VPN, chaque action acceptée sur lui (coupé par défaut) */}
+                <button
+                  type="button"
+                  className="toggle-row"
+                  // Permettre demande une confirmation ; retirer est immédiat
+                  onClick={() => (a.pc ? void permettrePc(a, false) : setConfirmerPc(a.id))}
+                  aria-pressed={!!a.pc}
+                >
+                  <span className="toggle-text">
+                    <span className="label-sm">Agir sur ce PC depuis « {a.nom} »</span>
+                    <span className="caption muted">
+                      {a.pc
+                        ? 'Permis : son assistant peut lancer des commandes, créer et modifier des fichiers (un site, une appli…), ouvrir des programmes et le VPN sur cet ordinateur, chaque action acceptée d’abord sur lui.'
+                        : 'Non permis (par défaut) : il discute, cherche sur Internet et vous envoie des fichiers, mais n’agit pas sur cet ordinateur.'}
+                    </span>
+                  </span>
+                  <span className={`switch${a.pc ? ' is-on' : ''}`}>
+                    <i />
+                  </span>
+                </button>
+                {confirmerPc === a.id && !a.pc ? (
+                  <div className="field-row" style={{ alignItems: 'flex-start' }}>
+                    <span className="toggle-text">
+                      <span className="caption danger">
+                        Depuis « {a.nom} », l’IA pourra lancer n’importe quelle commande sur cet ordinateur et y écrire des fichiers, avec vos
+                        droits, y compris depuis Internet si l’accès depuis Internet est activé. Chaque action vous est montrée sur le
+                        téléphone et ne part qu’après « Accepter » ; toutes sont notées. Gardez le téléphone verrouillé ; retirez cette
+                        permission quand vous voulez (ou révoquez le téléphone s’il est perdu).
+                      </span>
+                      <span>
+                        <Button small variant="danger" onClick={() => void permettrePc(a, true)}>
+                          Permettre
+                        </Button>{' '}
+                        <Button small variant="ghost" onClick={() => setConfirmerPc(null)}>
                           Annuler
                         </Button>
                       </span>

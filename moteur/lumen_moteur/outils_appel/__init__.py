@@ -26,7 +26,7 @@ REGISTRE ; les modules ne sont importés qu'au premier usage. Une famille nouvel
   deepseek  reconnu par : architecture deepseek*, ou les jetons <｜tool▁calls▁begin｜> ou <｜User｜> et <｜Assistant｜>
             (distillations de R1 sur Qwen ou Llama comprises : placé avant llama3 et qwen2)
             appels : <｜tool▁call▁begin｜>function<｜tool▁sep｜>nom\\n```json\\n{…}\\n```<｜tool▁call▁end｜> (V2.5, V3,
-            R1) ou nom<｜tool▁sep｜>{…} (V3.1) ; réflexion : <think>…</think>
+            R1) ou nom<｜tool▁sep｜>{…} (V3.1) ou <｜DSML｜invoke name="nom">… (V4.1) ; réflexion : <think>…</think>
   phi       reconnu par : les jetons <|user|>, <|assistant|> et <|end|> (Phi-3, Phi-3.5, Phi-4-mini ; Phi-4 14B,
             ChatML, passe par qwen2) ; appels (Phi-4-mini) : <|tool_call|>[{json}]<|/tool_call|> ou functools[…]
   llama3    reconnu par : les jetons <|start_header_id|> et <|eot_id|>

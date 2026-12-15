@@ -12,9 +12,16 @@ Format (little-endian) :
   tenseurs : nom (chaîne) | nb_dims u32 | dims u64 × nb_dims | type u32 | offset u64
   puis bourrage jusqu'à l'alignement (clé general.alignment, 32 par défaut), puis les données.
   Chaîne = longueur u64 + octets UTF-8. Les dims vont de la plus rapide (ne0) à la plus lente.
+
+Tenseurs fusionnés (FUSIONS) : le convertisseur de llama.cpp écrit depuis le 2026-10-25 certaines projections qui lisent
+la même entrée en un seul tenseur « [a | b] » (les lignes de a, puis celles de b : conversion/qwen4exp.py,
+_SHARED_INPUT_MERGES ; Qwen4-35B-A3B d'Unsloth). ouvrir les montre sous leurs deux noms d'origine, en vues sur les mêmes
+octets (une ligne d'un format quantifié ne déborde jamais sur la suivante) : rien n'est copié, et le reste du moteur
+lit ces fichiers comme ceux d'avant la fusion (Flash-Next).
 """
 from __future__ import annotations
 
+import gc
 import mmap
 import os
 import re
@@ -97,6 +104,22 @@ class Gguf:
                 carte = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
             self._cartes[t.fichier] = carte
         return memoryview(carte)[t.offset : t.offset + t.nb_octets]
+
+    def lacher(self, fichier: Path) -> bool:
+        """Ferme la projection d'un fichier ; False si des octets y sont encore lus. Sous Windows, tant qu'elle existe, une
+        lecture directe du même fichier vérifie d'abord chacune de ses pages (octets() la rouvre au besoin)."""
+        carte = self._cartes.get(fichier)
+        if carte is not None:
+            try:
+                carte.close()
+            except BufferError:
+                gc.collect()                            # des vues prises dans un cycle de références
+                try:
+                    carte.close()
+                except BufferError:
+                    return False
+            del self._cartes[fichier]
+        return True
 
     def fermer(self) -> None:
         for c in self._cartes.values():
@@ -214,4 +237,40 @@ def ouvrir(chemin: str | os.PathLike, leger: bool = False) -> Gguf:
     modele = Gguf(fichiers)
     for p in fichiers:
         _lire_un(p, modele, leger)
+    separer_fusions(modele)
     return modele
+
+
+# Tenseur fusionné « [a | b] » → (a, b, clé de l'en-tête qui donne le nombre de lignes de b, sous <architecture>.)
+FUSIONS: dict[str, tuple[str, str, str]] = {
+    "attn_qkv_gate": ("attn_qkv", "attn_gate", "ssm.inner_size"),                    # porte du GDN : Hv · Dv lignes
+    "ssm_beta_alpha": ("ssm_beta", "ssm_alpha", "ssm.time_step_rank"),               # alpha : Hv lignes
+    "hc_attn_down_inject": ("hc_attn_down", "hc_attn_inject", "hyper_connection.count"),   # inject : HC lignes
+    "hc_ffn_down_inject": ("hc_ffn_down", "hc_ffn_inject", "hyper_connection.count"),
+}
+_FUSIONNE = re.compile(r"^(blk\.\d+\.)([a-z_]+)\.weight$")
+
+
+def separer_fusions(modele: Gguf) -> None:
+    """Remplace chaque tenseur fusionné de FUSIONS par ses deux parties (voir l'en-tête du module). Un tenseur dont
+    l'en-tête ne permet pas le partage (clé absente, nombre de lignes incohérent) est laissé tel quel."""
+    arch = modele.meta.get("general.architecture", "")
+    for nom in [n for n in modele.tenseurs if (m := _FUSIONNE.match(n)) and m.group(2) in FUSIONS]:
+        prefixe, cle = _FUSIONNE.match(nom).groups()
+        a, b, nombre = FUSIONS[cle]
+        t = modele.tenseurs[nom]
+        n_b = modele.meta.get(f"{arch}.{nombre}")
+        if n_b is None or len(t.dims) != 2:
+            continue
+        lignes, n_b = int(t.dims[1]), int(n_b)
+        n_a = lignes - n_b
+        if n_a <= 0 or n_b <= 0 or t.nb_octets % lignes:
+            continue
+        par_ligne = t.nb_octets // lignes
+        nom_a, nom_b = f"{prefixe}{a}.weight", f"{prefixe}{b}.weight"
+        if nom_a in modele.tenseurs or nom_b in modele.tenseurs:
+            continue
+        del modele.tenseurs[nom]
+        modele.tenseurs[nom_a] = Tenseur(nom_a, (t.dims[0], n_a), t.type, t.offset, t.fichier, n_a * par_ligne)
+        modele.tenseurs[nom_b] = Tenseur(nom_b, (t.dims[0], n_b), t.type, t.offset + n_a * par_ligne, t.fichier,
+                                         n_b * par_ligne)

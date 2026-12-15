@@ -373,7 +373,7 @@ class TestRegleParSysteme(unittest.TestCase):
                 self.assertFalse(fiches["rwkv7"]["pris_en_charge"])              # jamais écrite : refusée
                 self.assertIn(f"architecture « rwkv7 » non prise en charge {ici}", fiches["rwkv7"]["raison"])
                 self.assertIn("llama, qwen2, qwen35, gemma4, inkling2_loop, qwen3, gemma3, mistral3, gpt-oss, phi3, qwen3moe, "
-                              "deepseek2 et les embeddings nomic-bert", fiches["rwkv7"]["raison"])
+                              "deepseek2, deepseek41 et les embeddings nomic-bert", fiches["rwkv7"]["raison"])
 
     def test_mac(self):
         fiches = self.fiches("Darwin", "arm64")

@@ -297,6 +297,10 @@ class Qwen4Exp(Architecture):
     # ---------- contexte long et socles sur le disque (contexte.py, generateur.py ; décembre 2026)
 
     contexte_extensible = True                    # caches qui grandissent à la demande : --contexte auto (__main__)
+    # Sur un PC (ggml, caches pré-alloués, pas extensible) : 64 K au lieu de 32 K pour moins oublier dans une longue
+    # conversation. ≈ 26,9 Ko par jeton sur 10 couches d'attention : 1,6 Gio de caches (qwen4exp_f.py réserve ~3 Gio sur
+    # la carte au lieu de ~1,3, le reste va aux experts). 128 K ne laisserait que ~2,3 Gio d'experts sur 16 Go.
+    contexte_defaut_auto = 65536
 
     def regler_contexte(self, **reglage) -> None:
         self.modele.regler_contexte(**reglage)

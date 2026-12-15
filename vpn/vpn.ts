@@ -124,12 +124,29 @@ const cleanCountry = (c: unknown) => (typeof c === 'string' && /^[a-z]{2}$/i.tes
 /** Code ISO 3166 réel ? (« zz » = région inconnue ; un code inexistant est rendu tel quel par Intl) */
 const knownCountry = (c: string) => c !== 'zz' && countryName(c) !== c.toUpperCase()
 
+const isWin = process.platform === 'win32'
+
 function findBin(name: string): string | null {
-  const dirs = [...(process.env.PATH ?? '').split(':'), '/opt/homebrew/bin', '/opt/homebrew/sbin', '/usr/local/bin', '/usr/local/sbin', '/usr/bin', '/usr/sbin']
+  // Windows : PATH séparé par « ; » et programmes en .exe ; Tor est celui que Lumen installe (le « Tor Expert Bundle »
+  // dans %LOCALAPPDATA%\Lumen\tor, comme agent/tor.ts), avant celui du PATH
+  const dirs = isWin
+    ? [
+        ...(name === 'tor' && process.env.LOCALAPPDATA ? [path.join(process.env.LOCALAPPDATA, 'Lumen', 'tor', 'tor'), path.join(process.env.LOCALAPPDATA, 'Lumen', 'tor')] : []),
+        ...(process.env.PATH ?? '').split(path.delimiter),
+      ]
+    : [...(process.env.PATH ?? '').split(':'), '/opt/homebrew/bin', '/opt/homebrew/sbin', '/usr/local/bin', '/usr/local/sbin', '/usr/bin', '/usr/sbin']
+  const noms = isWin ? [`${name}.exe`, name] : [name]
   for (const d of dirs) {
-    if (d && existsSync(path.join(d, name))) return path.join(d, name)
+    for (const n of noms) if (d && existsSync(path.join(d, n))) return path.join(d, n)
   }
   return null
+}
+
+/** Dossier des bases GeoIP de Tor : share/tor à côté de bin/ (Homebrew, Linux), data/ dans le bundle Windows. */
+function torShare(tor: string): string {
+  const racine = path.dirname(path.dirname(tor))
+  const bundle = path.join(racine, 'data')
+  return isWin && existsSync(path.join(bundle, 'geoip')) ? bundle : path.join(racine, 'share', 'tor')
 }
 
 function run(cmd: string, args: string[], timeoutMs = 30_000, signal?: AbortSignal): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -345,7 +362,7 @@ type GeoDb = { lo: Uint32Array; hi: Uint32Array; cc: Uint16Array }
 let geoDb: Promise<GeoDb | null> | null = null
 function geoipPath(): string | null {
   const tor = findBin('tor')
-  const p = tor ? path.join(path.dirname(path.dirname(tor)), 'share', 'tor', 'geoip') : ''
+  const p = tor ? path.join(torShare(tor), 'geoip') : ''
   return p && existsSync(p) ? p : null
 }
 function loadGeoip(): Promise<GeoDb | null> {
@@ -521,11 +538,11 @@ const quote = (p: string) => `"${p.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"
 
 async function startTor(country: string): Promise<number> {
   const tor = findBin('tor')
-  if (!tor) throw new Error("Tor n'est pas installé (brew install tor)")
+  if (!tor) throw new Error(isWin ? "Tor n'est pas installé : il manque %LOCALAPPDATA%\\Lumen\\tor\\tor\\tor.exe (Tor Expert Bundle pour Windows, torproject.org)" : "Tor n'est pas installé (brew install tor)")
   if (await portBusy(SOCKS_PORT)) throw new Error(`Le port ${SOCKS_PORT} est déjà utilisé par un autre programme`)
   await fs.mkdir(F.torData, { recursive: true })
   await fs.chmod(F.torData, 0o700) // Tor refuse un dossier de données lisible par d'autres
-  const share = path.join(path.dirname(path.dirname(tor)), 'share', 'tor')
+  const share = torShare(tor)
   const geo = existsSync(path.join(share, 'geoip')) ? [`GeoIPFile ${quote(path.join(share, 'geoip'))}`, `GeoIPv6File ${quote(path.join(share, 'geoip6'))}`] : []
   const torrc = [
     '# Généré par Lumen VPN (vpn/vpn.ts) — réécrit à chaque démarrage',
@@ -545,7 +562,8 @@ async function startTor(country: string): Promise<number> {
   const log = openSync(F.torLog, 'w', 0o600)
   let p: ReturnType<typeof spawn>
   try {
-    p = spawn(tor, ['-f', F.torrc], { detached: true, stdio: ['ignore', log, log] })
+    // windowsHide : sous Windows, un processus détaché ouvrirait sinon sa propre fenêtre de console
+    p = spawn(tor, ['-f', F.torrc], { detached: true, stdio: ['ignore', log, log], windowsHide: true })
   } finally {
     closeSync(log)
   }

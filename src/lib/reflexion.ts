@@ -248,6 +248,8 @@ export function thinkPour(niveau: NiveauReflexion, enLigne = false): boolean | '
  * (chat.ts).
  */
 export const BUDGET_REFLEXION: Record<NiveauReflexion, number> = { aucune: 0, rapide: 1024, moyenne: 3072, poussee: 8192 }
+// Plus aucun modèle n'est plafonné : chat.ts envoie plafond = 0 pour TOUS (petits comme géants), donc ils réfléchissent
+// autant qu'ils veulent, seulement bornés par le contexte du moteur. Ces valeurs restent là pour réactiver un plafond.
 
 /** Phrase que le moteur écrit dans la réflexion, juste avant de la refermer, quand le plafond est atteint. */
 export const FIN_REFLEXION_BUDGET =

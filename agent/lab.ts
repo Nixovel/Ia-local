@@ -387,10 +387,12 @@ async function ensureAvd(img: SysImage) {
 let emuProc: ChildProcess | null = null
 let emuExit: number | null = null
 
-async function adbBin(): Promise<string | null> {
+/** adb du SDK Android de l'ordinateur (aussi pour le vrai téléphone : agent/telephone.ts), ou null. */
+export function adbInstalle(): string | null {
   const sdk = androidSdk()
   return (sdk && sdkTool(sdk, 'platform-tools', 'adb')) || null
 }
+const adbBin = async () => adbInstalle()
 
 type Device = 'off' | 'booting' | 'on'
 async function deviceState(): Promise<Device> {

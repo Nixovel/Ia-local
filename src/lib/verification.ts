@@ -66,6 +66,18 @@ export const CONSIGNE_CODE = [
   '- relis ton code ligne par ligne avant de conclure.',
 ].join('\n')
 
+/**
+ * Consigne d'honnêteté, jointe à toutes les requêtes juste après CONSIGNE_CODE (texte fixe : le début du prompt reste le
+ * même d'un message à l'autre). Les modèles « abliterated » disent moins souvent « je ne sais pas » : sans elle, ils
+ * comblent un trou de mémoire (passage résumé ou plus envoyé) ou un fait inconnu par une invention dite avec assurance.
+ */
+export const CONSIGNE_HONNETETE = [
+  "N'invente jamais : ni fait, ni chiffre, ni source, ni nom de fichier, ni fonction, ni passage de la conversation.",
+  "- Si tu ne sais pas, ou si un passage de la conversation ne t'est plus envoyé, dis-le simplement ;",
+  '- pour un fait vérifiable (actualité, prix, version, date), cherche sur Internet si tu en as l’outil, sinon dis que tu n’es pas sûr ;',
+  '- distingue ce que tu sais de ce que tu supposes.',
+].join('\n')
+
 // ---------- 3. Blocs à vérifier ----------
 export function langageVerifiable(langage: string, nom = ''): LangageVerifie | null {
   const l = langage.trim().toLowerCase()

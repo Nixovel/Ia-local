@@ -10,8 +10,11 @@ import { lienDeDemarrage, lireTexteImage, natif, ouvrir as ouvrirLien, parler, p
 import { lireDocument, regarderImage, texteDocuments, TYPES_DOCUMENTS, type Document } from './pieces'
 import {
   agir,
+  argumentsDe,
   consignesAssistant,
+  estOutilPc,
   executer,
+  type AppelOutil,
   joliMoment,
   outilsDe,
   outilsPour,
@@ -25,7 +28,7 @@ import {
   type Rappel,
 } from './outils'
 import { Superviseur, besoinDeReperes, faitsUtiles } from './superviseur'
-import { Connexion, ErreurRevoque, jumeler, lireLien, NOMS_VOIES, oublierPc, pcEnregistre, type EtatPc, type Fin, type Joint, type ModeMemoire, type Modele, type ModeleACopier, type Pc, type Telechargement } from './pc'
+import { Connexion, ErreurRevoque, jumeler, lireLien, NOMS_VOIES, oublierPc, pcEnregistre, type EtatPc, type SystemePc, type Fin, type Joint, type ModeMemoire, type Modele, type ModeleACopier, type Pc, type Telechargement } from './pc'
 import {
   chercher,
   enregistrer,
@@ -118,8 +121,31 @@ const peutVoir = (m?: Modele) => !!m?.capabilities?.includes('vision')
 const peutReflechir = (m?: Modele) => !!m?.capabilities?.includes('thinking')
 /** Consignes (system) d'une discussion : celles de l'assistant (outils, date, ville) puis celles de l'utilisateur. Le
  *  préchauffage de l'ordinateur les calcule pareil : son moteur reprend ensuite l'état « consignes lues ». */
-const systemeDe = (avecOutils: boolean, ville: string, web: boolean, consignes: string, outils?: unknown[], avecDate = true) =>
-  [avecOutils ? consignesAssistant(ville.trim(), web, outils, avecDate) : '', consignes.trim()].filter(Boolean).join('\n\n')
+const systemeDe = (avecOutils: boolean, ville: string, web: boolean, consignes: string, outils?: unknown[], avecDate = true, pc?: SystemePc | null) =>
+  [avecOutils ? consignesAssistant(ville.trim(), web, outils, avecDate, pc) : '', consignes.trim()].filter(Boolean).join('\n\n')
+/** L'ordinateur relié, si CE téléphone a la permission d'y agir (donnée sur le PC) et que le modèle tourne là-bas :
+ *  son système (outils de l'ordinateur proposés au modèle). */
+const pcPermis = (lien: Lien, local: boolean): SystemePc | null =>
+  !local && lien.etat === 'joint' && lien.joint.etat.permissions?.pc === true && lien.joint.etat.systeme ? lien.joint.etat.systeme : null
+/** Ce qu'on montre avant d'accepter une action sur l'ordinateur. */
+function resumeActionPc(appel: AppelOutil): { titre: string; cible: string; contenu?: string } {
+  const a = argumentsDe(appel)
+  const s = (v: unknown) => (typeof v === 'string' ? v : v == null ? '' : JSON.stringify(v))
+  switch (appel.function.name) {
+    case 'run_command':
+      return { titre: 'Lancer cette commande sur le PC', cible: s(a.command), contenu: a.cwd ? `dans ${s(a.cwd)}` : undefined }
+    case 'write_file':
+      return { titre: 'Créer ou remplacer ce fichier sur le PC', cible: s(a.path), contenu: s(a.content) }
+    case 'edit_file':
+      return { titre: 'Modifier ce fichier sur le PC', cible: s(a.path), contenu: `− ${s(a.old_string)}\n+ ${s(a.new_string)}` }
+    case 'open':
+      return { titre: 'Ouvrir sur l’écran du PC', cible: s(a.target) }
+    case 'vpn':
+      return { titre: 'VPN de Lumen sur le PC', cible: `${s(a.action)}${a.country ? ` · ${s(a.country)}` : ''}` }
+    default:
+      return { titre: `${appel.function.name} sur le PC`, cible: JSON.stringify(a).slice(0, 600) }
+  }
+}
 const peutOutils = (m?: Modele) => !!m?.capabilities?.includes('tools')
 
 const ICONE_OUTIL: Record<string, NomIcone> = {
@@ -136,6 +162,15 @@ const ICONE_OUTIL: Record<string, NomIcone> = {
   ouvrir_appli: 'appli',
   ouvrir_lien: 'lien',
   calculer: 'calcul',
+  // sur l'ordinateur
+  run_command: 'ordinateur',
+  write_file: 'document',
+  edit_file: 'document',
+  read_file: 'document',
+  list_dir: 'ordinateur',
+  set_working_dir: 'ordinateur',
+  open: 'ordinateur',
+  vpn: 'lien',
 }
 const hote = (u: string) => {
   try {
@@ -539,6 +574,13 @@ export function App() {
   const [recherche, setRecherche] = useState('')
   const [courante, setCourante] = useState<Discussion | null>(null)
   const [enCours, setEnCours] = useState<{ ctl: AbortController; id: string } | null>(null)
+  /** Action sur l'ordinateur qui attend « Accepter » ou « Refuser » (agent du PC, depuis ce téléphone). */
+  const [approbation, setApprobation] = useState<{ appel: AppelOutil; repondre: (oui: boolean, tout?: boolean) => void } | null>(null)
+  /** Dossier de travail sur l'ordinateur, par discussion (le modèle y reprend là où il en était). */
+  const dossiersPc = useRef(new Map<string, string>())
+  /** Envoi de fichiers à l'ordinateur en cours (progression affichée). */
+  const [envoiPc, setEnvoiPc] = useState<{ nom: string; pourcent: number; ctl: AbortController } | null>(null)
+  const envoiPcRef = useRef<HTMLInputElement>(null)
   const [vue, setVue] = useState<Vue>(null)
   const [brouillon, setBrouillon] = useState('')
   const [images, setImages] = useState<string[]>([])
@@ -559,6 +601,31 @@ export function App() {
     setAvis(t)
     setTimeout(() => setAvis((x) => (x === t ? null : x)), 2600)
   }, [])
+
+  // Fichiers de tout type (photos, vidéos, APK, archives…) envoyés à l'ordinateur : rangés dans Téléchargements\Lumen
+  // là-bas (jamais ouverts). Leur chemin est ajouté au message en cours : on peut enchaîner (« installe-le sur le PC »).
+  const envoyerAuPc = async (liste: FileList | null) => {
+    const c = connexion.current
+    const fichiers = [...(liste ?? [])]
+    if (!fichiers.length) return
+    if (!c || lien.etat !== 'joint') return prevenir('Ordinateur injoignable : reliez-le pour lui envoyer des fichiers.')
+    const ctl = new AbortController()
+    const chemins: string[] = []
+    try {
+      for (const f of fichiers) {
+        setEnvoiPc({ nom: f.name, pourcent: 0, ctl })
+        chemins.push(await c.envoyerFichier(f, (n, t) => setEnvoiPc({ nom: f.name, pourcent: t ? Math.floor((n / t) * 100) : 100, ctl }), ctl.signal))
+      }
+      void vibrer('succes')
+      prevenir(chemins.length > 1 ? `${chemins.length} fichiers envoyés au PC` : 'Fichier envoyé au PC')
+    } catch (e) {
+      prevenir(ctl.signal.aborted ? 'Envoi annulé' : `Envoi impossible : ${(e as Error).message}`)
+    } finally {
+      setEnvoiPc(null)
+      if (chemins.length)
+        setBrouillon((b) => `${b.trim() ? `${b.trimEnd()}\n` : ''}${chemins.length > 1 ? `Fichiers envoyés sur le PC :\n${chemins.join('\n')}` : `Fichier envoyé sur le PC : ${chemins[0]}`}\n`)
+    }
+  }
 
   const relireListe = useCallback(async () => setListe(await lireResumes().catch(() => [])), [])
 
@@ -695,10 +762,11 @@ export function App() {
     if (!info) return
     const avecOutils = assistant && peutOutils(info)
     const web = avecOutils && lien.joint.etat.web === true
-    const systeme = systemeDe(avecOutils, ville, web, consignes, undefined, avecOutils).trim()
+    const pc = avecOutils ? pcPermis(lien, false) : null
+    const systeme = systemeDe(avecOutils, ville, web, consignes, undefined, avecOutils, pc).trim()
     const prefixe = {
       messages: systeme ? [{ role: 'system', content: systeme }] : [],
-      ...(avecOutils ? { tools: outilsDe(web) } : {}),
+      ...(avecOutils ? { tools: outilsDe(web, pc) } : {}),
       ...(peutReflechir(info) ? { think: reflechir ? 'medium' : false } : {}),
     }
     const cle = `${modele}\n${JSON.stringify(prefixe)}`
@@ -850,10 +918,12 @@ export function App() {
     // une image ou un document joint au dernier message : la réponse est dedans (pas de recherche web, pas de date)
     const derniere = [...base.messages].reverse().find((m) => m.role === 'user')
     const piece = !!(derniere?.images?.length || derniere?.documents?.length)
-    const outils = avecOutils ? (aides ? outilsPour(demandes.slice(-3).join('\n'), web, { piece }) : outilsDe(web)) : null
+    // l'ordinateur, si ce téléphone a la permission d'y agir (modèle de l'ordinateur seulement)
+    const pc = avecOutils ? pcPermis(lien, local) : null
+    const outils = avecOutils ? (aides ? outilsPour(demandes.slice(-3).join('\n'), web, { piece }) : outilsDe(web, pc)) : null
     // aides : les repères (date, heure) seulement si la demande en a besoin : un petit modèle les récite sinon
     const avecDate = avecOutils && (!aides || besoinDeReperes(demande, outils ?? [], piece))
-    const systeme = systemeDe(avecOutils, ville, web, consignes, aides ? (outils ?? []) : undefined, avecDate)
+    const systeme = systemeDe(avecOutils, ville, web, consignes, aides ? (outils ?? []) : undefined, avecDate, pc)
     // images : ce que l'appli en voit (texte lu, formes), calculé une fois par image et gardé avec le message
     const vision = peutVoir(infoModele)
     if (base.messages.some((m) => m.role === 'user' && m.images?.length && m.vues?.length !== m.images.length)) {
@@ -939,8 +1009,29 @@ export function App() {
       // simple préparée par l'appli si le modèle ne la fait toujours pas
       const vuesDerniere = ([...base.messages].reverse().find((m) => m.role === 'user')?.vues ?? []).map((v) => `${v.description}\n${v.comptage}`).join('\n')
       const superviseur = aides ? new Superviseur(demande, outils ?? [], new Date(), paroles, vuesDerniere) : null
-      for (let tour = 0; tour < MAX_TOURS; tour++) {
-        const dernier = tour === MAX_TOURS - 1
+      // un site ou une appli sur l'ordinateur : bien plus d'allers-retours (écrire, lancer, corriger) qu'une action
+      const maxTours = pc ? 40 : MAX_TOURS
+      // actions sur l'ordinateur : chacune acceptée ici, sauf « Tout accepter » (pour cette réponse seulement)
+      let toutAccepte = false
+      const approuver = (appel: AppelOutil) =>
+        toutAccepte
+          ? Promise.resolve(true)
+          : new Promise<boolean>((resolve) => {
+              const repondre = (oui: boolean, tout = false) => {
+                ctl.signal.removeEventListener('abort', arret)
+                setApprobation(null)
+                if (oui && tout) toutAccepte = true
+                resolve(oui)
+              }
+              const arret = () => repondre(false)
+              if (ctl.signal.aborted) return resolve(false)
+              ctl.signal.addEventListener('abort', arret)
+              setApprobation({ appel, repondre })
+              void vibrer('leger')
+            })
+      const pcCtx = pc && c ? { dossier: dossiersPc.current.get(base.id) ?? '', outil: c.outilPc.bind(c) } : undefined
+      for (let tour = 0; tour < maxTours; tour++) {
+        const dernier = tour === maxTours - 1
         const avant = tampon.contenu.length
         Object.assign(tampon, { tour: '', reflexionTour: '', morceaux: 0, debut: 0 })
         const corpsTour = { model: modele, messages: [...hist, ...pile], ...(outils?.length && !dernier ? { tools: outils } : {}), ...think }
@@ -978,7 +1069,8 @@ export function App() {
           const id = nouvelId()
           etapes = [...etapes, { id, outil: appel.function.name, titre: titreEtape(appel), etat: 'encours' }]
           afficher()
-          const r = await executer(appel, { connexion: c ?? SANS_PC, ville: ville.trim(), signal: ctl.signal, paroles, demande })
+          const r = await executer(appel, { connexion: c ?? SANS_PC, ville: ville.trim(), signal: ctl.signal, paroles, demande, pc: pcCtx, approuver })
+          if (pcCtx && estOutilPc(appel.function.name)) dossiersPc.current.set(base.id, pcCtx.dossier)
           superviseur?.noter(appel, r.etape.etat === 'echec' ? r.texte : null)
           etapes = etapes.map((e) => (e.id === id ? { ...r.etape, id } : e))
           pile.push({ role: 'tool', tool_name: appel.function.name, content: r.texte })
@@ -1510,9 +1602,52 @@ export function App() {
         <input ref={photoRef} type="file" accept="image/*" capture="environment" hidden onChange={(e) => (void ajouterImages(e.target.files), (e.target.value = ''))} />
         <input ref={galerieRef} type="file" accept="image/*" multiple hidden onChange={(e) => (void ajouterImages(e.target.files), (e.target.value = ''))} />
         <input ref={documentRef} type="file" accept={TYPES_DOCUMENTS} multiple hidden onChange={(e) => (void ajouterDocuments(e.target.files), (e.target.value = ''))} />
+        {/* tout type (photos, vidéos, APK, archives…) : envoyé tel quel à l'ordinateur */}
+        <input ref={envoiPcRef} type="file" multiple hidden onChange={(e) => (void envoyerAuPc(e.target.files), (e.target.value = ''))} />
       </footer>
 
       {avis ? <div className="avis">{avis}</div> : null}
+      {envoiPc ? (
+        <div className="avis envoi-pc">
+          <span>
+            Envoi au PC : {envoiPc.nom} · {envoiPc.pourcent} %
+          </span>
+          <button type="button" onClick={() => envoiPc.ctl.abort()}>
+            Annuler
+          </button>
+        </div>
+      ) : null}
+
+      {approbation
+        ? (() => {
+            const r = resumeActionPc(approbation.appel)
+            const contenu = r.contenu && r.contenu.length > 4000 ? `${r.contenu.slice(0, 4000)}\n… (${r.contenu.length} caractères en tout)` : r.contenu
+            return (
+              <div className="voile">
+                <div className="accord" role="alertdialog" aria-labelledby="accord-titre">
+                  <div className="accord-tete">
+                    <Icone nom="ordinateur" taille={18} />
+                    <b id="accord-titre">{r.titre}</b>
+                  </div>
+                  <pre>{r.cible}</pre>
+                  {contenu ? <pre className="accord-contenu">{contenu}</pre> : null}
+                  <div className="accord-boutons">
+                    <button type="button" className="bouton danger" onClick={() => approbation.repondre(false)}>
+                      Refuser
+                    </button>
+                    <button type="button" className="bouton" onClick={() => approbation.repondre(true, true)}>
+                      Tout accepter
+                    </button>
+                    <button type="button" className="bouton principal" onClick={() => approbation.repondre(true)}>
+                      Accepter
+                    </button>
+                  </div>
+                  <p className="accord-note">Tout accepter : les autres actions de cette réponse aussi, sans redemander.</p>
+                </div>
+              </div>
+            )
+          })()
+        : null}
 
       {vue === 'images' ? (
         <div className="voile" onClick={() => setVue(null)}>
@@ -1526,6 +1661,11 @@ export function App() {
             <button type="button" onClick={() => (setVue(null), documentRef.current?.click())}>
               <Icone nom="document" /> Joindre un document (PDF, texte)
             </button>
+            {lien.etat === 'joint' && lien.joint.etat.permissions?.fichiers ? (
+              <button type="button" onClick={() => (setVue(null), envoiPcRef.current?.click())} disabled={!!envoiPc}>
+                <Icone nom="ordinateur" /> Envoyer des fichiers au PC (tout type)
+              </button>
+            ) : null}
           </div>
         </div>
       ) : null}

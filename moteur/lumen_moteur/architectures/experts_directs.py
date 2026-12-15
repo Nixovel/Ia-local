@@ -31,6 +31,7 @@ Condition : toute la RAM qu'il faut doit être là (besoin()) ; sinon, l'appelan
 """
 from __future__ import annotations
 
+import ctypes
 import math
 import time
 from typing import Sequence
@@ -51,6 +52,10 @@ def _haut(n: int, a: int) -> int:
     return -(-n // a) * a
 
 
+COLONNES = 512                        # MATRIX_ROW_PADDING de ggml-cuda : ses noyaux par lots lisent la dernière ligne d'une
+                                      # matrice jusqu'à ce multiple de colonnes, donc au-delà de la matrice
+
+
 class _Classe:
     """Les couches dont les fiches ont le même format ; un expert y est numéroté rang de la couche × nombre + e."""
 
@@ -62,9 +67,16 @@ class _Classe:
         for mat in matrices:
             self.matrices.append((mat.nom_type, mat.forme, d))
             d += mat.octets
+            if mat.forme[1] % COLONNES:                         # de quoi lire au-delà de la dernière ligne (bourrer)
+                ligne = mat.octets // mat.forme[0]
+                d = _haut(d + -(-ligne * (COLONNES - mat.forme[1] % COLONNES) // mat.forme[1]), 16)
         # pas : multiple de la taille des blocs de chaque format (ggml compte les pas en blocs) et de 16 (copies par
         # mots de 16 octets de get_rows, et l'alignement qu'ont les blocs dans le fichier)
         self.pas = _haut(d, math.lcm(16, *(octets_bloc(mat.nom_type) for mat in matrices)))
+        fins = [d + mat.octets for (_, _, d), mat in zip(self.matrices, matrices)]
+        debuts = [d for _, _, d in self.matrices[1:]] + [self.pas]
+        self.deborde = any(mat.forme[1] % COLONNES for mat in matrices)      # copies de génération : dans le relais
+        self.vides = [(a, b - a) for a, b in zip(fins, debuts) if b > a]     # octets d'une fiche hors de ses matrices
         self.n_carte = 0
         self.arene = self.source = self.table = None
         self.epinglees: list = []
@@ -76,12 +88,20 @@ class _Classe:
     def adresse(self, place: int) -> int:
         return self.arene.stockage.adresse + int(place) * self.pas
 
+    def bourrer(self, adresse: int) -> None:
+        """Met à zéro les vides de la fiche de RAM à cette adresse. La carte les multiplie par des zéros : des restes d'une
+        autre fiche, lus comme un facteur infini, donneraient un résultat invalide."""
+        for d, octets in self.vides:
+            ctypes.memset(int(adresse) + d, 0, octets)
+
 
 class ExpertsDirects:
     """Voir l'en-tête du module. F : F-ggml avec une carte ; budget : octets de la carte (relais compris) ; score
-    (couches, nombre) : demandes attendues de chaque expert (None : toutes égales)."""
+    (couches, nombre) : demandes attendues de chaque expert (None : toutes égales) ; fiches_relais : places du relais
+    (None : une couche entière, ce que demande charger_relais)."""
 
-    def __init__(self, F, gguf, couches: Sequence[int], budget: int, score=None, journal=print):
+    def __init__(self, F, gguf, couches: Sequence[int], budget: int, score=None, journal=print,
+                 fiches_relais: int | None = None):
         self.F = F
         self.couches = [int(l) for l in couches]
         self.matrices = matrices_experts(gguf, self.couches)
@@ -96,7 +116,8 @@ class ExpertsDirects:
         octets_bloc = lambda nom: F.m.blocs[_code(nom)][1]  # noqa: E731
         self.classes = [_Classe(ls, self.matrices[ls[0]], self.nombre, octets_bloc) for ls in groupes.values()]
         self.classe = {l: c for c in self.classes for l in c.couches}
-        self.octets_relais = self.nombre * max(c.pas for c in self.classes)
+        self.fiches_relais = min(self.nombre, int(fiches_relais or self.nombre))
+        self.octets_relais = self.fiches_relais * max(c.pas for c in self.classes)
         self.score = np.ones((max(self.couches) + 1, self.nombre)) if score is None else np.asarray(score, np.float64)
         self._repartir(int(budget) - self.octets_relais)
 
@@ -207,9 +228,9 @@ class ExpertsDirects:
 
     def _lire(self, c: _Classe, experts, adresses, lecteur) -> None:
         """Les fiches `experts` (numéros dans la classe) lues sur le SSD à ces adresses (RAM)."""
-        import ctypes
         futurs = []
         for x, adresse in zip(experts, adresses):
+            c.bourrer(adresse)
             l, e = c.couches[int(x) // self.nombre], int(x) % self.nombre
             for mat, (_, _, d) in zip(self.matrices[l], c.matrices):
                 vue = np.ctypeslib.as_array((ctypes.c_uint8 * mat.octets).from_address(int(adresse) + d))
@@ -231,7 +252,8 @@ class ExpertsDirects:
         F, c = self.F, self.classe[l]
         a = c.rang[l] * self.nombre
         places = F.reshape(F.get_rows(F.vue(c.table, 0, a, a + self.nombre), ids), (F.forme(ids)[0],))
-        return F.lire_fiches(c.source, places, c.matrices)
+        vers = self.relais if c.deborde and F.forme(places)[0] <= self.fiches_relais else None
+        return F.lire_fiches(c.source, places, c.matrices, vers=vers)
 
     def charger_relais(self, l: int) -> tuple:
         """Tous les experts de la couche l recopiés dans le relais, sans attendre ; rend leurs poids (ids = numéros

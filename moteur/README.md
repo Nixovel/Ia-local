@@ -265,6 +265,9 @@ cache froid et chaud, prompt de 2 300 jetons, mémoire) : `.venv/bin/python outi
 - `profils/` : usage des experts par modèle (préchauffage du cache au chargement) : Flash-Next, CYBER-FROST et
   Qwen4-35B-A3B (Q4_K_XL). Sur PC, ce dernier est lu tout entier par la carte (`architectures/experts_directs.py`) :
   82 à 88 jetons/s sur une RTX 5080 avec 32 Go de RAM, s'il y a ≈ 15 Go de RAM libres au chargement (sinon 25 à 36).
+  DeepSeek V4.1 Flash (IQ1_M, 231 Go avec sa table Engram) sur PC à carte NVIDIA : `architectures/deepseek41.py`,
+  profil fait par `outils/profil_f.py`. Même machine : 10,5 à 12,6 jetons/s avec ses 6 experts par mot, prompt lu à
+  ≈ 90 jetons/s (puis repris du disque), appels d'outils en ｜DSML｜ (`outils_appel/deepseek.py`).
 - `mesures/` : résultats du banc (dont la référence de Strata).
 - `docs/` : la carte du modèle et les spécifications (formats de poids, attention, blocs, MLX et SSD).
 - `tests/` : vérifications sur le vrai modèle (ignorées s'il n'est pas sur la machine).

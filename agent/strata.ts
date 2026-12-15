@@ -231,6 +231,8 @@ const capabilities = (x: ModeleMoteur) =>
 function parametres(x: ModeleMoteur): string {
   // Qwen3.8-Flash-Next : ≈ 125 milliards de paramètres (512 experts par couche, 10 utilisés par mot)
   if (/flash-next/i.test(x.id)) return '125B'
+  // DeepSeek V4.1 Flash : ≈ 552 milliards (384 experts par couche, 6 utilisés par mot), sans sa table Engram
+  if (/deepseek-v4\.1-flash/i.test(x.id)) return '552B'
   const n = `${x.identifiant ?? ''} ${x.id}`.match(/(?:^|[^a-z0-9.])(\d+(?:\.\d+)?)b(?=$|[^a-z0-9])/i)
   return n ? `${n[1]}B` : ''
 }

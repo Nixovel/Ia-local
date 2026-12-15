@@ -3,7 +3,7 @@
 # ggml.h, ggml-backend.h, ggml-alloc.h, ggml-cpu.h. Ne pas le modifier à la main : relancer le générateur. Code à nous ; seules
 # les déclarations (noms, types, valeurs des énumérations) viennent des en-têtes de ggml (MIT, moteur/ggml/LICENSE).
 """
-Liaisons ctypes vers ggml (lot S3, docs/multiplateforme.md § 11) : 267 fonctions, les énumérations (ggml_type,
+Liaisons ctypes vers ggml (lot S3, docs/multiplateforme.md § 11) : 271 fonctions, les énumérations (ggml_type,
 ggml_op…), les structures (ggml_tensor, ggml_init_params, ggml_type_traits…) et les prototypes des rappels.
 
   charger(dossier=None) -> Ggml   la bibliothèque, une par processus et par dossier. Cherchée dans LUMEN_GGML_LIB
@@ -938,6 +938,10 @@ FONCTIONS = {
     "ggml_dsv4_hc_pre": (c_void_p, [c_void_p, c_void_p, c_void_p], "ggml.h"),
     "ggml_dsv4_hc_pre_gated": (c_void_p, [c_void_p, c_void_p, c_void_p, c_float], "ggml.h"),
     "ggml_dsv4_hc_post": (c_void_p, [c_void_p, c_void_p, c_void_p, c_void_p, c_void_p], "ggml.h"),
+    "ggml_dsv4_hc_comb": (c_void_p, [c_void_p, c_void_p, c_void_p, c_void_p, c_float, c_int32], "ggml.h"),
+    "ggml_lightning_indexer": (c_void_p, [c_void_p, c_void_p, c_void_p, c_void_p, c_void_p], "ggml.h"),
+    "ggml_top_k_mask": (c_void_p, [c_void_p, c_void_p, c_void_p, c_void_p, c_void_p, c_void_p], "ggml.h"),
+    "ggml_swiglu_clamp": (c_void_p, [c_void_p, c_void_p, c_void_p, c_float], "ggml.h"),
     "ggml_argsort": (c_void_p, [c_void_p, c_void_p, c_int], "ggml.h"),
     "ggml_top_k": (c_void_p, [c_void_p, c_void_p, c_int], "ggml.h"),
     "ggml_arange": (c_void_p, [c_void_p, c_float, c_float, c_float], "ggml.h"),

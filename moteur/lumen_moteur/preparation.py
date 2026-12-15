@@ -121,6 +121,12 @@ def est_mtp(nom: str) -> bool:
     return n.startswith("mtp-") and n.endswith(".gguf")
 
 
+def est_engram(nom: str) -> bool:
+    """Table Engram de DeepSeek V4.1 (« …-Engram-IQ4_NL.gguf ») : un fichier du modèle de son dossier, pas un modèle."""
+    n = nom.lower()
+    return "engram" in n and n.endswith(".gguf")
+
+
 def contient_mot(texte: str, mot: str) -> bool:
     """`mot` est dans `texte` comme un mot entier, casse ignorée : « Q2_K » est dans « x-Q2_K.gguf » mais pas dans
     « x-Q2_K_L.gguf » ni « x-UD-Q2_K_XL.gguf » ; « F16 » n'est pas dans « mmproj-BF16.gguf »."""
@@ -200,7 +206,7 @@ def _ecrire(chemin: Path, fiche: dict) -> None:
 
 def _est_principal(nom: str) -> bool:
     """Fichier qui désigne un modèle : un GGUF, pas caché, pas un fichier de vision, pas un morceau 2..N."""
-    if not nom.endswith(".gguf") or nom.startswith(".") or est_vision(nom) or est_mtp(nom):
+    if not nom.endswith(".gguf") or nom.startswith(".") or est_vision(nom) or est_mtp(nom) or est_engram(nom):
         return False
     m = _MORCEAU.match(nom)
     return not m or int(m.group(2)) == 1

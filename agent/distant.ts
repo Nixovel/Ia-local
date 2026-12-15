@@ -14,12 +14,15 @@
  *    de cet appareil sont coupées ;
  *  - LISTE BLANCHE : seules les routes ci-dessous existent. Elles relaient vers le moteur de Lumen (/lumen/api/…, sur
  *    127.0.0.1) des requêtes reconstruites champ par champ. Tout le reste est refusé (404) : jamais /agent/* (commandes,
- *    fichiers, VPN), jamais /strata, jamais les fichiers servis par Vite, et pour le moteur ni pull, ni delete, ni
+ *    fichiers, VPN), jamais les fichiers servis par Vite, et pour le moteur ni pull, ni delete, ni
  *    bibliotheque (seule la progression des téléchargements est lue). Outils de l'assistant : le téléphone décrit ses
  *    outils au modèle (du texte, rien n'est exécuté ici : appels, rappels, itinéraires… se font SUR LE TÉLÉPHONE) ; le
  *    seul travail fait ici pour lui est la lecture du web public (recherche, page, avec les garde-fous d'agent/web.ts),
- *    qui se coupe dans les Réglages. Jamais de commande ni de VPN ; pour les fichiers, seulement les modèles de la
- *    bibliothèque que le téléphone peut faire tourner lui-même (copie en lecture seule, à la maison) ;
+ *    qui se coupe dans les Réglages. Commandes, fichiers et VPN : seulement par /v1/pc/… (agent/distant-pc.ts), pour
+ *    un appareil qui a la permission « pc » (coupée par défaut, donnée sur ce PC), chaque action acceptée d'abord sur
+ *    le téléphone et notée dans ~/.lumen/distant/actions.jsonl ; jamais /agent/* lui-même. Fichiers envoyés par le
+ *    téléphone (tout type) : rangés dans Téléchargements\Lumen, jamais exécutés. Fichiers lus : seulement les modèles
+ *    de la bibliothèque que le téléphone peut faire tourner lui-même (copie en lecture seule, à la maison) ;
  *  - limites : 60 requêtes par minute et par appareil, une réponse à la fois par appareil (la nouvelle remplace
  *    l'ancienne), 10 échecs (jeton ou code faux) par minute et par adresse → adresse bloquée 15 min, corps ≤ 32 Mo ;
  *  - journal des connexions (~/.lumen/distant/journal.jsonl) : date, adresse, appareil, route, statut, durée, modèle.
@@ -47,7 +50,9 @@
  *   POST /v1/jumeler {"code", "nom", "plateforme"}  → 200 {"jeton", "appareil": {id, nom}, "pc"}
  *   GET  /v1/etat                                   → 200 {"pc", "appareil", "adresses", "memoire", "charges"}
  *   POST /v1/oublier                                → 200 {} : l'appareil se retire lui-même (« Oublier ce PC »)
- *   GET  /lumen/api/tags                            → modèles de discussion du moteur de Lumen
+ *   GET  /lumen/api/tags                            → modèles de discussion du moteur de Lumen, puis ceux de Strata s'il est
+ *                                                     installé ici (modèles géants), nommés « lumen/strata-<id> » : chat,
+ *                                                     ps, show, generate et prechauffer les acceptent comme les autres
  *   GET  /lumen/api/ps                              → modèles chargés
  *   POST /lumen/api/chat                            → discussion en flux NDJSON (images et outils du téléphone compris) ;
  *                                                     réponse ouverte tout de suite, { lumen_attente, chargement } toutes
@@ -125,6 +130,7 @@ import { lancerTor, lireOnion, trouverTor, type Tor } from './tor'
 import { etatVeille, garderEveille } from './veille'
 import { lirePage, NOMS, rechercher } from './web'
 import { couperSynchro, etatAppareils, routeSynchroPc } from './synchro-donnees'
+import { morceauRecu, outilDistant } from './distant-pc'
 
 const DOSSIER = path.join(ETAT_DIR, 'distant')
 const F_ETAT = path.join(DOSSIER, 'etat.json')
@@ -134,6 +140,8 @@ const F_JOURNAL = path.join(DOSSIER, 'journal.jsonl')
 
 const PORT_DEFAUT = 5180
 const MAX_CORPS = 32 * 1024 * 1024
+/** Discussion d'un ordinateur jumelé : autant que son relais en envoie (agent/pc-distant.ts). */
+const MAX_CORPS_ORDINATEUR = 64 * 1024 * 1024
 const DUREE_CODE = 5 * 60_000
 /** Code d'un ordinateur, ou d'un téléphone par Tor : durée demandée ({"minutes": n}, l'appareil n'est pas toujours sous
  *  la main), plafonnée. */
@@ -165,6 +173,9 @@ type Appareil = {
   /** Permission de synchroniser les conversations, projets et fichiers joints (ordinateurs seulement). Coupée par
    *  défaut : donnée ici, ou demandée au jumelage avec le code d'un ordinateur. */
   synchro?: boolean
+  /** Permission d'agir sur cet ordinateur depuis l'appareil : commandes (PowerShell ici) et VPN de Lumen, chaque action
+   *  acceptée d'abord sur le téléphone. Coupée par défaut, donnée ici seulement (Réglages, sous le nom de l'appareil). */
+  pc?: boolean
 }
 
 const estOrdinateur = (a: Appareil) => ORDINATEURS.has(a.plateforme)
@@ -205,7 +216,7 @@ function lireEtat(): Promise<void> {
         actif: e.actif === true,
         port: Number.isInteger(e.port) && e.port! > 1023 && e.port! < 65536 ? e.port! : PORT_DEFAUT,
         appareils: Array.isArray(e.appareils)
-          ? e.appareils.filter((a) => a && typeof a.id === 'string' && /^[0-9a-f]{64}$/.test(a.jeton)).map((a) => ({ ...a, gestion: a.gestion === true, synchro: a.synchro === true }))
+          ? e.appareils.filter((a) => a && typeof a.id === 'string' && /^[0-9a-f]{64}$/.test(a.jeton)).map((a) => ({ ...a, gestion: a.gestion === true, synchro: a.synchro === true, pc: a.pc === true }))
           : [],
         internet: e.internet === true,
         regle: e.regle === true,
@@ -577,6 +588,42 @@ async function jsonDeLumen(inst: Instance, methode: string, chemin: string, corp
   return { statut: r.statusCode ?? 502, json }
 }
 
+/**
+ * Modèles de Strata (« strata/<id> », modèles géants) : montrés aux appareils jumelés sous « lumen/strata-<id> ». Le
+ * téléphone et l'ordinateur jumelé ne connaissent que « lumen/… » : ils les voient et s'en servent sans mise à jour.
+ * « identifiant » garde le vrai nom : une conversation commencée ici avec « strata/<id> » y retrouve son modèle.
+ */
+const ALIAS_STRATA = 'lumen/strata-'
+const nomsDe = (v: unknown): Obj[] => (Array.isArray(v) ? (v as Obj[]).filter((x) => x && typeof x === 'object' && typeof x.name === 'string') : [])
+
+/** Modèles de Strata (tous, ou chargés), sous leur nom distant ; vide si Strata n'est pas là ou ne répond pas. */
+async function modelesStrata(inst: Instance, quoi: 'tags' | 'ps'): Promise<Obj[]> {
+  const r = await jsonDeLumen(inst, 'GET', `/strata/api/${quoi}`).catch(() => null)
+  if (r?.statut !== 200) return []
+  return nomsDe(r.json.models)
+    .filter((x) => String(x.name).startsWith('strata/'))
+    .map((x) => ({ ...x, name: ALIAS_STRATA + String(x.name).slice(7), model: ALIAS_STRATA + String(x.name).slice(7), identifiant: x.name }))
+}
+
+/** Modèles que les appareils jumelés peuvent utiliser (tags) ou qui sont chargés (ps) : moteur de Lumen, puis Strata. */
+async function listeModeles(inst: Instance, quoi: 'tags' | 'ps'): Promise<{ statut: number; json: Obj }> {
+  const [r, strata] = await Promise.all([jsonDeLumen(inst, 'GET', `/lumen/api/${quoi}`), modelesStrata(inst, quoi)])
+  if (r.statut !== 200) return r
+  const lumen = nomsDe(r.json.models)
+  const pris = new Set(lumen.map((x) => x.name))
+  return { statut: 200, json: { ...r.json, models: [...lumen, ...strata.filter((x) => !pris.has(x.name))] } }
+}
+
+/** Moteur et vrai nom d'un modèle demandé par un appareil. Seul un modèle que Strata annonce mène à Strata. */
+async function cibleDe(inst: Instance, modele: string): Promise<{ chemin: '/lumen' | '/strata'; modele: string }> {
+  if (modele.startsWith(ALIAS_STRATA)) {
+    const vrai = `strata/${modele.slice(ALIAS_STRATA.length)}`
+    const { json } = await listeModeles(inst, 'tags')
+    if (nomsDe(json.models).some((x) => x.name === modele && x.identifiant === vrai)) return { chemin: '/strata', modele: vrai }
+  }
+  return { chemin: '/lumen', modele }
+}
+
 const MODES_REFLEXION = new Set<unknown>([true, false, 'low', 'medium', 'high'])
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
 
@@ -607,15 +654,25 @@ function nettoyerOutils(v: unknown): Obj[] | string {
   return sortie
 }
 
-/** Appels d'outils d'une réponse précédente (le téléphone les a exécutés et renvoie leurs résultats). */
-function nettoyerAppels(v: unknown): Obj[] | string {
-  if (!Array.isArray(v) || v.length > 8) return 'Appels d’outils invalides (8 au plus).'
+/**
+ * Ce qu'une discussion peut contenir. Téléphone : des messages, quelques photos, de petits appels d'outils. Ordinateur
+ * jumelé : ses modes Agent et Labo, exécutés chez lui, renvoient à chaque étape toute la séance (fichiers entiers écrits,
+ * captures d'écran, centaines d'actions) ; un refus y bloquerait la conversation pour de bon. Le tout reste borné (corps, en octets).
+ */
+type Limites = { messages: number; images: number; appels: number; arguments: number; capturesOutils: boolean; corps: number }
+const LIMITES_TELEPHONE: Limites = { messages: 500, images: 16, appels: 8, arguments: 20_000, capturesOutils: false, corps: MAX_CORPS }
+const LIMITES_ORDINATEUR: Limites = { messages: 10_000, images: 200, appels: 100, arguments: 8 * 1024 * 1024, capturesOutils: true, corps: MAX_CORPS_ORDINATEUR }
+const limitesDe = (a: Appareil) => (estOrdinateur(a) ? LIMITES_ORDINATEUR : LIMITES_TELEPHONE)
+
+/** Appels d'outils d'une réponse précédente (l'appareil les a exécutés et renvoie leurs résultats). */
+function nettoyerAppels(v: unknown, max: Limites): Obj[] | string {
+  if (!Array.isArray(v) || v.length > max.appels) return `Appels d’outils invalides (${max.appels} au plus).`
   const sortie: Obj[] = []
   for (const c of v as Obj[]) {
     const f = (c && typeof c === 'object' ? c.function : null) as Obj | null
     if (!f || typeof f !== 'object' || typeof f.name !== 'string' || !NOM_OUTIL.test(f.name)) return 'Appel d’outil invalide.'
     const args = f.arguments ?? {}
-    if ((typeof args !== 'string' && (typeof args !== 'object' || Array.isArray(args))) || tailleJson(args) > 20_000) return 'Arguments d’outil invalides.'
+    if ((typeof args !== 'string' && (typeof args !== 'object' || Array.isArray(args))) || tailleJson(args) > max.arguments) return 'Arguments d’outil invalides.'
     sortie.push({ ...(typeof c.id === 'string' && ID_APPEL.test(c.id) ? { id: c.id } : {}), function: { name: f.name, arguments: typeof args === 'string' ? args : JSON.parse(JSON.stringify(args)) } })
   }
   return sortie
@@ -686,10 +743,10 @@ function garderImage(cache: Map<string, string>, base64: string): void {
   }
 }
 
-function nettoyerDiscussion(b: Obj, cache?: Map<string, string>, manquantes: string[] = []): Obj | string {
+function nettoyerDiscussion(b: Obj, max: Limites, cache?: Map<string, string>, manquantes: string[] = []): Obj | string {
   const modele = b.model
   if (typeof modele !== 'string' || !modele.startsWith('lumen/') || modele.length > 300) return 'Modèle invalide : seuls les modèles du moteur de Lumen (lumen/…) sont permis.'
-  if (!Array.isArray(b.messages) || !b.messages.length || b.messages.length > 500) return 'Messages manquants ou trop nombreux (500 au plus).'
+  if (!Array.isArray(b.messages) || !b.messages.length || b.messages.length > max.messages) return `Messages manquants ou trop nombreux (${max.messages} au plus).`
   const messages: Obj[] = []
   let images = 0
   for (const m of b.messages as Obj[]) {
@@ -699,7 +756,7 @@ function nettoyerDiscussion(b: Obj, cache?: Map<string, string>, manquantes: str
     const sortie: Obj = { role: m.role, content: m.content }
     if (m.role === 'assistant' && typeof m.thinking === 'string' && m.thinking.length <= 400_000) sortie.thinking = m.thinking
     if (m.role === 'assistant' && m.tool_calls !== undefined) {
-      const appels = nettoyerAppels(m.tool_calls)
+      const appels = nettoyerAppels(m.tool_calls, max)
       if (typeof appels === 'string') return appels
       if (appels.length) sortie.tool_calls = appels
     }
@@ -709,7 +766,8 @@ function nettoyerDiscussion(b: Obj, cache?: Map<string, string>, manquantes: str
       if (typeof m.tool_call_id === 'string' && ID_APPEL.test(m.tool_call_id)) sortie.tool_call_id = m.tool_call_id
     }
     if (Array.isArray(m.images) && m.images.length) {
-      if (m.role !== 'user') return 'Seuls vos messages peuvent porter des images.'
+      // Résultat d'un outil de l'ordinateur jumelé : capture de son écran, de son labo ou d'une page web
+      if (m.role !== 'user' && !(m.role === 'tool' && max.capturesOutils)) return 'Seuls vos messages peuvent porter des images.'
       const liste: string[] = []
       for (const i of m.images) {
         // photo déjà envoyée : son empreinte seulement
@@ -729,7 +787,7 @@ function nettoyerDiscussion(b: Obj, cache?: Map<string, string>, manquantes: str
     }
     messages.push(sortie)
   }
-  if (images > 16) return 'Trop d’images dans la discussion (16 au plus).'
+  if (images > max.images) return `Trop d’images dans la discussion (${max.images} au plus).`
   const outils = b.tools === undefined ? [] : nettoyerOutils(b.tools)
   if (typeof outils === 'string') return outils
   const options: Obj = {}
@@ -917,7 +975,7 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
       await ecrireEtat()
       ligne.appareil = a.id
       ligne.nom = a.nom
-      return envoyer(res, 200, { jeton, appareil: { id: a.id, nom: a.nom }, pc: nomDuPc(), permissions: { gestion: false, synchro } })
+      return envoyer(res, 200, { jeton, appareil: { id: a.id, nom: a.nom }, pc: nomDuPc(), permissions: { gestion: false, synchro, pc: false } })
     }
 
     // ---- tout le reste : jeton d'un appareil jumelé
@@ -930,7 +988,9 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
     }
     ligne.appareil = appareil.id
     ligne.nom = appareil.nom
-    if (depasse(appareil.id, estOrdinateur(appareil) ? REQUETES_PAR_MINUTE_ORDINATEUR : REQUETES_PAR_MINUTE))
+    // Fichiers du téléphone : des centaines de morceaux à la suite, comptés à part (plafond plus large)
+    const envoiFichier = route === '/v1/pc/fichier'
+    if (depasse(envoiFichier ? `${appareil.id}:fichiers` : appareil.id, envoiFichier ? 1200 : estOrdinateur(appareil) ? REQUETES_PAR_MINUTE_ORDINATEUR : REQUETES_PAR_MINUTE))
       return envoyer(res, 429, { error: 'Trop de requêtes : patientez une minute.' }, { 'Retry-After': '60' })
     noterVu(appareil, ip)
     let actives = inst.actives.get(appareil.id)
@@ -940,7 +1000,7 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
     res.on('close', () => miennes.delete(res))
 
     if (route === '/v1/etat' && methode === 'GET') {
-      const [ps, reglages, mat] = await Promise.all([jsonDeLumen(inst, 'GET', '/lumen/api/ps'), jsonDeLumen(inst, 'GET', '/lumen/api/reglages'), materiel()])
+      const [ps, reglages, mat] = await Promise.all([listeModeles(inst, 'ps'), jsonDeLumen(inst, 'GET', '/lumen/api/reglages'), materiel()])
       const charges = Array.isArray(ps.json.models)
         ? (ps.json.models as Obj[]).map((x) => ({ name: x.name, size: x.size, size_vram: x.size_vram, expires_at: x.expires_at, context_length: x.context_length, attente: x.lumen_attente ?? 0 }))
         : []
@@ -955,7 +1015,10 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
         // mémoire et carte graphique de cet ordinateur (octets), pour l'ordinateur jumelé qui s'en sert comme serveur
         materiel: mat,
         // ce que cet appareil peut faire en plus de discuter et de changer de modèle (donné sur cet ordinateur seulement)
-        permissions: { gestion: appareil.gestion === true, synchro: estOrdinateur(appareil) && appareil.synchro === true },
+        // pc : agir sur cet ordinateur (outils de l'agent, VPN) ; fichiers : il reçoit les fichiers du téléphone
+        permissions: { gestion: appareil.gestion === true, synchro: estOrdinateur(appareil) && appareil.synchro === true, pc: appareil.pc === true, fichiers: true },
+        // pour que l'assistant du téléphone écrive des commandes et des chemins de CE système (seulement avec « pc »)
+        ...(appareil.pc === true ? { systeme: { plateforme: process.platform, shell: process.platform === 'win32' ? 'PowerShell' : process.platform === 'darwin' ? 'zsh' : 'bash', dossier: os.homedir() } } : {}),
         web: etat.web,
         // le téléphone peut n'envoyer qu'une fois chaque photo (puis « ref:<empreinte> ») et demander le préchauffage
         images_ref: true,
@@ -976,7 +1039,7 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
     }
 
     if (route === '/lumen/api/tags' && methode === 'GET') {
-      const r = await jsonDeLumen(inst, 'GET', '/lumen/api/tags')
+      const r = await listeModeles(inst, 'tags')
       const modeles = Array.isArray(r.json.models)
         ? (r.json.models as Obj[]).map((x) => ({
             name: x.name,
@@ -998,7 +1061,7 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
     }
 
     if (route === '/lumen/api/ps' && methode === 'GET') {
-      const r = await jsonDeLumen(inst, 'GET', '/lumen/api/ps')
+      const r = await listeModeles(inst, 'ps')
       const modeles = Array.isArray(r.json.models)
         ? (r.json.models as Obj[]).map((x) => ({ name: x.name, model: x.model, size: x.size, size_vram: x.size_vram, expires_at: x.expires_at, context_length: x.context_length, details: x.details, lumen_attente: x.lumen_attente ?? 0 }))
         : []
@@ -1010,7 +1073,8 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
       const b = await lireCorps(req, 4096)
       const modele = modeleLumen(b.model)
       if (!modele) return envoyer(res, 400, { error: ERREUR_MODELE })
-      const r = await jsonDeLumen(inst, 'POST', '/lumen/api/show', { model: modele })
+      const cible = await cibleDe(inst, modele)
+      const r = await jsonDeLumen(inst, 'POST', `${cible.chemin}/api/show`, { model: cible.modele })
       if (r.statut !== 200) return envoyer(res, r.statut, { error: String(r.json.error ?? `Erreur ${r.statut} du moteur de Lumen.`) })
       const j = r.json
       return envoyer(res, 200, {
@@ -1036,11 +1100,12 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
       ligne.modele = modele
       const decharger = b.keep_alive === 0 || b.keep_alive === '0'
       if (!decharger) {
-        const tags = await jsonDeLumen(inst, 'GET', '/lumen/api/tags')
+        const tags = await listeModeles(inst, 'tags')
         if (!(Array.isArray(tags.json.models) ? (tags.json.models as Obj[]) : []).some((x) => x.name === modele)) return envoyer(res, 404, { error: 'Modèle inconnu de Lumen sur cet ordinateur.' })
       }
       const garde = decharger ? 0 : gardeDistante(b.keep_alive)
-      const r = await jsonDeLumen(inst, 'POST', '/lumen/api/generate', { model: modele, ...(garde !== undefined ? { keep_alive: garde } : {}) })
+      const cible = await cibleDe(inst, modele)
+      const r = await jsonDeLumen(inst, 'POST', `${cible.chemin}/api/generate`, { model: cible.modele, ...(garde !== undefined ? { keep_alive: garde } : {}) })
       if (r.statut !== 200) return envoyer(res, r.statut, { error: String(r.json.error ?? `Erreur ${r.statut} du moteur de Lumen.`) })
       return envoyer(res, 200, { model: modele, created_at: new Date().toISOString(), response: '', done: true, done_reason: decharger ? 'unload' : 'load' })
     }
@@ -1053,6 +1118,7 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
         const modele = modeleLumen(b.model)
         if (!modele) return envoyer(res, 400, { error: ERREUR_MODELE })
         ligne.modele = modele
+        if ((await cibleDe(inst, modele)).chemin === '/strata') return envoyer(res, 400, { error: 'Ce modèle se gère avec Strata, sur l’ordinateur lui-même.' })
         const r = await jsonDeLumen(inst, 'DELETE', '/lumen/api/delete', { model: modele })
         return envoyer(res, r.statut, r.statut === 200 ? {} : { error: String(r.json.error ?? `Erreur ${r.statut} du moteur de Lumen.`) })
       }
@@ -1086,18 +1152,19 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
       const modele = typeof b.model === 'string' ? b.model.slice(0, 200) : ''
       if (!modele) return envoyer(res, 400, { error: 'Modèle manquant.' })
       ligne.modele = modele
-      const [tags, ps] = await Promise.all([jsonDeLumen(inst, 'GET', '/lumen/api/tags'), jsonDeLumen(inst, 'GET', '/lumen/api/ps')])
+      const [tags, ps] = await Promise.all([listeModeles(inst, 'tags'), listeModeles(inst, 'ps')])
       const noms = (Array.isArray(tags.json.models) ? (tags.json.models as Obj[]) : []).map((x) => x.name)
       if (!noms.includes(modele)) return envoyer(res, 404, { error: 'Modèle inconnu de Lumen sur cet ordinateur.' })
       const dejaCharge = (Array.isArray(ps.json.models) ? (ps.json.models as Obj[]) : []).some((x) => x.name === modele)
       const consignes = (Array.isArray(b.messages) ? (b.messages as Obj[]) : []).filter((m) => m?.role === 'system').slice(0, 2)
-      const essai = nettoyerDiscussion({ model: modele, messages: [...consignes, { role: 'user', content: '.' }], tools: b.tools, think: b.think })
+      const essai = nettoyerDiscussion({ model: modele, messages: [...consignes, { role: 'user', content: '.' }], tools: b.tools, think: b.think }, limitesDe(appareil))
       if (typeof essai === 'string') return envoyer(res, 400, { error: essai })
+      const cible = await cibleDe(inst, modele)
       // un seul préchauffage à la fois par modèle et par consignes
       const cle = `${modele}\n${createHash('sha256').update(JSON.stringify([essai.messages, essai.tools ?? null, essai.think ?? null])).digest('hex')}`
       if (!PRECHAUFFAGES.has(cle)) {
         PRECHAUFFAGES.add(cle)
-        void jsonDeLumen(inst, 'POST', '/lumen/api/chat', { ...essai, stream: false, keep_alive: '30m', options: { num_predict: 1 } })
+        void jsonDeLumen(inst, 'POST', `${cible.chemin}/api/chat`, { ...essai, model: cible.modele, stream: false, keep_alive: '30m', options: { num_predict: 1 } })
           .catch(() => undefined)
           .finally(() => PRECHAUFFAGES.delete(cle))
       }
@@ -1139,7 +1206,7 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
 
     if (route === '/lumen/api/chat' && methode === 'POST') {
       const manquantes: string[] = []
-      const corps = nettoyerDiscussion(await lireCorps(req), imagesDe(appareil.id), manquantes)
+      const corps = nettoyerDiscussion(await lireCorps(req, limitesDe(appareil).corps), limitesDe(appareil), imagesDe(appareil.id), manquantes)
       if (typeof corps === 'string') return envoyer(res, 400, { error: corps })
       if (manquantes.length) return envoyer(res, 409, { error: 'Photos à renvoyer (oubliées par l’ordinateur).', manquantes })
       ligne.modele = String(corps.model)
@@ -1163,7 +1230,7 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
         attente = null
       }
       res.on('close', arreterAttente)
-      void jsonDeLumen(inst, 'GET', '/lumen/api/ps')
+      void listeModeles(inst, 'ps')
         .then((ps) => {
           const charges = Array.isArray(ps.json.models) ? (ps.json.models as Obj[]).map((x) => x.name) : []
           chargement = !charges.includes(corps.model)
@@ -1172,7 +1239,8 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
         .catch(() => undefined)
       let amont: IncomingMessage
       try {
-        amont = await versLumen(inst, 'POST', '/lumen/api/chat', corps)
+        const cible = await cibleDe(inst, String(corps.model))
+        amont = await versLumen(inst, 'POST', `${cible.chemin}/api/chat`, { ...corps, model: cible.modele })
       } catch (e) {
         arreterAttente()
         const code = (e as { code?: string }).code
@@ -1252,6 +1320,16 @@ async function routeTelephone(inst: Instance, req: IncomingMessage, res: ServerR
       flux.on('error', () => res.destroy())
       flux.pipe(res)
       return
+    }
+
+    // ---- le téléphone agit sur ce PC (agent/distant-pc.ts) : outils de l'agent et VPN avec la permission « pc »
+    // (refus sinon, là-bas) ; fichiers du téléphone reçus pour tout appareil jumelé
+    if (route === '/v1/pc/outil' || envoiFichier) {
+      if (req.method !== 'POST') return envoyer(res, 405, { error: 'POST attendu' })
+      const b = await lireCorps(req)
+      const qui = { id: appareil.id, nom: appareil.nom, pc: appareil.pc === true, ip }
+      const r = envoiFichier ? await morceauRecu(qui, b) : await outilDistant(qui, b)
+      return envoyer(res, r.statut, r.donnees)
     }
 
     // ---- synchronisation des conversations, projets et fichiers joints : un ordinateur qui en a la permission
@@ -1509,6 +1587,7 @@ async function vueEtat(inst: Instance) {
       ordinateur: estOrdinateur(a),
       gestion: a.gestion === true,
       synchro: estOrdinateur(a) && a.synchro === true,
+      pc: a.pc === true,
       // synchronisation avec cet ordinateur : dernière, éléments reçus et envoyés, erreur, en attente de changements
       ...(synchros[a.id] ? { synchroEtat: synchros[a.id] } : {}),
       cree: a.cree,
@@ -1649,7 +1728,13 @@ async function routeReglages(inst: Instance, req: Connect.IncomingMessage, res: 
         if (!a.synchro) couperSynchro(a.id)
         return envoyer(res, 200, await vueEtat(inst))
       }
-      if (typeof b.gestion !== 'boolean') return envoyer(res, 400, { error: 'Permission attendue : {"id", "gestion": true|false} ou {"id", "synchro": true|false}.' })
+      // Agir sur ce PC depuis l'appareil (outils de l'agent, VPN) : téléphones comme ordinateurs, coupée par défaut
+      if (typeof b.pc === 'boolean') {
+        a.pc = b.pc
+        await ecrireEtat()
+        return envoyer(res, 200, await vueEtat(inst))
+      }
+      if (typeof b.gestion !== 'boolean') return envoyer(res, 400, { error: 'Permission attendue : {"id", "gestion" | "synchro" | "pc": true|false}.' })
       a.gestion = b.gestion
       await ecrireEtat()
       // Retirée : ses téléchargements en cours s'arrêtent tout de suite (ils reprendront si on la lui redonne)

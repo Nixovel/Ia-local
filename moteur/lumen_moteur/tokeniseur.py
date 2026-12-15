@@ -62,6 +62,7 @@ REGISTRE: dict[tuple[str, str | None], str] = {
     ("gpt2", "dbrx"): "lumen_moteur.tokeniseurs.dbrx:Dbrx",                        # A7 : Phi-4 14B
     ("gpt2", "deepseek-llm"): "lumen_moteur.tokeniseurs.deepseek:DeepseekLlm",     # A7 : DeepSeek V2, V2.5
     ("gpt2", "deepseek-v3"): "lumen_moteur.tokeniseurs.deepseek:DeepseekV3",       # A7 : DeepSeek V3, R1
+    ("gpt2", "joyai-llm"): "lumen_moteur.tokeniseurs.deepseek:DeepseekV3",         # DeepSeek V4 (mêmes règles)
     ("llama", "default"): "lumen_moteur.tokeniseurs.spm:Spm",                      # A7 : SentencePiece (Phi-3…)
     ("gemma4", None): "lumen_moteur.tokeniseurs.gemma4:Gemma4",
     ("bert", None): "lumen_moteur.tokeniseurs.bert:Bert",

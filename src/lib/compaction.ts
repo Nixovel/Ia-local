@@ -163,6 +163,12 @@ export function ligneCompacte(t: ToolCall, sortie: string): string {
       return commande(a.command, ` dans le labo ${enLigne(a.lab, 20)}`)
     case 'android_adb':
       return commande(`adb ${texte(a.args)}`)
+    case 'phone_run':
+      return commande(a.command, ' sur le téléphone')
+    case 'phone_screen':
+      return `[écran du téléphone vu, ${omises} ; il a pu changer depuis, rappelle phone_screen si besoin]`
+    case 'phone_file':
+      return `[fichier du téléphone (${enLigne(a.action, 20)}) : ${enLigne(a.path)}, ${omises} ; relis-le si besoin]`
     case 'applescript':
       return `[résultat de l'AppleScript : ${t.status === 'error' ? 'échec, corrigé plus loin' : 'réussi'}, ${omises}]`
     case 'run_python':

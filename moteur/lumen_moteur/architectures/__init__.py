@@ -46,6 +46,7 @@ MODULES: dict[str, str] = {
     "nomic-bert": "nomic_bert",                                       # E1
     "phi3": "phi3", "mistral3": "mistral3", "deepseek2": "deepseek2",  # A7
     "gpt-oss": "gptoss", "gptoss": "gptoss",                          # A7 (« gptoss » : conversion d'Ollama)
+    "deepseek41": "deepseek41",                                       # DeepSeek V4.1 (calcul ggml seulement)
 }
 
 
@@ -197,6 +198,10 @@ class Architecture(abc.ABC):
     contexte_extensible: bool = False         # True : ses caches grandissent à la demande (rien n'est pré-alloué
                                               # d'après Plan.contexte) ; sur un Mac (MLX), __main__ peut alors lui
                                               # donner le contexte que permet la mémoire (contexte.py, --contexte auto).
+    contexte_defaut_auto: int | None = None   # contexte de « --contexte auto » pour une archi NON extensible (caches
+                                              # pré-alloués) qui tient bien plus que CONTEXTE_DEFAUT pour peu de
+                                              # mémoire (deepseek41). None : CONTEXTE_DEFAUT. Borné au context_length
+                                              # du modèle ; LUMEN_CONTEXTE=<n> (--contexte <n>) passe devant.
                                               # qwen4exp et qwen35 ; les autres gardent 32 768 (gemma4 pré-alloue)
     octets_instantanes: int | None = None     # budget des instantanés de conversation en octets (generateur.py),
                                               # donné par __main__ avec le contexte ; None : pas de budget

@@ -117,7 +117,7 @@ EMBEDDINGS = ("nomic-bert",)
 # du même modèle fait 86/96, mais llama.cpp y diffère de lui-même de 0,1 à 0,18 en moyenne et jusqu'à 0,53 dès le
 # premier jeton : trop quantifié pour juger, d'où la mesure sur le Q4_K_M.
 ARCHITECTURES_GGML = ("llama", "qwen2", "qwen35", "gemma4", "inkling2_loop", "qwen3", "gemma3", "mistral3", "gpt-oss",
-                      "phi3", "qwen3moe", "deepseek2")
+                      "phi3", "qwen3moe", "deepseek2", "deepseek41")
 # phi3 ajoutée sur PC le 27/11/2026 (décision du coordinateur) : Phi-4-mini juste (94/96) ; l'unique écart de Phi-3.5-mini
 # (0,35) tombe dans la variation de llama.cpp lui-même (jusqu'à 0,53 selon le réarrangement des poids), et sans
 # réarrangement nos sorties sont celles de llama.cpp (91/96, 0,015). Sur Mac, elle attend : deux vrais écarts sur la puce.
@@ -333,7 +333,7 @@ _LECTEURS_F = {"llama": _lecteur_f("llama", "lire_hyper"), "qwen2": _lecteur_f("
                "gemma3": _lecteur_f("gemma3", "lire_hyper"),
                "phi3": _lecteur_f("phi3", "lire_config"), "mistral3": _lecteur_f("mistral3", "lire_config"),
                "gpt-oss": _lecteur_f("gptoss", "Config"), "gptoss": _lecteur_f("gptoss", "Config"),
-               "deepseek2": _lecteur_f("deepseek2", "Config")}
+               "deepseek2": _lecteur_f("deepseek2", "Config"), "deepseek41": _lecteur_f("deepseek41", "diagnostic")}
 
 
 def _diagnostic_f(g: Gguf, arch: str) -> str | None:
@@ -399,6 +399,12 @@ def _entete(chemin: Path) -> dict:
         except Exception as e:                                   # en-tête inattendu : on le dit, sans planter
             raison = f"en-tête inattendu ({type(e).__name__} : {e})"
         entree["pris_en_charge"], entree["raison"] = raison is None, raison
+        if arch == "deepseek41":                                 # sa table Engram, dans un fichier à part, en fait partie
+            from .architectures.deepseek41 import fichier_engram
+            table = fichier_engram(g)
+            if table is not None:
+                entree["fichiers"].append(str(table))
+                entree["taille"] += table.stat().st_size
     finally:
         g.fermer()
     return entree
@@ -507,7 +513,7 @@ def _lister_dossier(dossier: Path, noms: list[str], vus: set) -> list[dict]:
     mtps = [(dossier / n).absolute() for n in ggufs if prep.est_mtp(n)]       # têtes MTP : annexes, comme la vision
     trouves: list[tuple[Path, dict]] = []
     for n in ggufs:
-        if prep.est_vision(n) or prep.est_mtp(n):
+        if prep.est_vision(n) or prep.est_mtp(n) or prep.est_engram(n):
             continue
         p = (dossier / n).absolute()
         if p.resolve() in vus:

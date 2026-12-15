@@ -1150,6 +1150,7 @@ class Moteur:
         self.travailleur.start()
         self.trace_courante = 0
         self._effets_trace: list | None = None
+        self._arrets_trace: list | None = None      # (nœuds, fonction) de la fonction en cours de traçage (arret)
         self._traces = itertools.count(1)
         # Réarrangement des poids (tampon « CPU_REPACK » de ggml) : voir rearranger()
         self.type_rearrange = self._tampon_rearrange()
@@ -1633,6 +1634,13 @@ class Moteur:
         if statut != L.GGML_STATUS_SUCCESS:
             raise ErreurCalcul(f"ggml_backend_sched_graph_compute : {L.ggml_status(statut).name}")
 
+    def arret(self, noeuds: Sequence[Noeud], fonction: Callable) -> None:
+        """Pendant le traçage d'une fonction rejouable : le calcul s'arrêtera une fois ces nœuds calculés, donnera le
+        premier à `fonction` (tableau NumPy, valable pendant l'appel), puis continuera. Voir Etapes."""
+        if self._arrets_trace is None or self.be_carte is None:
+            raise ErreurCalcul("arret : seulement dans une fonction rejouable, avec une carte")
+        self._arrets_trace.append((tuple(noeuds), fonction))
+
     def synchroniser(self) -> None:
         """Attend la fin de tous les calculs lancés."""
         t = self.travailleur.dernier
@@ -1702,7 +1710,7 @@ class Trace:
         self.sched = None
         self.args: list[int] = []                 # tenseur feuille de chaque argument (0 : argument inutilisé)
         self.dependants: dict[int, list] = {}      # feuille rebranchable → [(struct, view_offs)]
-        self.adresses: dict[int, int] = {}         # feuille rebranchable → adresse courante
+        self.adresses: dict[int, tuple] = {}       # feuille rebranchable → (adresse, tampon, extra) courants
         self.sorties: list[tuple] = []             # comment rendre chaque sortie
         self.squelette_sortie = None
         self.constantes_sortie: list = []
@@ -1712,15 +1720,167 @@ class Trace:
         self.n_noeuds = 0
         self.appels = 0                            # appels de ce graphe (les deux premiers : tracé, puis CUDA graph)
         self.lot = False                           # lit un lot de jetons : fils de lecture (Moteur.est_un_lot)
+        self.casse = False                         # un calcul de ce graphe a échoué : retracé au prochain appel
+        self.arrets: list[tuple] = []              # (tenseurs ggml, fonction) : voir Etapes
+        self.etapes: Etapes | None = None
 
     def liberer(self):
         G = self.m.G
+        self.etapes = None
         if self.sched:
             G.ggml_backend_sched_free(self.sched)
             self.sched = None
         if self.ctx:
             G.ggml_free(self.ctx)
             self.ctx = None
+
+
+class _Ensemble(ctypes.Structure):
+    _fields_ = [("size", ctypes.c_size_t), ("used", ctypes.c_void_p), ("keys", ctypes.c_void_p)]
+
+
+class _Graphe(ctypes.Structure):
+    """ggml_cgraph, d'un en-tête privé de ggml (ggml-impl.h) : Etapes vérifie ces champs sur un graphe connu avant de s'en
+    servir."""
+    _fields_ = [("size", ctypes.c_int), ("n_nodes", ctypes.c_int), ("n_leafs", ctypes.c_int), ("nodes", ctypes.c_void_p),
+                ("grads", ctypes.c_void_p), ("grad_accs", ctypes.c_void_p), ("leafs", ctypes.c_void_p),
+                ("use_counts", ctypes.c_void_p), ("visited_hash_set", _Ensemble), ("order", ctypes.c_int),
+                ("uid", ctypes.c_uint64)]
+
+
+class Etapes:
+    """
+    Un graphe rejoué qui s'arrête en chemin (Moteur.arret) : la carte calcule jusqu'à l'arrêt, le Python lit un résultat
+    et prépare la suite (experts à lire sur le SSD : architectures/experts_etages.py), puis la carte reprend.
+
+    Un rappel hôte (F.rappel_hote) fait la même chose par l'ordonnanceur de ggml, mais chaque aller-retour y réveille
+    tous les fils du processeur. Ici le graphe entier est alloué par l'ordonnanceur, une fois, puis ses nœuds sont donnés
+    au backend de la carte par tranches (des ggml_cgraph sans rien à eux, comme ggml_graph_view), depuis le seul fil de
+    calcul. Un arrêt coûte ≈ 15 µs (RTX 5080, 13/12/2026) : lancement, copie du résultat, attente.
+
+    Chaque tranche porte un numéro à elle (uid) : ggml-cuda reconnaît son CUDA graph sans en comparer les nœuds. Les
+    adresses des tenseurs de la carte ne changent jamais d'un appel à l'autre (voir Rejouable.__call__).
+
+    Conditions, vérifiées ici : tout se calcule sur la carte, sauf ce qui ne lit que la RAM (plongement du jeton, quand sa
+    table y reste) et les copies des sorties vers la RAM.
+    """
+    _uids = itertools.count(1 << 62)            # loin des numéros que ggml donne à ses propres graphes
+    SANS_CALCUL = {L.GGML_OP_NONE, L.GGML_OP_RESHAPE, L.GGML_OP_VIEW, L.GGML_OP_PERMUTE, L.GGML_OP_TRANSPOSE}
+
+    @staticmethod
+    def sources(G, gf: int) -> dict[int, tuple]:
+        """Les sources de chaque nœud, avant que l'ordonnanceur ne les remplace par des copies sur la carte."""
+        return {t: tuple(struct(t).src) for t in (G.ggml_graph_node(gf, i) for i in range(G.ggml_graph_n_nodes(gf)))}
+
+    def __init__(self, m: Moteur, trace: Trace, sources: dict[int, tuple]):
+        G, gf = m.G, trace.gf
+        self.m = m
+        n = G.ggml_graph_n_nodes(gf)
+        noeuds = [G.ggml_graph_node(gf, i) for i in range(n)]
+        g = _Graphe.from_address(gf)
+        tableau = (ctypes.c_void_p * n).from_address(g.nodes) if g.n_nodes == n and g.nodes else ()
+        if g.size != G.ggml_graph_size(gf) or list(tableau) != noeuds or not g.visited_hash_set.size:
+            raise ErreurCalcul("étapes : ggml_cgraph n'a pas la forme attendue")
+        rang = {t: i for i, t in enumerate(noeuds)}
+        arrets = sorted((max(rang[t] for t in ts), ts[0], f) for ts, f in trace.arrets)
+        # ("entrees", [(copie sur la carte, struct de la source en RAM, octets)]) ; ("calcul", graphe de la carte) ;
+        # ("processeur", graphe) ; ("arret", tenseur, vue, fonction) ; ("sortie", tenseur, struct de la copie, octets)
+        self.actions: list[tuple] = []
+        self._graphes, vues, entrees = [], set(), []
+        debut, genre = 0, None
+
+        def couper(fin: int) -> None:
+            nonlocal debut, genre, entrees
+            if genre is not None:
+                if entrees:
+                    self.actions.append(("entrees", entrees))
+                    entrees = []
+                v = _Graphe(size=0, n_nodes=fin - debut, n_leafs=0, nodes=g.nodes + 8 * debut,
+                                  use_counts=g.use_counts, visited_hash_set=g.visited_hash_set, order=g.order,
+                                  uid=next(self._uids))
+                self._graphes.append(v)
+                self.actions.append((genre, ctypes.addressof(v)))
+            debut, genre = fin, None
+
+        for i, t in enumerate(noeuds):
+            s = struct(t)
+            if s.op not in self.SANS_CALCUL:
+                if G.ggml_backend_sched_get_tensor_backend(trace.sched, t) == m.be_carte:
+                    if genre == "processeur":
+                        couper(i)
+                    genre = "calcul"
+                    for a, b in zip(sources[t], s.src):
+                        if a != b and b not in vues:
+                            vues.add(b)
+                            if self._carte(a) or not self._carte(b):
+                                raise ErreurCalcul("étapes : copie inattendue entre la carte et la RAM")
+                            entrees.append((b, struct(a), G.ggml_nbytes(a)))
+                elif not any(self._carte(a) for a in sources[t] if a):
+                    if genre == "calcul":
+                        couper(i)
+                    genre = "processeur"
+                else:
+                    a = sources[t][0]
+                    if (s.op != L.GGML_OP_CPY or not self._carte(a) or struct(a).type != s.type
+                            or G.ggml_nbytes(a) != G.ggml_nbytes(t) or not G.ggml_is_contiguous(a)
+                            or not G.ggml_is_contiguous(t)):
+                        raise ErreurCalcul(f"étapes : {G.ggml_op_desc(t).decode()} se calcule sur le processeur")
+                    couper(i)
+                    debut = i + 1
+                    self.actions.append(("sortie", a, s, G.ggml_nbytes(a)))
+            while arrets and arrets[0][0] == i:
+                _, lu, fonction = arrets.pop(0)
+                couper(i + 1)
+                self.actions.append(("arret", lu, self._tampon(lu), fonction))
+        couper(n)
+
+    def _carte(self, t: int) -> bool:
+        s = struct(t)
+        tampon = struct(s.view_src).buffer if s.view_src else s.buffer
+        return bool(tampon) and self.m.est_sur_carte(tampon)
+
+    def _tampon(self, t: int) -> np.ndarray:
+        """Un tableau en RAM épinglée (copie sans détour) pour lire le tenseur t de la carte."""
+        s, G = struct(t), self.m.G
+        if not self._carte(t) or not G.ggml_is_contiguous(t) or s.type not in (L.GGML_TYPE_I32, L.GGML_TYPE_F32):
+            raise ErreurCalcul("étapes : un arrêt lit un tenseur i32 ou f32 contigu de la carte")
+        octets = int(G.ggml_nbytes(t))
+        S = Stockage(self.m.reserve, octets, type_tampon=G.ggml_backend_dev_host_buffer_type(self.m.dev_carte))
+        self._graphes.append(S)                     # gardé vivant
+        forme = tuple(d for d in reversed(tuple(s.ne)))
+        while len(forme) > 1 and forme[0] == 1:
+            forme = forme[1:]
+        return S.vue_hote(0, octets).view(np.int32 if s.type == L.GGML_TYPE_I32 else np.float32).reshape(forme)
+
+    def calculer(self) -> None:
+        """Dans le fil de calcul. Une erreur d'une `fonction` remonte telle quelle (le graphe sera retracé)."""
+        G, be = self.m.G, self.m.be_carte
+        try:
+            for action in self.actions:
+                genre = action[0]
+                if genre == "calcul":
+                    statut = G.ggml_backend_graph_compute_async(be, action[1])
+                    if statut != L.GGML_STATUS_SUCCESS:
+                        raise ErreurCalcul(f"étapes : calcul {L.ggml_status(statut).name}")
+                elif genre == "entrees":
+                    for copie, source, octets in action[1]:
+                        G.ggml_backend_tensor_set_async(be, copie, source.data, 0, octets)
+                elif genre == "processeur":
+                    self.m._fils_du_graphe(False)
+                    statut = G.ggml_backend_graph_compute(self.m.be, action[1])
+                    if statut != L.GGML_STATUS_SUCCESS:
+                        raise ErreurCalcul(f"étapes : calcul {L.ggml_status(statut).name}")
+                elif genre == "arret":
+                    _, t, vue, fonction = action
+                    G.ggml_backend_tensor_get_async(be, t, vue.ctypes.data, 0, vue.nbytes)
+                    G.ggml_backend_synchronize(be)
+                    fonction(vue)
+                else:
+                    _, t, sortie, octets = action
+                    G.ggml_backend_tensor_get_async(be, t, sortie.data, 0, octets)
+                    G.ggml_backend_synchronize(be)
+        finally:
+            G.ggml_backend_synchronize(be)
 
 
 class Rejouable:
@@ -1752,6 +1912,15 @@ class Rejouable:
         else:
             sig = (squelette, tuple(constantes), tuple((n.type, n.ne, n.nb) for n in feuilles))
         trace = self.traces.pop(sig, None)
+        if trace is not None and trace.casse:
+            # un calcul de ce graphe a échoué (rebranchement ou allocation à moitié faits) : on ne le rejoue plus, on le
+            # retrace ; sans cela chaque requête suivante échouait à son tour, jusqu'au redémarrage du moteur
+            self.m.synchroniser()
+            try:
+                trace.liberer()
+            except Exception:                                # noqa: BLE001 (état de ggml incertain après l'échec)
+                pass
+            trace = None
         if trace is None:
             trace = self._tracer(squelette, constantes, feuilles)
             if len(self.traces) >= TRACES_MAX:               # la plus ancienne (un palier de cache dépassé…) part
@@ -1803,21 +1972,21 @@ class Rejouable:
         # reconstruire() refait la structure des arguments (les Poids redeviennent des PoidsGgml)
         args_feuilles = list(reversed([Tenseur(p) for p in places]))
         m.trace_courante = ident
-        effets_avant = []
+        effets_avant, arrets = [], []
         try:
             args = reconstruire(squelette, args_feuilles, list(reversed(constantes)))
-            m._effets_trace = effets_avant
+            m._effets_trace, m._arrets_trace = effets_avant, arrets
             sortie = self.fonction(*args)
         finally:
             m.trace_courante = 0
-            m._effets_trace = None
+            m._effets_trace = m._arrets_trace = None
         sorties: list[Noeud] = []
         consts_s: list = []
         trace = Trace(m)
         trace.squelette_sortie = aplatir(sortie, sorties, consts_s)
         trace.constantes_sortie = consts_s
         effets = [n for n in effets_avant if n.en_attente]
-        racines = [n for n in sorties if n.en_attente] + effets
+        racines = [n for n in sorties if n.en_attente] + effets + [n for ns, _ in arrets for n in ns]
         # nœuds en attente venus d'ailleurs que la trace : calculés d'abord, puis constantes du graphe
         graphe, externes = m.sous_graphe(racines, ident)
         if externes:
@@ -1831,6 +2000,11 @@ class Rejouable:
                     b.racines.append(t)
             trace.args = [b.base_args.get(i, 0) for i in range(len(places))]
             ordre = {b.t[id(n)]: n.ordre for n in graphe if n.effet or n.groupe}
+            for ns, fonction in arrets:         # leurs nœuds sont développés à leur rang : rien de ce qui suit dans la
+                for n in ns:                    # fonction (et qui dépend de ce que l'arrêt prépare) ne passe avant eux
+                    b.racines.append(b.t[id(n)])
+                    ordre[b.t[id(n)]] = max(x.ordre for x in ns)
+                trace.arrets.append((tuple(b.t[id(n)] for n in ns), fonction))
             for n in sorties:
                 avant = len(b.racines)
                 trace.sorties.append(self._plan_sortie(b, trace, n, places))
@@ -1888,7 +2062,11 @@ class Rejouable:
         if attente:
             m.calculer(attente, attendre=False)
         G = m.G
-        # trace.adresses : adresses telles que les laisseront les calculs DÉJÀ soumis (file FIFO), tenue ici
+        # trace.adresses : adresses telles que les laisseront les calculs DÉJÀ soumis (file FIFO), tenue ici.
+        # Le TAMPON compte autant que l'adresse : un bloc rendu quand la réserve est pleine est libéré, et un bloc neuf
+        # peut retomber à la même adresse avec un autre tampon ggml ; la feuille gardait alors l'ancien tampon, déjà
+        # libéré, que ggml lisait (« access violation reading 0xFFFFFFFFFFFFFFFF », réponses coupées). Rebrancher le
+        # seul tampon ne touche pas à data : un CUDA graph capturé reste valable.
         liens: list[tuple[int, int, int, int]] = []     # (feuille, adresse, tampon, extra)
         garde: list = [trace]
         for a, n in zip(trace.args, feuilles):
@@ -1897,9 +2075,10 @@ class Rejouable:
             S = n.stockage
             garde.append(S)
             adresse = S.adresse + n.decalage
-            if trace.adresses.get(a) != adresse:
+            cle = (adresse, S.tampon, S.extra)
+            if trace.adresses.get(a) != cle:
                 liens.append((a, adresse, S.tampon, S.extra))
-                trace.adresses[a] = adresse
+                trace.adresses[a] = cle
         sorties_n: list = []
         nouveaux: list[tuple[Stockage, int]] = []
         for s in trace.sorties:
@@ -1925,18 +2104,29 @@ class Rejouable:
                     raise ErreurCalcul("rejouable : plus de place sur la carte pour une sortie du graphe")
                 garde.append(S)
                 nouveaux.append((S, d))
-                if trace.adresses.get(d) != S.adresse:
+                cle = (S.adresse, S.tampon, 0)
+                if trace.adresses.get(d) != cle:
                     liens.append((d, S.adresse, S.tampon, 0))
-                    trace.adresses[d] = S.adresse
+                    trace.adresses[d] = cle
                 sorties_n.append(m.feuille(type_, forme, S))
 
-        def faire(trace=trace, liens=liens):
+        def faire(trace=trace):
+            try:
+                calcul_rejoue()
+            except BaseException:
+                trace.casse = True          # rebranchement ou allocation peut-être à moitié faits : retracé ensuite
+                raise
+
+        def calcul_rejoue(trace=trace, liens=liens):
             if not trace.alloue:
                 for (a, adresse, tampon, _extra) in liens:
                     if G.ggml_backend_tensor_alloc(tampon, a, adresse) != L.GGML_STATUS_SUCCESS:
                         raise ErreurCalcul("rejouable : ggml_backend_tensor_alloc a refusé une entrée")
+                sources = Etapes.sources(G, trace.gf) if trace.arrets else None
                 if not G.ggml_backend_sched_alloc_graph(trace.sched, trace.gf):
                     raise ErreurCalcul("rejouable : allocation du graphe refusée")
+                if sources is not None:
+                    trace.etapes = Etapes(m, trace, sources)
                 # vues des feuilles rebranchables (set_rows, cpy, vues) : décalage noté après l'allocation
                 rebranchables = {a for (a, _, _, _) in liens}
                 trace.dependants = {}
@@ -1952,6 +2142,9 @@ class Rejouable:
                     s.data, s.buffer, s.extra = adresse, tampon, extra or None
                     for (v, offs) in trace.dependants.get(a, ()):
                         v.data, v.buffer = adresse + offs, tampon
+            if trace.etapes is not None:
+                trace.etapes.calculer()
+                return
             m._fils_du_graphe(trace.lot)
             statut = G.ggml_backend_sched_graph_compute(trace.sched, trace.gf)
             if statut != L.GGML_STATUS_SUCCESS:

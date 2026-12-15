@@ -12,11 +12,11 @@
 import type { Conversation, Message, Project } from '../store'
 import type { ApiMessage, OutilApi } from './ollama'
 import {
-  agentSystemPrompt, CALC_TOOLS, calcSystemPrompt, consigneAction, LAB_TOOLS, labSystemPrompt, TOOLS, turnContext, WEB_TOOLS, webSystemPrompt,
+  agentSystemPrompt, CALC_TOOLS, calcSystemPrompt, consigneAction, LAB_TOOLS, labSystemPrompt, PHONE_TOOLS, phoneSystemPrompt, TOOLS, turnContext, WEB_TOOLS, webSystemPrompt,
   type AgentInfo,
 } from './agent'
 import { MEMOIRE_TOOLS } from './memoire'
-import { CONSIGNE_CODE } from './verification'
+import { CONSIGNE_CODE, CONSIGNE_HONNETETE } from './verification'
 import { tokensOf } from './jetons'
 import { buildMessages, clip, type OptionsHistorique } from './historique'
 
@@ -77,6 +77,8 @@ export function outilsDeLaRequete(e: EntreesPrompt): OutilApi[] {
     // Méta-outils (fabriquer / lister / retirer), disponibles dès qu'Agent ou Web est actif
     ...(boite ? e.boite.meta : []),
     ...(agent ? agentTools : []),
+    // Vrai téléphone branché en USB : seulement si adb est installé (fixe pour une machine, branché ou non)
+    ...(agent && e.pont?.telephone ? PHONE_TOOLS : []),
     ...(web ? WEB_TOOLS : []),
     ...(lab ? LAB_TOOLS : []),
     ...(boite ? e.boite.perso : []),
@@ -92,6 +94,7 @@ export function consignesDeLaRequete(e: EntreesPrompt): string {
     system = agentSystemPrompt(e.pont) + extra
   }
   const joindre = (...parts: string[]) => (system = [system.trim(), ...parts].filter(Boolean).join('\n\n'))
+  if (agent && e.pont?.telephone) joindre(phoneSystemPrompt())
   // La consigne de web_view dépend de la vision du modèle : capture regardée, ou texte seul (voir webSystemPrompt)
   if (web) joindre(webSystemPrompt(e.ville, e.vision))
   // Labos isolés (Linux, Windows, Android) : l'IA y compile et teste pour de vrai
@@ -105,7 +108,7 @@ export function consignesDeLaRequete(e: EntreesPrompt): string {
   // identique d'un message à l'autre et le moteur garde sa lecture. Sans consigne, le moteur aurait mis celle de la fiche
   // du modèle (agent/strata.ts) : on la garde, en tête
   if (!system.trim() && e.ficheSystem) system = e.ficheSystem
-  joindre(CONSIGNE_CODE)
+  joindre(CONSIGNE_CODE, CONSIGNE_HONNETETE)
   // Mémoire de l'utilisateur (lib/memoire.ts) : juste après les consignes fixes, toujours à la même place, texte identique
   // tant que la mémoire ne change pas, ses souvenirs à la fin. Ce qui suit (voix, projet, résumé) peut changer sans la
   // faire relire. Tout ce qui précède les souvenirs ne dépend que des modes : le même pour toutes les conversations.

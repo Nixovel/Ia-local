@@ -134,10 +134,11 @@ export const supportsThinking = (m: ModelInfo | undefined) => hasCap(m, 'thinkin
 export const supportsTools = (m: ModelInfo | undefined) => !m?.capabilities || m.capabilities.includes('tools')
 
 /**
- * Modèle géant (architecture qwen4exp, Qwen3.8-Flash-Next et ses dérivés : experts lus sur le SSD). Le réglage de mémoire
+ * Modèle géant (experts lus sur le SSD) : architecture qwen4exp (Qwen3.8-Flash-Next et ses dérivés) ou deepseek41
+ * (DeepSeek V4.1 Flash, sur un PC à carte graphique). Le réglage de mémoire
  * du moteur (« auto », « rapide » ou « econome ») ne vaut que pour eux.
  */
-export const isGiantModel = (m: ModelInfo | undefined) => m?.details?.family === 'qwen4exp'
+export const isGiantModel = (m: ModelInfo | undefined) => m?.details?.family === 'qwen4exp' || m?.details?.family === 'deepseek41'
 
 export const isChatModel = (m: ModelInfo) => {
   if (m.capabilities?.length) return m.capabilities.includes('completion')

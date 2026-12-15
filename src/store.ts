@@ -4,6 +4,7 @@ import { persist, type PersistStorage, type StorageValue } from 'zustand/middlew
 import { del as idbDel, get as idbGet, set as idbSet } from 'idb-keyval'
 import { ollama, type EtatMoteurs, type ModelInfo, type RunningModel, type Versions } from './lib/ollama'
 import { isChatModel, resolveModel, retenirModeles } from './lib/models'
+import type { Poste } from './lib/agent'
 import type { Strength } from './lib/strengths'
 import type { Variant } from './lib/hardware'
 import { modeReflexionDe, type ModeReflexion, type NiveauReflexion } from './lib/reflexion'
@@ -98,6 +99,11 @@ export type Message = {
    * chaque tour (lib/historique.ts) : un set_working_dir ne réécrit plus les messages déjà envoyés.
    */
   dossier?: string
+  /**
+   * Message de l'utilisateur : système de l'ordinateur où il l'a écrit, donc où agissent les outils (lib/agent.ts, Poste).
+   * Conversation synchronisée entre un Mac et un PC : le modèle est prévenu quand il change (lib/historique.ts).
+   */
+  poste?: Poste
   createdAt: number
 }
 
@@ -109,7 +115,8 @@ export type Conversation = {
   createdAt: number
   updatedAt: number
   allowedTools?: string[] // outils autorisés « toujours » dans cette conversation
-  cwd?: string // dossier de travail de l'agent pour cette conversation (set_working_dir)
+  cwd?: string // dossier de travail de l'agent pour cette conversation (set_working_dir) : à lire par lib/agent.ts, dossierDe
+  cwds?: Partial<Record<Poste, string>> // le même, ordinateur par ordinateur (conversation synchronisée entre un Mac et un PC)
   /** Résumé des messages jusqu'à `uptoId` (inclus), envoyé à la place de ces messages. */
   summary?: { text: string; uptoId: string; model: string; count: number }
   /** Projet auquel appartient la conversation (ses consignes et ses documents vont au modèle). */

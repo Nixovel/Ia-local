@@ -9,6 +9,7 @@ import { decideTool, HELD_TOOL } from '../chat'
 import { previewCustom, toolboxTools } from '../lib/toolbox'
 import { LAB_LABELS, labAction, type LabId } from '../lib/lab'
 import { useLabScreen } from '../lib/labScreen'
+import { supprimeSurTelephone } from '../lib/agent'
 import { donneeSensible, estOutilMemoire } from '../lib/memoire'
 import { diffEdition } from '../lib/edition'
 import { Button } from './ui'
@@ -37,6 +38,16 @@ const META: Record<string, { label: string; icon: LucideIcon; detail: (a: Record
   lab_screenshot: { label: 'Labo · écran', icon: Camera, detail: (a) => (a.lab === 'android' ? 'téléphone virtuel' : a.lab === 'windows-vm' ? 'écran de Windows (VM)' : `écran virtuel ${labName(a)}`) },
   lab_copy_in: { label: 'Copier dans le labo', icon: FolderInput, detail: (a) => `${String(a.source ?? '')} → ${labName(a)}` },
   android_adb: { label: 'Téléphone virtuel', icon: Smartphone, detail: (a) => `adb ${String(a.args ?? a.command ?? '')}` },
+  phone_run: { label: 'Mon téléphone', icon: Smartphone, detail: (a) => String(a.command ?? '').split('\n')[0] },
+  phone_screen: { label: 'Mon téléphone · écran', icon: Camera, detail: () => 'capture et éléments affichés' },
+  phone_file: {
+    label: 'Mon téléphone · fichier',
+    icon: Smartphone,
+    detail: (a) =>
+      a.action === 'to_phone' ? `${String(a.pc_path ?? '')} → ${String(a.path ?? '')}`
+      : a.action === 'to_pc' ? `${String(a.path ?? '')} → ${String(a.pc_path || 'ordinateur')}`
+      : `${a.action === 'write' ? 'écrire' : 'lire'} ${String(a.path ?? '')}`,
+  },
   vpn: {
     label: 'VPN',
     icon: ShieldCheck,
@@ -185,13 +196,13 @@ function CarteOutil({ call, msgId }: { call: ToolCall; msgId: string }) {
     if (showScreen && isLabId(screenLab)) useLabScreen.getState().auto(screenLab)
   }, [showScreen, screenLab])
   const preview =
-    call.name === 'write_file' || call.name === 'lab_write_file'
+    call.name === 'write_file' || call.name === 'lab_write_file' || call.name === 'phone_file'
       ? String(call.args.content ?? '')
       : call.name === 'applescript'
         ? String(call.args.script ?? '')
         : calcul
           ? String(call.args.code ?? '')
-        : call.name === 'run_command' || call.name === 'lab_run'
+        : call.name === 'run_command' || call.name === 'lab_run' || call.name === 'phone_run'
           ? String(call.args.command ?? '')
           : custom?.kind === 'command'
             ? previewCustom(call.name, call.args) ?? ''
@@ -245,7 +256,11 @@ function CarteOutil({ call, msgId }: { call: ToolCall; msgId: string }) {
                 ? 'Le modèle veut copier ces fichiers de votre ordinateur dans le labo isolé.'
                 : calcul
                   ? 'Le modèle veut exécuter ce code Python. Sur cet ordinateur, il n’est pas isolé : il aurait accès à vos fichiers.'
-                  : 'Le modèle veut effectuer cette action sur votre ordinateur.'}
+                  : supprimeSurTelephone(call.name, call.args)
+                    ? 'Le modèle veut supprimer ou effacer quelque chose sur votre téléphone, sans retour possible : lisez bien la commande.'
+                    : call.name.startsWith('phone_')
+                      ? 'Le modèle veut effectuer cette action sur votre téléphone.'
+                      : 'Le modèle veut effectuer cette action sur votre ordinateur.'}
             </span>
             <span className="spacer" />
             <Button small variant="ghost" onClick={() => decideTool(call.id, 'deny')}>

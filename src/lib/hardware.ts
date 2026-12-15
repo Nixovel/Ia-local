@@ -319,7 +319,7 @@ export const GiB = (bytes: number) => bytes / 2 ** 30
 
 /**
  * Mémoire nécessaire pour faire tourner un modèle, en Go : c'est elle que juge fitOf.
- * Les modèles géants (architecture qwen4exp, Qwen3.8-Flash-Next et ses dérivés) ne gardent en mémoire que la partie
+ * Les modèles géants (qwen4exp : Qwen3.8-Flash-Next et ses dérivés ; deepseek41) ne gardent en mémoire que la partie
  * dense et les experts les plus utilisés, et lisent le reste sur le SSD : pour eux, ce n'est pas la taille du fichier
  * (63 Go pour Flash-Next) qui compte, mais ce socle. Moteur de Lumen : partie dense ≈ 5 Go + cache d'experts de 12 Go,
  * soit ≈ 17 Go en mode « rapide » ; ≈ 13 Go en mode « econome » et en mode « auto » (le mode vient de /lumen/api/tags ;
@@ -333,7 +333,7 @@ export const LUMEN_ENGINE_ECO_MEMORY_GB = 13
 export const memoryGB = (m: Pick<ModelInfo, 'name' | 'size' | 'memoire' | 'details'>) =>
   isStrataModel(m.name)
     ? STRATA_MEMORY_GB
-    : m.details?.family === 'qwen4exp'
+    : m.details?.family === 'qwen4exp' || m.details?.family === 'deepseek41'
       ? m.memoire === 'econome' || m.memoire === 'auto'
         ? LUMEN_ENGINE_ECO_MEMORY_GB
         : LUMEN_ENGINE_MEMORY_GB

@@ -28,7 +28,7 @@ sys.path.insert(0, str(ICI.parent))
 import fabrique as F  # noqa: E402
 from lumen_moteur import outils_appel  # noqa: E402
 from lumen_moteur.gabarit import Gabarit, adapter_messages  # noqa: E402
-from lumen_moteur.outils_appel.deepseek import lire_appel_deepseek  # noqa: E402
+from lumen_moteur.outils_appel.deepseek import lire_appel_deepseek, lire_appel_dsml  # noqa: E402
 from lumen_moteur.outils_appel.harmony import lire_entete  # noqa: E402
 from lumen_moteur.serveur import Serveur  # noqa: E402
 from lumen_moteur.tokeniseur import CONTROLE, UTILISATEUR, Tokeniseur  # noqa: E402
@@ -360,6 +360,71 @@ class TestDeepseek(Famille):
             self.assertIsNone(lire_appel_deepseek(avant, apres), (avant, apres))
 
 
+class TestDeepseekDsml(Famille):
+    """DeepSeek V4.1 : appels en ｜DSML｜, seul jeton du bloc."""
+
+    OUTILS = [{"type": "function", "function": {"name": "lire", "parameters": {"properties": {
+        "path": {"type": "string"}, "lignes": {"type": "integer"}, "tout": {"type": "boolean"}}}}}]
+    APPEL = ('<｜DSML｜tool_calls>\n<｜DSML｜invoke name="lire">\n'
+             '<｜DSML｜parameter name="path" string="true">~/a <b>.txt</｜DSML｜parameter>\n'
+             '<｜DSML｜parameter name="lignes" string="false">12</｜DSML｜parameter>\n</｜DSML｜invoke>\n')
+    FIN = "</｜DSML｜tool_calls>"
+
+    @classmethod
+    def setUpClass(cls):
+        v = F.vocab_gpt2([(s, CONTROLE) for s in DEEPSEEK] + [(s, UTILISATEUR) for s in (*PENSEE, "｜DSML｜")],
+                         nb_fusions=300)
+        cls.meta = {"tokenizer.ggml.model": "gpt2", "tokenizer.ggml.pre": "deepseek-v3", "tokenizer.ggml.tokens": v.jetons,
+                    "tokenizer.ggml.token_type": v.types, "tokenizer.ggml.merges": v.fusions,
+                    "general.architecture": "deepseek41", "tokenizer.ggml.eos_token_id": v.id("<｜end▁of▁sentence｜>")}
+        cls.tok = Tokeniseur(cls.meta)
+
+    def test_texte_reflexion_puis_appels(self):
+        deux = self.APPEL + '<｜DSML｜invoke name="heure">\n\n</｜DSML｜invoke>\n' + self.FIN
+        attendu = [("lire", {"path": "~/a <b>.txt", "lignes": 12}), ("heure", {})]
+        self.assertEqual(self.decouper("Je lis.</think>Voici :\n\n" + deux, outils=self.OUTILS, prompt="x<think>")[0],
+                         ("Voici :", "Je lis.", attendu))
+        # appel écrit sans refermer la réflexion, puis du texte après le bloc
+        self.assertEqual(self.decouper("Je lis.\n\n" + deux + "Fini.", outils=self.OUTILS, prompt="x<think>")[0],
+                         ("Fini.", "Je lis.", attendu))
+
+    def test_forme_ecrite_par_le_vrai_modele(self):
+        """DeepSeek-V4.1-Flash (14/12/2026) : une espace après ｜DSML｜, et « calls » au lieu de « tool_calls »."""
+        sortie = (self.APPEL + self.FIN).replace("｜DSML｜tool_calls", "｜DSML｜ calls").replace("｜DSML｜", "｜DSML｜ ")
+        self.assertIn('<｜DSML｜ invoke name="lire">', sortie)
+        attendu = [("lire", {"path": "~/a <b>.txt", "lignes": 12})]
+        self.assertEqual(self.decouper("\n\n" + sortie, outils=self.OUTILS)[0][2], attendu)
+        self.assertEqual(self.decouper(sortie + "Fini.", outils=self.OUTILS)[0], ("Fini.", "", attendu))
+
+    def test_bloc_illisible_montre(self):
+        for fin in ("", self.FIN):
+            texte = self.decouper("<｜DSML｜tool_calls>\nbof>\n" + fin)[0][0]
+            self.assertIn("bof", texte)
+
+    def test_chevrons_ordinaires(self):
+        for texte in ("si a < b et b </ c", "<b>gras</b> <", "a <"):
+            self.assertEqual(self.decouper(texte)[0], (texte, "", []))
+
+    def test_jetons_speciaux_dans_une_valeur(self):
+        appel = self.APPEL.replace("~/a <b>.txt", "x<think>y</think>z") + self.FIN
+        self.assertEqual(self.decouper(appel)[0][2], [("lire", {"path": "x<think>y</think>z", "lignes": 12})])
+
+    def test_coupe_et_valeurs_mal_annoncees(self):
+        self.assertEqual(self.decouper(self.APPEL.split("</｜DSML｜invoke>")[0])[0][2],
+                         [("lire", {"path": "~/a <b>.txt", "lignes": 12})])
+        bloc = ('<｜DSML｜invoke name="lire">\n<｜DSML｜parameter name="tout" string="true">true</｜DSML｜parameter>\n'
+                '<｜DSML｜parameter name="path" string="false">~/a</｜DSML｜parameter>\n</｜DSML｜invoke>')
+        self.assertEqual(lire_appel_dsml(bloc, self.OUTILS), {"name": "lire", "arguments": {"tout": True, "path": "~/a"}})
+        self.assertIsNone(lire_appel_dsml("<｜DSML｜tool_calls>\n"))
+
+    def test_niveaux_de_reflexion(self):
+        meta = {**self.meta, "tokenizer.chat_template": "{% set n = {'low': 50, 'high': 75, 'max': 100} %}{{ reasoning_effort "
+                                                        "}}{{ enable_thinking }}"}
+        a = outils_appel.analyseur(meta, self.tok)
+        self.assertEqual([a.reglages_reflexion(True, n)[1] for n in (None, "low", "medium", "high", "30", "bof", "0")],
+                         [None, "low", "high", "max", "30", None, None])
+
+
 # ---------- 5. phi
 
 class TestPhi(Famille):
@@ -481,6 +546,24 @@ class TestGabarit(unittest.TestCase):
         self.assertEqual((sortie[0]["role"], sortie[2]["content"], sortie[2]["thinking"]), ("system", None, "r"))
         arguments = adapter_messages("{{ messages }}", messages, None)[1]["tool_calls"][0]["function"]["arguments"]
         self.assertEqual((type(arguments).__name__, arguments), ("_Arguments", {"path": "~"}))
+
+    def test_deepseek_v41_meme_tete_avec_et_sans_reflexion(self):
+        """Le niveau est écrit en tête avec réflexion seulement : sans, on garde cette tête et la fin seule change. Les
+        arguments d'un appel passé arrivent en chaîne (filtre from_json), et « medium », inconnu, devient « high »."""
+        source = ("{%- set effort_levels = {'low': 50, 'high': 75, 'max': 100} -%}{%- set e = reasoning_effort | default('high') "
+                  "-%}{%- if e not in effort_levels -%}{{- raise_exception('niveau ' + e) -}}{%- endif -%}"
+                  "{%- if enable_thinking -%}{{- 'Effort ' ~ effort_levels[e] ~ '.' -}}{%- endif -%}"
+                  "{%- for m in messages -%}{{- '<' + m['role'] + '>' + m['content'] -}}{%- for t in m['tool_calls'] -%}"
+                  "{%- for k, v in (t['function']['arguments'] | from_json).items() -%}{{- k ~ '=' ~ v -}}{%- endfor -%}"
+                  "{%- endfor -%}{%- endfor -%}{%- if add_generation_prompt -%}{{- '<A>' -}}"
+                  "{{- '<think>' if enable_thinking else '</think>' -}}{%- endif -%}")
+        g = Gabarit({"tokenizer.chat_template": source})
+        m = [{"role": "user", "content": "x"}, {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "f", "arguments": '{"a": 1}'}}]}]
+        self.assertEqual(g.rendre(m, reflexion=True, niveau="medium"), "Effort 75.<user>x<assistant>a=1<A><think>")
+        self.assertEqual(g.rendre(m, reflexion=False), "Effort 75.<user>x<assistant>a=1<A></think>")
+        self.assertEqual(g.rendre(m, reflexion=False, invite_reponse=False), "Effort 75.<user>x<assistant>a=1")
+        self.assertEqual(g.rendre(m, reflexion=True, niveau="max"), "Effort 100.<user>x<assistant>a=1<A><think>")
 
     def test_aides_du_gabarit_gpt_oss(self):
         """Ce que le gabarit officiel de gpt-oss emploie : namespace modifiable, tranche loop_messages[loop.index:],

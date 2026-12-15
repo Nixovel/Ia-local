@@ -5,13 +5,21 @@ carte graphique) comme s'ils étaient chez lui, à la maison comme dehors. Aucun
 directement à l'accès distant du PC (`agent/distant.ts`), celui de l'appli du téléphone.
 
 Code : `agent/pc-distant.ts` (le Mac), `agent/distant.ts` (le PC), `src/components/PcDistant.tsx` (interface),
-banc d'essai `scripts/banc-pc-distant.ts`.
+banc d'essai `scripts/banc-pc-distant.ts` ; test de la chaîne entière, sans modèle : `node scripts/test-mac-pc.mjs`.
 
 ## Ce que le Mac peut faire
 
 - voir les modèles du PC dans le sélecteur, sous le nom « PC · … » (groupe « Sur le PC distant ») ;
+  ceux que le PC fait tourner avec Strata (modèles géants, « strata/… » chez lui) y sont aussi, sous
+  « lumen/strata-… » : le téléphone et le Mac s'en servent comme des autres, sans mise à jour ;
 - discuter avec eux, en flux, images comprises. En mode Agent, Web ou Labo, les **outils restent ceux du Mac** : le PC
-  ne fait que générer le texte, les commandes et les fichiers sont ceux du Mac ;
+  ne fait que réfléchir, les commandes, les fichiers, le labo et les captures d'écran sont ceux du Mac. Une longue séance
+  passe entière (gros fichiers écrits, nombreuses captures, jusqu'à 64 Mo) ; les limites plus basses du téléphone ne
+  valent que pour lui ;
+- continuer sur le Mac une conversation commencée sur le PC (synchronisation), et l'inverse : chaque ordinateur garde
+  **son** dossier de travail pour cette conversation, et le modèle est prévenu qu'il agit maintenant sur l'autre machine
+  (les fichiers déjà créés restent où ils sont). Un dossier de travail qui n'existe pas ici : la commande est refusée,
+  jamais lancée ailleurs ;
 - changer de modèle à distance : choisir, **charger**, **décharger**, **préchauffer** (page Modèles → onglet « PC
   distant ») et voir lequel est chargé (aussi dans la barre latérale) ;
 - voir l'état du PC : modèles chargés, mémoire, carte graphique (VRAM, activité), mode mémoire du moteur ;

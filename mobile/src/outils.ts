@@ -8,7 +8,7 @@
  */
 import { agenda, annulerRappel, chercherAppli, lancerAppli, ouvrir, partagerFichier, peutOuvrir, plateforme, programmerRappel } from './lien'
 import { creerPdf } from './pdf'
-import type { Connexion } from './pc'
+import type { Connexion, SystemePc } from './pc'
 
 // ---------- ce que voit le modèle
 
@@ -95,8 +95,61 @@ const FICHIERS = [
   }, ['nom', 'contenu']),
 ]
 
-/** Les outils proposés au modèle ; sans les outils web si Lumen ne permet pas la recherche sur Internet. */
-export const outilsDe = (web: boolean) => [...(web ? WEB : []), ...TELEPHONE, ...CALCUL, ...FICHIERS]
+/**
+ * Outils de l'agent de l'ORDINATEUR (permission « pc », donnée sur le PC) : mêmes noms et paramètres que le mode Agent
+ * du bureau (src/lib/agent.ts), exécutés là-bas (agent/distant-pc.ts) après « Accepter » sur le téléphone (sauf
+ * lectures). Pour créer un site, une appli, un programme, lancer une commande, ouvrir quelque chose, le VPN…
+ */
+export const NOMS_PC = ['set_working_dir', 'run_command', 'list_dir', 'read_file', 'write_file', 'edit_file', 'open', 'vpn']
+const PC = new Set(NOMS_PC)
+export const estOutilPc = (nom: string) => PC.has(nom)
+/** Sans « Accepter » : lectures et changement de dossier de travail (rien n'est modifié sur le PC). */
+const pcSansAccord = (nom: string, a: Record<string, unknown>) =>
+  nom === 'list_dir' || nom === 'read_file' || nom === 'set_working_dir' || (nom === 'vpn' && ['status', 'countries'].includes(String(a.action)))
+
+export function outilsPc(s: SystemePc): unknown[] {
+  const win = s.plateforme === 'win32'
+  const ici = "SUR L'ORDINATEUR de l'utilisateur (pas le téléphone)"
+  const ex = win ? '« ~\\Documents\\Lumen\\mon-site »' : '« ~/Documents/Lumen/mon-site »'
+  return [
+    fn('set_working_dir', `${ici} : change le dossier de travail (comme « cd »). Le dossier doit exister : crée-le d'abord avec run_command.`, {
+      path: { type: 'string', description: `Dossier, ex. ${ex}` },
+    }, ['path']),
+    fn('run_command', `${ici} : exécute une commande ${s.shell}${win ? ' (syntaxe PowerShell, chemins Windows)' : ''} et renvoie sa sortie. Pas de commande interactive.`, {
+      command: { type: 'string', description: win ? 'La commande, ex. « New-Item -ItemType Directory -Force ~\\Documents\\Lumen\\site » ou « python app.py »' : 'La commande, ex. « mkdir -p ~/Documents/Lumen/site » ou « python3 app.py »' },
+      cwd: { type: 'string', description: 'Dossier où exécuter la commande (optionnel, dossier de travail par défaut)' },
+      timeout: { type: 'number', description: 'Durée maximale en secondes (optionnel, 60 par défaut, 300 au plus)' },
+    }, ['command']),
+    fn('list_dir', `${ici} : liste le contenu d'un dossier (fichiers avec leur taille, sous-dossiers).`, {
+      path: { type: 'string', description: '« ~ » = dossier personnel, « . » = dossier de travail' },
+    }, ['path']),
+    fn('read_file', `${ici} : lit un fichier texte (400 lignes au plus par lecture ; le total et la suite sont indiqués).`, {
+      path: { type: 'string', description: 'Chemin du fichier' },
+      start_line: { type: 'number', description: 'Première ligne à lire, à partir de 1 (optionnel)' },
+      end_line: { type: 'number', description: 'Dernière ligne à lire, incluse (optionnel)' },
+    }, ['path']),
+    fn('write_file', `${ici} : crée un fichier texte, ou le réécrit en entier (les dossiers manquants sont créés). Pour modifier un fichier existant, utilise plutôt edit_file.`, {
+      path: { type: 'string', description: `Chemin du fichier, ex. ${ex.replace('»', win ? '\\index.html »' : '/index.html »')}` },
+      content: { type: 'string', description: 'Contenu complet du fichier' },
+    }, ['path', 'content']),
+    fn('edit_file', `${ici} : modifie un fichier existant en remplaçant un passage exact par un autre. old_string doit être recopié tel quel depuis le fichier et n'y apparaître qu'une fois.`, {
+      path: { type: 'string', description: 'Chemin du fichier' },
+      old_string: { type: 'string', description: 'Le passage exact à remplacer' },
+      new_string: { type: 'string', description: 'Le nouveau texte (vide pour supprimer le passage)' },
+    }, ['path', 'old_string', 'new_string']),
+    fn('open', `${ici} : ouvre à son écran une application, un fichier, un dossier ou une adresse web (ex. le site créé).`, {
+      target: { type: 'string', description: "Nom de l'application, chemin, ou URL" },
+    }, ['target']),
+    fn('vpn', `Le VPN de Lumen, ${ici} : change le pays d'où il semble se connecter. « connect » (lancer ou changer de pays), « disconnect », « new_ip », « status », « countries ».`, {
+      action: { type: 'string', description: 'Ce qu’il faut faire', enum: ['connect', 'disconnect', 'new_ip', 'status', 'countries'] },
+      country: { type: 'string', description: 'Pour « connect » : code à 2 lettres (« de », « us »…) ou nom (« Allemagne ») ; vide = le plus rapide' },
+    }, ['action']),
+  ]
+}
+
+/** Les outils proposés au modèle ; sans les outils web si Lumen ne permet pas la recherche sur Internet ; avec ceux de
+ *  l'ordinateur (à la fin : le début des consignes, gardé en cache par le moteur, ne change pas) s'il le permet. */
+export const outilsDe = (web: boolean, pc?: SystemePc | null) => [...(web ? WEB : []), ...TELEPHONE, ...CALCUL, ...FICHIERS, ...(pc ? outilsPc(pc) : [])]
 
 /** Outils que la demande peut réclamer, d'après ses mots (petits modèles : 12 outils les égarent, ils en appellent pour
  *  un calcul ou un résumé). Aucun mot reconnu : aucun outil, le modèle répond de lui-même. */
@@ -237,8 +290,9 @@ export function reperes(maintenant = new Date()): string {
  *  (plus courtes, rien qui égare un petit modèle). Sans liste : tous les outils. */
 /** avecDate : les repères (date et heure) sont donnés avec la demande ; sans eux (aides des petits modèles, demande
  *  sans rapport avec le temps), les consignes n'en parlent pas. */
-export function consignesAssistant(ville: string, web: boolean, outils?: unknown[], avecDate = true): string {
-  const noms = new Set((outils ?? outilsDe(web)).map((o) => (o as { function: { name: string } }).function.name))
+export function consignesAssistant(ville: string, web: boolean, outils?: unknown[], avecDate = true, pc?: SystemePc | null): string {
+  const noms = new Set((outils ?? outilsDe(web, pc)).map((o) => (o as { function: { name: string } }).function.name))
+  const surPc = NOMS_PC.filter((n) => noms.has(n))
   const telephone = ['itineraire', 'appeler', 'envoyer_sms', 'ecrire_mail', 'ajouter_agenda', 'ouvrir_lien'].filter((n) => noms.has(n))
   const notifications = ['creer_rappel', 'minuteur'].filter((n) => noms.has(n))
   const lignes = [
@@ -263,8 +317,16 @@ export function consignesAssistant(ville: string, web: boolean, outils?: unknown
     lignes.push(
       `- Fichiers : ${['creer_pdf', 'creer_fichier'].filter((n) => noms.has(n)).join(' ou ')} crée le document complet (tout le contenu, pas un résumé) ; l'utilisateur l'ouvre ou le partage d'un toucher. Ensuite, dis en une phrase ce que contient le document.`,
     )
+  if (surPc.length) {
+    const os = pc?.plateforme === 'win32' ? 'Windows' : pc?.plateforme === 'darwin' ? 'macOS' : pc?.plateforme === 'linux' ? 'Linux' : ''
+    lignes.push(
+      `- Sur l'ORDINATEUR de l'utilisateur (pas sur ce téléphone) : ${surPc.join(', ')} agissent sur son PC${os ? ` (${os}, commandes ${pc?.shell}, dossier personnel ${pc?.dossier})` : ''}. Quand il demande de créer un site, une appli, un programme, un jeu, un script, de lancer une commande, d'installer, d'ouvrir quelque chose ou le VPN : fais-le avec ces outils, sur le PC, même s'il ne dit pas « sur le PC ».`,
+      `- Projet sur le PC : crée son dossier (${pc?.plateforme === 'win32' ? '~\\Documents\\Lumen\\<nom>' : '~/Documents/Lumen/<nom>'}), écris-y les fichiers COMPLETS avec write_file (chemins complets), teste avec run_command, corrige d'après la sortie, puis dis où il est et comment l'ouvrir (open peut l'ouvrir à l'écran du PC).`,
+      "- Chaque action qui change quelque chose sur le PC est montrée à l'utilisateur, qui l'accepte ou la refuse sur le téléphone : s'il refuse, ne la refais pas et demande-lui ce qu'il veut. Ne dis jamais qu'une chose est faite, créée ou lancée sans la sortie de l'outil qui le montre ; en cas d'échec, dis-le.",
+    )
+  }
   if (noms.has('appeler') || noms.has('envoyer_sms') || noms.has('ecrire_mail'))
-    lignes.push("- Tu n'as accès ni aux contacts, ni aux messages, ni aux fichiers : demande le numéro ou l'adresse s'il en faut un.")
+    lignes.push(`- Tu n'as accès ni aux contacts, ni aux messages, ni aux fichiers${surPc.length ? ' du téléphone' : ''} : demande le numéro ou l'adresse s'il en faut un.`)
   if (avecDate && ['creer_rappel', 'ajouter_agenda'].some((n) => noms.has(n)))
     lignes.push(
       "- Dates et heures : recopie-les depuis les repères, sans calculer (« demain » = la date marquée « demain » ; « mardi » ou « mardi prochain » = la date écrite juste après « mardi » dans « Jours suivants » ; « dans 20 minutes » = l'heure des repères + 20 min), au format AAAA-MM-JJTHH:MM.",
@@ -849,6 +911,36 @@ export type Contexte = {
   paroles?: string
   /** la dernière demande de l'utilisateur, telle qu'il l'a écrite : sert à réparer une date ou une durée (reparerAppel) */
   demande?: string
+  /** L'ordinateur, si ce téléphone a la permission d'y agir : outils exécutés là-bas ; dossier : dossier de travail
+   *  (gardé d'un appel à l'autre de la discussion). */
+  pc?: { dossier: string; outil: Connexion['outilPc'] }
+  /** Demande à l'utilisateur, sur le téléphone, d'accepter une action sur l'ordinateur (false : refusée ou arrêtée). */
+  approuver?: (appel: AppelOutil) => Promise<boolean>
+}
+
+/** Nom du fichier au bout d'un chemin (Windows ou non). */
+const nomFichier = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p
+
+/** Un outil de l'ordinateur : accepté d'abord sur le téléphone (sauf lectures), puis exécuté là-bas. */
+async function executerPc(appel: AppelOutil, ctx: Contexte): Promise<Resultat> {
+  const nom = appel.function.name
+  const a = argumentsDe(appel)
+  const etape: Etape = { id: `${nom}-${Math.random().toString(36).slice(2, 8)}`, outil: nom, titre: titreEtape(appel), etat: 'ok' }
+  const rate = (texte: string, detail = texte): Resultat => ({ texte, etape: { ...etape, etat: 'echec', detail } })
+  if (!ctx.pc)
+    return rate(
+      "Pas d'accès à l'ordinateur depuis ce téléphone : la permission « Agir sur ce PC » se donne sur le PC (Lumen → Réglages → Accès depuis le téléphone). Dis-le à l'utilisateur.",
+      'Permission non donnée sur le PC',
+    )
+  if (!pcSansAccord(nom, a) && !(ctx.approuver && (await ctx.approuver(appel)))) {
+    if (ctx.signal.aborted) throw new DOMException('Arrêté', 'AbortError')
+    return rate("L'utilisateur a refusé cette action sur l'ordinateur : ne la refais pas, demande-lui ce qu'il veut à la place.", 'Refusée')
+  }
+  const r = await ctx.pc.outil(nom, a, ctx.pc.dossier, ctx.signal)
+  if (r.dossier) ctx.pc.dossier = r.dossier
+  const sortie = r.output.length > 16_000 ? `${r.output.slice(0, 8000)}\n… (sortie coupée) …\n${r.output.slice(-8000)}` : r.output
+  const ligne = r.output.trim().split('\n').filter(Boolean).pop()?.slice(0, 160)
+  return { texte: sortie || (r.ok ? 'Fait (aucune sortie).' : 'Échec (aucune sortie).'), etape: { ...etape, etat: r.ok ? 'ok' : 'echec', detail: ligne } }
 }
 
 /** Le numéro figure-t-il dans ce qu'a écrit l'utilisateur ? (9 derniers chiffres : « 06… » et « +33 6… » sont pareils) */
@@ -921,6 +1013,23 @@ export function titreEtape(appel: AppelOutil): string {
       return `PDF : ${chaine(a.titre, 100) || 'document'}`
     case 'creer_fichier':
       return `Fichier : ${chaine(a.nom, 100)}`
+    // sur l'ordinateur
+    case 'run_command':
+      return `PC › ${chaine(a.command, 90)}`
+    case 'write_file':
+      return `PC : écrit ${nomFichier(chaine(a.path, 400))}`
+    case 'edit_file':
+      return `PC : modifie ${nomFichier(chaine(a.path, 400))}`
+    case 'read_file':
+      return `PC : lit ${nomFichier(chaine(a.path, 400))}`
+    case 'list_dir':
+      return `PC : dossier ${chaine(a.path, 80) || '.'}`
+    case 'set_working_dir':
+      return `PC : travaille dans ${chaine(a.path, 80)}`
+    case 'open':
+      return `PC : ouvre ${chaine(a.target, 80)}`
+    case 'vpn':
+      return `VPN du PC : ${({ connect: `connexion${chaine(a.country) ? ` (${chaine(a.country, 30)})` : ''}`, disconnect: 'arrêt', new_ip: 'nouvelle adresse', status: 'état', countries: 'pays' } as Record<string, string>)[chaine(a.action)] ?? chaine(a.action, 20)}`
     default:
       return appel.function.name
   }
@@ -944,6 +1053,14 @@ export const numeroValide = (n: string) => {
  * qui peut corriger ou l'expliquer, et une étape « échec » pour l'utilisateur.
  */
 export async function executer(appel: AppelOutil, ctx: Contexte): Promise<Resultat> {
+  if (estOutilPc(appel.function.name))
+    try {
+      return await executerPc(appel, ctx)
+    } catch (e) {
+      if (ctx.signal.aborted) throw e
+      const m = (e as Error).message || String(e)
+      return { texte: `Échec sur l'ordinateur : ${m}`, etape: { id: `${appel.function.name}-x`, outil: appel.function.name, titre: titreEtape(appel), etat: 'echec', detail: m.slice(0, 160) } }
+    }
   appel = reparerAppel(appel, ctx.demande ?? '', new Date(), ctx.paroles ?? ctx.demande)
   const nom = appel.function.name
   const a = argumentsDe(appel)

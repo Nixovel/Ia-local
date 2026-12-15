@@ -542,6 +542,12 @@ _INKLING2_NOMMES = {199998: "<|unused|>", 199999: "<|endoftext|>", 200000: "<|me
 INKLING2_SPECIAUX = [(_INKLING2_NOMMES.get(i, f"<|unused_{i}|>"), CONTROLE) for i in range(199998, 200058)]
 
 
+# DeepSeek V4.1 : début, fin et vide aux mêmes numéros que dans l'ordre des tables (l'Engram compte sur le jeton 2)
+DEEPSEEK_SPECIAUX = [("<｜begin▁of▁sentence｜>", CONTROLE), ("<｜end▁of▁sentence｜>", CONTROLE), ("<｜▁pad▁｜>", CONTROLE),
+                     ("<｜User｜>", UTILISATEUR), ("<｜Assistant｜>", UTILISATEUR), ("<think>", UTILISATEUR),
+                     ("</think>", UTILISATEUR), ("｜DSML｜", UTILISATEUR)]
+
+
 # Vrais modèles de l'utilisateur (relevé du § 8) dont une miniature reprend l'en-tête : seul leur gabarit de discussion
 # est relu, dans l'en-tête, quand ils sont sur la machine. qwen3 et qwen3moe : aucun.
 BLOBS = Path(os.environ.get("OLLAMA_MODELS", "~/.ollama/models")).expanduser() / "blobs"
@@ -695,6 +701,20 @@ _INKLING2 = r"""{%- macro message(genre, texte) -%}
 {%- endfor -%}
 {%- if add_generation_prompt -%}{{- '<|message_model|>' -}}{%- endif -%}"""
 
+_DEEPSEEK41 = r"""{{- bos_token -}}
+{%- for m in messages -%}
+  {%- if m.role == 'system' -%}{{- m.content -}}
+  {%- elif m.role == 'assistant' -%}
+    {{- '<｜Assistant｜>' ~ ('<think>' ~ m.reasoning_content if m.reasoning_content else '') ~ '</think>' ~ (m.content or '') -}}
+    {{- '<｜end▁of▁sentence｜>' -}}
+  {%- elif m.role == 'tool' -%}{{- '<｜User｜><tool_result>' ~ m.content ~ '</tool_result>' -}}
+  {%- else -%}{{- '<｜User｜>' ~ m.content -}}
+  {%- endif -%}
+{%- endfor -%}
+{%- if add_generation_prompt -%}
+  {{- '<｜Assistant｜>' ~ ('<think>' if enable_thinking is not defined or enable_thinking else '</think>') -}}
+{%- endif -%}"""
+
 GABARITS_MAISON = {
     "llama": _LLAMA3,
     "qwen2": "{%- set reflexion = false -%}\n" + _CHATML,
@@ -703,6 +723,7 @@ GABARITS_MAISON = {
     "gemma4-moe": _GEMMA4,
     "gemma3": _GEMMA3,
     "inkling2_loop": _INKLING2,
+    "deepseek41": _DEEPSEEK41,
 }
 
 
@@ -737,7 +758,17 @@ class _Cles(dict):
 
 
 class _Carte(list):
-    """Tenseurs d'une miniature, dans l'ordre du fichier : (nom, dims, format imposé ou None = formats demandés)."""
+    """Tenseurs d'une miniature, dans l'ordre du fichier : (nom, dims, format imposé ou None = formats demandés).
+    valeurs : nom → contenu des tenseurs d'entiers, qui ne se tirent pas au hasard."""
+
+    def __init__(self):
+        super().__init__()
+        self.valeurs: dict[str, np.ndarray] = {}
+
+    def entiers(self, nom, valeurs):
+        v = np.ascontiguousarray(valeurs, np.int64)
+        self.f(nom, *reversed(v.shape), format="I64")
+        self.valeurs[nom] = v.reshape(-1).view(np.uint8)
 
     def q(self, nom, *dims): self.append((nom, tuple(int(d) for d in dims), None))
     def f(self, nom, *dims, format="F32"): self.append((nom, tuple(int(d) for d in dims), format))
@@ -1361,6 +1392,115 @@ def _qwen4exp(t: dict) -> tuple[_Cles, _Carte]:
     return c, carte
 
 
+def _premiers(n: int, depuis: int) -> list[int]:
+    """Les n premiers nombres premiers à partir de `depuis`."""
+    trouves = []
+    while len(trouves) < n:
+        if all(depuis % k for k in range(2, int(depuis ** 0.5) + 1)):
+            trouves.append(depuis)
+        depuis += 1
+    return trouves
+
+
+def _deepseek41(t: dict) -> tuple[_Cles, _Carte]:
+    """deepseek41 (DeepSeek-V4.1-Flash) : quatre copies du flux, attention à une clé (fenêtre glissante et positions
+    comprimées choisies par un indexeur), experts à notes √softplus, table Engram. `ratios` : compression de chaque
+    couche (0, 2 ou 1) ; `sources`, `indexees` : les couches qui compriment, et celles qui choisissent ; `demi` : format des
+    tenseurs que le vrai fichier garde en BF16."""
+    E, H, D, Rp = t["plongement"], t["tetes"], t["dim_tete"], t["dim_rope"]
+    G, Rq, Ro, Hi, Di = t["groupes"], t["rang_q"], t["rang_o"], t["tetes_index"], t["dim_index"]
+    ratios, N, Fe = list(t["ratios"]), t["experts"], t["ff_expert"]
+    L, hc, engram, te, de, ordre = len(ratios), 4, list(t["couches_engram"]), t["tetes_engram"], t["dim_engram"], 4
+    vocab = vocab_gpt2(DEEPSEEK_SPECIAUX, t["fusions"], inutilises=3)
+    V = len(vocab.jetons)
+    c = _Cles()
+    _general(c, "deepseek41", echantillonnage={"top_p": (F32, 0.95), "temp": (F32, 1.0)})
+    a = "deepseek41."
+    for cle, v in {
+        "block_count": L, "context_length": t["contexte"], "embedding_length": E, "attention.head_count": H,
+        "attention.head_count_kv": 1, "attention.key_length": D, "attention.value_length": D,
+        "rope.dimension_count": Rp, "expert_count": N, "expert_used_count": t["experts_actifs"],
+        "expert_shared_count": 1, "expert_feed_forward_length": Fe, "expert_gating_func": 4,
+        "attention.q_lora_rank": Rq, "attention.output_group_count": G, "attention.output_lora_rank": Ro,
+        "attention.sliding_window": t["fenetre"], "attention.indexer.head_count": Hi,
+        "attention.indexer.key_length": Di, "attention.indexer.top_k": t["choisis"],
+        "attention.candidate_block_size": t["bloc"], "attention.candidate_topk_blocks": t["blocs_candidats"],
+        "attention.candidate_source_layer_id": t["candidate"], "hyper_connection.count": hc,
+        "hyper_connection.sinkhorn_iterations": 20, "rope.scaling.original_context_length": 65536,
+        "engram_head_dim": de, "engram_n_heads": te, "engram_max_ngram_size": ordre, "engram_vocab_size": 64,
+        "engram_compressed_vocab_size": V // 2, "engram_pad_token_id": 2,
+    }.items():
+        c.u32(a + cle, v)
+    for cle, v in {"rope.freq_base": 10000.0, "attention.compress_rope_freq_base": 160000.0, "rope.scaling.factor": 16.0,
+                   "rope.scaling.yarn_beta_fast": 32.0, "rope.scaling.yarn_beta_slow": 1.0,
+                   "attention.layer_norm_rms_epsilon": 1e-20, "expert_weights_scale": 1.5,
+                   "hyper_connection.epsilon": 1e-6}.items():
+        c.f32(a + cle, v)
+    c.texte(a + "rope.scaling.type", "yarn")
+    c.texte(a + "expert_scoring_func", "sqrtsoftplus")
+    c.oui_non(a + "expert_weights_norm", True)
+    c.oui_non(a + "engram.present", True)
+    c.tab(a + "swiglu_clamp_exp", F32, [t["borne"]] * L)
+    c.tab(a + "swiglu_clamp_shexp", F32, [t["borne"]] * L)
+    c.tab(a + "attention.compress_ratios", I32, ratios + [0, 0, 0])
+    c.tab(a + "kv_source_layer_ids", I32, list(t["sources"]))
+    c.tab(a + "index_source_layer_ids", I32, list(t["indexees"]))
+    c.tab(a + "engram.layer_ids", I32, engram)
+    _tokeniseur_gpt2(c, vocab, "joyai-llm", {"bos": DEEPSEEK_SPECIAUX[0][0], "eos": DEEPSEEK_SPECIAUX[1][0],
+                                             "padding": DEEPSEEK_SPECIAUX[1][0]})
+    c.oui_non("tokenizer.ggml.add_bos_token", False)
+    c.gabarit("deepseek41")
+    _fin(c)
+    carte = _Carte()
+    carte.q("output.weight", E, V)
+    carte.f("output_norm.weight", E)
+    carte.q("token_embd.weight", E, V)
+    n = len(engram)
+    premiers = np.array(_premiers(n * (ordre - 1) * te, 53)).reshape(n, -1)
+    if n:
+        carte.entiers("engram_token_map.weight", np.arange(V) * 7 % (V // 2))
+        carte.entiers("engram_multipliers.weight", np.arange(1, n * ordre + 1).reshape(n, ordre) * 0x3779B97F4A7C15 // (n * ordre) | 1)
+        carte.entiers("engram_primes.weight", premiers)
+        carte.entiers("engram_offsets.weight", np.cumsum(premiers, axis=1) - premiers)
+    for l in range(L):
+        b = f"blk.{l}."
+        carte.f(b + "attn_norm.weight", E)
+        carte.f(b + "ffn_norm.weight", E)
+        carte.q(b + "attn_q_a.weight", E, Rq)
+        carte.f(b + "attn_q_a_norm.weight", Rq)
+        carte.q(b + "attn_q_b.weight", Rq, H * D)
+        carte.q(b + "attn_kv.weight", E, D)
+        carte.f(b + "attn_kv_a_norm.weight", D)
+        carte.f(b + "attn_sinks.weight", H)
+        carte.q(b + "attn_output_a.weight", H * D // G, Ro, G)
+        carte.q(b + "attn_output_b.weight", G * Ro, E)
+        for x in ("attn", "ffn"):
+            carte.f(b + f"hc_{x}_fn.weight", hc * E, (2 + hc) * hc)
+            carte.f(b + f"hc_{x}_base.weight", (2 + hc) * hc)
+            carte.f(b + f"hc_{x}_scale.weight", 3)
+        if l in t["sources"]:
+            carte.f(b + "attn_compressor_norm.weight", D)
+            carte.f(b + "attn_compressor_kv.weight", E, D, format=t["demi"])
+            if ratios[l] > 1:
+                carte.f(b + "attn_compressor_gate.weight", E, D, format=t["demi"])
+            carte.f(b + "indexer.k_norm.weight", Di)
+            carte.f(b + "indexer.attn_k.weight", D, Di, format=t["demi"])
+        if l in t["indexees"]:
+            carte.f(b + "indexer.proj.weight", E, Hi, format=t["demi"])
+            carte.f(b + "indexer.attn_q_b.weight", Rq, Hi * Di, format=t["demi"])
+        if l in engram:
+            carte.f(b + "engram_k.weight", E, hc, format=t["demi"])
+            carte.f(b + "engram_q.weight", E, hc, format=t["demi"])
+            carte.q(b + "engram_wkv.weight", (ordre - 1) * te * de, (hc + 1) * E)
+            carte.f(b + "engram_embd.weight", de, int(premiers[engram.index(l)].sum()), format="IQ4_NL")
+        carte.f(b + "ffn_gate_inp.weight", E, N, format=t["demi"])
+        carte.f(b + "exp_probs_b.bias", N)
+        for x, e, s in (("gate", E, Fe), ("down", Fe, E), ("up", E, Fe)):
+            carte.q(b + f"ffn_{x}_exps.weight", e, s, N)
+            carte.q(b + f"ffn_{x}_shexp.weight", e, s)
+    return c, carte
+
+
 def _nomic_bert(t: dict) -> tuple[_Cles, _Carte]:
     """nomic-bert (nomic-embed-text v1.5) : encodeur à attention bidirectionnelle, pour les plongements."""
     E, F, H, L = t["plongement"], t["ff"], t["tetes"], t["couches"]
@@ -1493,13 +1633,18 @@ DEFAUTS: dict[str, dict] = {
         interieur=DIMENSIONS["ssm.inner_size"], noyau=DIMENSIONS["ssm.conv_kernel"],
         hc=DIMENSIONS["hyper_connection.count"], rang_hc=DIMENSIONS["hyper_connection.low_rank"],
         tetes_index=DIMENSIONS["attention.indexer.head_count"], dim_index=DIMENSIONS["attention.indexer.key_length"]),
+    "deepseek41": dict(
+        contexte=4096, fusions=200, plongement=256, tetes=4, dim_tete=128, dim_rope=64, groupes=2, rang_q=256, rang_o=128,
+        tetes_index=32, dim_index=128, ratios=(0, 2, 2, 2, 2, 1, 1, 1), sources=(1, 3, 5), indexees=(1, 3, 5, 6),
+        candidate=5, choisis=6, bloc=8, blocs_candidats=2, fenetre=8, experts=12, experts_actifs=3, ff_expert=256, borne=10.0,
+        couches_engram=(1, 3), tetes_engram=8, dim_engram=32, demi="BF16"),
     "nomic-bert": dict(couches=2, plongement=256, ff=512, tetes=4, contexte=512),
     "clip": dict(couches=2, plongement=256, ff=512, tetes=4, image=64, piece=16, fusion=2, projection=256),
 }
 _CONSTRUCTEURS = {"llama": lambda t: _transformeur("llama", t), "qwen2": lambda t: _transformeur("qwen2", t),
                   "qwen3": lambda t: _transformeur("qwen3", t), "qwen3moe": lambda t: _transformeur("qwen3moe", t),
                   "qwen35": _qwen35, "qwen35moe": _qwen35moe, "gemma4": _gemma4, "gemma3": _gemma3, "inkling2_loop": _inkling2_loop,
-                  "qwen4exp": _qwen4exp,
+                  "qwen4exp": _qwen4exp, "deepseek41": _deepseek41,
                   "nomic-bert": _nomic_bert, "clip": _clip}
 ARCHITECTURES = tuple(_CONSTRUCTEURS)
 
@@ -1597,7 +1742,8 @@ def planifier(architecture: str, formats="Q8_0", graine: int | None = None, gaba
         else:
             fmt = impose
             plan.imposes.add(nom)
-        plan.tenseurs.append(TenseurEcrit(nom, dims, fmt, poids_aleatoires(fmt, dims, rng, nom)))
+        octets = carte.valeurs[nom] if nom in carte.valeurs else poids_aleatoires(fmt, dims, rng, nom)
+        plan.tenseurs.append(TenseurEcrit(nom, dims, fmt, octets))
         total += plan.tenseurs[-1].nb_elements
     principal = next((f for f, _ in comptes.most_common() if f in FTYPES), "F32")
     meta["general.file_type"] = Valeur(U32, FTYPES[principal])

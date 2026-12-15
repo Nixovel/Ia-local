@@ -1045,6 +1045,12 @@ async function tailleDe(k: Connu): Promise<{ size: number; modified: string }> {
 }
 
 /**
+ * Gabarit de DeepSeek V4 (balisage « DSML ») qui décrit les outils au modèle. Strata 0.2.13 traduit ses appels d'outils dans
+ * les deux sens, mais annonce supports_tools: false : il n'y cherche que les balises <tool_call> des autres modèles.
+ */
+export const outilsDsml = (gabarit: string) => gabarit.includes('DSML') && /\btools\b/.test(gabarit)
+
+/**
  * Modèles servis par ce processus (null s'il ne répond pas), capacités et gabarit lus dans /props ; gardés en cache.
  * /props muet (moteur occupé ou qui démarre) : `props` vaut null et rien de ce qu'il dit n'est connu. Avant, il comptait
  * pour vide : gabarit « », sans réflexion ni vision, écrits dans moteurs.json par-dessus ce qui y était, et le pont
@@ -1076,7 +1082,7 @@ async function lire(m: Moteur, i: Instance): Promise<{ modeles: ModeleMoteur[]; 
       id: String(x.id),
       ctx: Number(x.context_length ?? x.max_model_len) || 32768,
       vision: vision || ((x.architecture as Obj | undefined)?.input_modalities as string[] | undefined)?.includes('image') === true,
-      tools: caps.supports_tools !== false,
+      tools: caps.supports_tools !== false || outilsDsml(template),
       thinking: template.includes('<think>'),
       template,
       size: file.size,
