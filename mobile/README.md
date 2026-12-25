@@ -25,6 +25,8 @@ Moteur de Lumen : /lumen/api/chat · tags · ps · reglages (127.0.0.1)
 - **Jumeler** : « Jumeler un téléphone » affiche un QR code (code à usage unique, 5 minutes). On le scanne avec
   l'appareil photo du téléphone : il ouvre l'appli (`lumen://jumeler?…`), qui reçoit un jeton propre à ce téléphone.
   Sans appareil photo (simulateur) : « Copier le lien » dans Lumen, puis coller dans l'appli.
+- **Jumeler sans le même Wi-Fi (Android)** : « Téléphone, pas le même Wi-Fi » affiche un QR code qui passe par Tor (usage
+  unique, 1 heure). Si l'accès par Tor est coupé, Lumen propose de l'activer.
 - **Révoquer** : bouton « Révoquer » en face de l'appareil, dans les Réglages de Lumen. Effet immédiat, même au milieu
   d'une réponse ; l'appli revient à l'écran de jumelage.
 - **Dehors, sans aucun service tiers** : Réglages de Lumen → « Accès depuis Internet » (désactivé par défaut). Lumen
@@ -34,8 +36,8 @@ Moteur de Lumen : /lumen/api/chat · tags · ps · reglages (127.0.0.1)
 - **Dehors, box fermée (Android)** : avec « Accès par Tor » activé dans Lumen, l'appli Android joint l'ordinateur par
   son adresse .onion, grâce à Tor intégré (`Tor.java`, bibliothèque tor-android du Guardian Project) : aucune autre
   appli, rien à ouvrir dans la box. Tor démarre à la première requête .onion (20 à 40 s), puis une à deux secondes par
-  aller-retour ; le certificat de l'ordinateur reste épinglé. Jumelage loin de la maison : `POST /distant/jumelage
-  {"tor": true, "minutes": n}` sur l'ordinateur donne un lien qui porte l'adresse .onion (usage unique, 3 h au plus).
+  aller-retour ; le certificat de l'ordinateur reste épinglé. Jumelage loin de la maison : bouton
+  « Téléphone, pas le même Wi-Fi » (`POST /distant/jumelage {"tor": true, "minutes": n}`), qui donne un lien qui porte l'adresse .onion (usage unique, 3 h au plus).
 
 ## Fonctions de l'appli
 

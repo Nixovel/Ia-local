@@ -5,7 +5,7 @@
  * L'appli du téléphone est dans mobile/.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Ban, Copy, Laptop, QrCode, Smartphone } from 'lucide-react'
+import { Ban, Copy, Globe, Laptop, QrCode, Smartphone } from 'lucide-react'
 import { toast } from '../store'
 import { Button, StatusDot, Tag, useCopy } from './ui'
 import { SynchroAppareil } from './Synchro'
@@ -48,6 +48,8 @@ type Etat = {
   journal: Ligne[]
 }
 type Jumelage = { lien: string; svg: string; expire: string }
+/** Code d'un téléphone hors du Wi-Fi (par Tor) : plus long que les 5 min d'un QR code scanné sur place. */
+const MINUTES_LOIN = 60
 /** Jumelage d'un autre ordinateur (le Lumen d'un Mac, agent/pc-distant.ts) : sans QR code, à recopier ou à coller. */
 type JumelageOrdinateur = { lien: string; expire: string; code: string; empreinte: string; empreinte_courte: string; adresses: Adresse[]; port: number; pc: string }
 
@@ -157,8 +159,8 @@ function InternetSection({ etat, surEtat }: { etat: Etat; surEtat: (e: Etat) => 
             </Button>
           </div>
           <p className="caption muted">
-            Le jumelage se fait toujours à la maison (QR code sur le même réseau) ; depuis Internet, seuls les téléphones déjà jumelés
-            passent. L’ordinateur doit rester allumé, sans veille. Après un changement d’adresse, ouvrez l’appli une fois à la maison.
+            Par cette voie, seuls les téléphones déjà jumelés passent : le jumelage se fait à la maison (QR code sur le même réseau), ou de
+            partout avec « Téléphone, pas le même Wi-Fi » (par Tor). L’ordinateur doit rester allumé, sans veille. Après un changement d’adresse, ouvrez l’appli une fois à la maison.
           </p>
         </>
       ) : null}
@@ -168,7 +170,8 @@ function InternetSection({ etat, surEtat }: { etat: Etat; surEtat: (e: Etat) => 
 
 /**
  * Accès par Tor : un service .onion mène à cet ordinateur. Rien à ouvrir dans la box (box sans code, adresse IPv4
- * partagée de l'opérateur) ; pour les ordinateurs jumelés (le Lumen d'un Mac), pas pour l'appli du téléphone.
+ * partagée de l'opérateur) ; pour les ordinateurs jumelés (le Lumen d'un Mac) et l'appli Android (Tor intégré), pas pour
+ * l'appli iPhone.
  */
 function TorSection({ etat, surEtat }: { etat: Etat; surEtat: (e: Etat) => void }) {
   const t = etat.tor
@@ -185,9 +188,9 @@ function TorSection({ etat, surEtat }: { etat: Etat; surEtat: (e: Etat) => void 
     }
   }
   const detail = !t.demande
-    ? 'Désactivé. Pour joindre cet ordinateur de dehors sans rien régler dans la box (box sans code, adresse partagée par l’opérateur) : un ordinateur jumelé passe par le réseau Tor.'
+    ? 'Désactivé. Pour joindre cet ordinateur de dehors sans rien régler dans la box (box sans code, adresse partagée par l’opérateur) : un ordinateur ou un téléphone Android jumelé passe par le réseau Tor.'
     : t.etat === 'pret'
-      ? `Joignable par Tor : ${t.onion ?? '…'}. Les ordinateurs jumelés l’apprennent à leur prochaine connexion à la maison.`
+      ? `Joignable par Tor : ${t.onion ?? '…'}. Les appareils jumelés l’apprennent à leur prochaine connexion.`
       : t.etat === 'demarrage'
         ? `Connexion au réseau Tor… ${t.progression ? `${t.progression} %` : ''}`
         : t.etat === 'erreur'
@@ -207,9 +210,10 @@ function TorSection({ etat, surEtat }: { etat: Etat; surEtat: (e: Etat) => void 
       {t.demande && t.erreur ? <p className="caption danger">{t.erreur}</p> : null}
       {t.demande ? (
         <p className="caption muted">
-          Aucun port n’est ouvert : c’est cet ordinateur qui se connecte au réseau Tor, comme pour une page web. Seuls les ordinateurs déjà
-          jumelés passent (même jeton, même certificat épinglé) ; un ordinateur peut aussi s’y jumeler avec son lien, un téléphone seulement à la maison. Plus lent qu’en direct : une à deux secondes
-          de plus avant le premier mot. Pour les ordinateurs seulement : l’appli du téléphone ne passe pas par Tor.
+          Aucun port n’est ouvert : c’est cet ordinateur qui se connecte au réseau Tor, comme pour une page web. Seuls les appareils déjà
+          jumelés passent (même jeton, même certificat épinglé) ; on peut aussi s’y jumeler, avec un code à usage unique : un ordinateur avec son
+          lien, un téléphone avec « Téléphone, pas le même Wi-Fi ». Plus lent qu’en direct : une à deux secondes de plus avant le premier mot.
+          L’appli Android a Tor intégré ; l’appli iPhone ne passe pas par Tor.
         </p>
       ) : null}
     </>
@@ -305,7 +309,11 @@ export function AccesDistantSection() {
   const [etat, setEtat] = useState<Etat | null>(null)
   const [indispo, setIndispo] = useState(false)
   const [occupe, setOccupe] = useState(false)
-  const [qr, setQr] = useState<Jumelage | null>(null)
+  // loin : QR code d'un téléphone qui n'est pas sur le même Wi-Fi (le code passe par Tor)
+  const [qr, setQr] = useState<(Jumelage & { loin: boolean }) | null>(null)
+  const [confirmerTor, setConfirmerTor] = useState(false)
+  // QR code « loin » demandé pendant que Tor se connecte encore : affiché dès qu'il est prêt
+  const [attendreTor, setAttendreTor] = useState(false)
   const [ordi, setOrdi] = useState<JumelageOrdinateur | null>(null)
   const [confirmerGestion, setConfirmerGestion] = useState<string | null>(null)
   const [confirmerPc, setConfirmerPc] = useState<string | null>(null)
@@ -335,7 +343,7 @@ export function AccesDistantSection() {
     return () => clearInterval(t)
   }, [relire])
 
-  // Le code expire au bout de 5 min
+  // Le code expire (5 min ; 1 h pour un téléphone hors du Wi-Fi)
   useEffect(() => {
     if (!qr) return
     const t = setTimeout(() => setQr(null), Math.max(0, Date.parse(qr.expire) - Date.now()))
@@ -353,7 +361,10 @@ export function AccesDistantSection() {
     try {
       const e = await appel<Etat>('/activer', { actif: !etat.demande })
       setEtat(e)
-      if (!e.demande) setQr(null)
+      if (!e.demande) {
+        setQr(null)
+        setAttendreTor(false)
+      }
       if (e.erreur) toast(e.erreur, 'danger')
     } catch (err) {
       toast((err as Error).message, 'danger')
@@ -371,18 +382,52 @@ export function AccesDistantSection() {
     }
   }
 
-  const jumeler = async () => {
+  const jumeler = useCallback(async (loin: boolean) => {
+    setAttendreTor(false)
+    setConfirmerTor(false)
     try {
-      setQr(await appel<Jumelage>('/jumelage', {}))
+      setQr({ ...(await appel<Jumelage>('/jumelage', loin ? { tor: true, minutes: MINUTES_LOIN } : {})), loin })
       setOrdi(null)
     } catch (err) {
       toast((err as Error).message, 'danger')
     }
+  }, [])
+
+  // Téléphone sur un autre Wi-Fi, ou en 4G/5G : le lien porte l'adresse .onion de cet ordinateur. Il faut l'accès par Tor :
+  // proposé s'il est coupé, attendu s'il se connecte encore
+  const tor = etat?.tor
+  const torPret = tor?.etat === 'pret' && !!tor.onion
+  const jumelerLoin = () => {
+    if (torPret) void jumeler(true)
+    else if (tor?.demande && tor.etat !== 'erreur') setAttendreTor(true)
+    else setConfirmerTor(true)
   }
+  const activerTorEtJumeler = async () => {
+    setOccupe(true)
+    try {
+      // Après une erreur, l'accès par Tor est encore « demandé » : coupé puis relancé
+      if (tor?.demande) await appel<Etat>('/tor', { actif: false })
+      // Attente commencée avec le nouvel état : l'ancien (coupé, ou en erreur) l'annulerait aussitôt
+      setEtat(await appel<Etat>('/tor', { actif: true }))
+      setAttendreTor(true)
+      setConfirmerTor(false)
+    } catch (err) {
+      toast((err as Error).message, 'danger')
+    } finally {
+      setOccupe(false)
+    }
+  }
+  useEffect(() => {
+    if (!attendreTor || !tor) return
+    if (torPret) void jumeler(true)
+    else if (tor.etat === 'erreur' || !tor.demande) setAttendreTor(false) // l'erreur s'affiche sous « Accès par Tor »
+  }, [attendreTor, tor, torPret, jumeler])
 
   // Un autre ordinateur (Lumen sur un Mac) : code court et empreinte à recopier, ou lien à coller
   const jumelerOrdinateur = async () => {
     try {
+      setAttendreTor(false)
+      setConfirmerTor(false)
       setOrdi(await appel<JumelageOrdinateur>('/jumelage', { ordinateur: true }))
       setQr(null)
     } catch (err) {
@@ -478,14 +523,43 @@ export function AccesDistantSection() {
               </button>
               <InternetSection etat={etat} surEtat={setEtat} />
               <TorSection etat={etat} surEtat={setEtat} />
-              <div className="field-row">
-                <Button icon={QrCode} onClick={() => void jumeler()}>
-                  {qr ? 'Nouveau QR code' : 'Jumeler un téléphone'}
+              <div className="field-row" style={{ flexWrap: 'wrap' }}>
+                <Button icon={QrCode} onClick={() => void jumeler(false)}>
+                  {qr && !qr.loin ? 'Nouveau QR code' : 'Jumeler un téléphone'}
                 </Button>
+                {tor ? (
+                  <Button icon={Globe} onClick={jumelerLoin} disabled={attendreTor}>
+                    {qr?.loin ? 'Nouveau QR code' : 'Téléphone, pas le même Wi-Fi'}
+                  </Button>
+                ) : null}
                 <Button icon={Laptop} onClick={() => void jumelerOrdinateur()}>
                   {ordi ? 'Nouveau code' : 'Jumeler un ordinateur'}
                 </Button>
               </div>
+              {confirmerTor && !torPret ? (
+                <div className="field-row" style={{ alignItems: 'flex-start' }}>
+                  <span className="toggle-text">
+                    <span className="caption">
+                      Pour joindre cet ordinateur depuis un autre Wi-Fi ou en 4G/5G, le téléphone passe par le réseau Tor : il faut activer « Accès par
+                      Tor » (ci-dessus). Aucun port n’est ouvert dans votre box, et seuls vos appareils jumelés passent. Vous pouvez le couper quand
+                      vous voulez.
+                    </span>
+                    <span>
+                      <Button small disabled={occupe} onClick={() => void activerTorEtJumeler()}>
+                        Activer et afficher le QR code
+                      </Button>{' '}
+                      <Button small variant="ghost" onClick={() => setConfirmerTor(false)}>
+                        Annuler
+                      </Button>
+                    </span>
+                  </span>
+                </div>
+              ) : null}
+              {attendreTor ? (
+                <p className="caption muted" role="status">
+                  Connexion au réseau Tor… {tor?.progression ? `${tor.progression} % ` : ''}Le QR code s’affiche dès que c’est prêt (une minute au plus, en général).
+                </p>
+              ) : null}
               {ordi ? (
                 <div className="field-row" style={{ alignItems: 'flex-start' }}>
                   <span className="toggle-text">
@@ -513,21 +587,27 @@ export function AccesDistantSection() {
                 </div>
               ) : null}
               {qr ? (
-                <div className="field-row" style={{ alignItems: 'flex-start', gap: 16 }}>
+                <div className="field-row" style={{ alignItems: 'flex-start', gap: 16, flexWrap: 'wrap' }}>
                   <img
                     src={`data:image/svg+xml;utf8,${encodeURIComponent(qr.svg)}`}
                     alt="QR code de jumelage"
-                    width={208}
-                    height={208}
+                    // Plus grand pour un téléphone hors du Wi-Fi : son lien est plus long, ses carrés plus petits
+                    width={qr.loin ? 264 : 208}
+                    height={qr.loin ? 264 : 208}
                     style={{ borderRadius: 10, background: '#fff', flex: 'none' }}
                   />
-                  <span className="toggle-text">
+                  <span className="toggle-text" style={{ flex: '1 1 200px' }}>
                     <span className="label-sm">Scannez-le avec l’appareil photo du téléphone</span>
                     <span className="caption muted">
-                      Il ouvre l’appli Lumen, qui se jumelle toute seule. Code à usage unique, valable 5 minutes. Gardez-le pour vous :
-                      il donne accès à vos modèles.
+                      Il ouvre l’appli Lumen, qui se jumelle toute seule{qr.loin ? ', sur n’importe quel Wi-Fi ou en 4G/5G (une minute au plus la première fois)' : ''}. Code à
+                      usage unique, {qr.loin ? `valable jusqu’à ${new Date(qr.expire).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}` : 'valable 5 minutes'}. Gardez-le
+                      pour vous : il donne accès à vos modèles.
                     </span>
-                    <span className="caption muted">Sans appareil photo : copiez le lien et collez-le dans l’appli.</span>
+                    <span className="caption muted">
+                      {qr.loin
+                        ? 'Le téléphone n’est pas devant cet écran : copiez le lien, envoyez-le-vous, et collez-le dans l’appli. Android seulement : un iPhone se jumelle sur le même Wi-Fi.'
+                        : 'Sans appareil photo : copiez le lien et collez-le dans l’appli. Le téléphone est sur un autre Wi-Fi ou en 4G ? Prenez l’autre bouton.'}
+                    </span>
                     <span>
                       <Button small variant="ghost" icon={Copy} onClick={() => void copier(qr.lien)}>
                         {copie ? 'Copié' : 'Copier le lien'}

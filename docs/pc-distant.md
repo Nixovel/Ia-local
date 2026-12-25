@@ -107,17 +107,17 @@ secondes de plus avant le premier mot ; le texte arrive ensuite au même rythme.
 affiche « En ligne par Tor ».
 
 Sécurité : en plus du chiffrement de Tor, c'est le même HTTPS au certificat épinglé et le même jeton par appareil.
-Tout ce qui arrive par Tor compte comme Internet : jamais de copie de modèle, jamais de jumelage de téléphone (celui
-d'un ordinateur, avec son lien, est permis). L'adresse .onion ne
+Tout ce qui arrive par Tor compte comme Internet : jamais de copie de modèle, jamais de jumelage avec le QR code
+ordinaire d'un téléphone (permis : le lien d'un ordinateur, et le QR code « Téléphone, pas le même Wi-Fi »). L'adresse .onion ne
 se devine pas, mais ses clés (`~/.lumen/distant/tor/service`, droits 700) sont à garder comme le jeton. Tous les
 clients Tor partagent une même adresse vue par le PC (« tor ») : 10 essais refusés en une minute bloquent Tor 15 min
-pour tout le monde. L'appli du téléphone ne passe pas par Tor.
+pour tout le monde. L'appli Android passe aussi par Tor (intégré) ; l'appli iPhone, non.
 
 Banc d'essai, sur le vrai réseau Tor : `node --import ./scripts/ts-ext.mjs scripts/banc-tor.ts`.
 
 Risques d'un port ouvert sur Internet : le PC devient visible et sera sondé par des robots. Seuls les appareils déjà
 jumelés passent (jeton de 256 bits par appareil, HTTPS au certificat épinglé), le jumelage reste réservé au réseau
-local (et à Tor pour un ordinateur), chaque adresse est bloquée après des échecs répétés, et toutes les adresses Internet ensemble au-delà de 300
+local (et à Tor, avec un code créé pour), chaque adresse est bloquée après des échecs répétés, et toutes les adresses Internet ensemble au-delà de 300
 échecs en 10 minutes. Reste le risque d'une faille dans Node.js ou dans Lumen lui-même, et d'un jeton volé avec le Mac :
 révoquez le Mac sur le PC s'il est perdu. Avec la permission « télécharger et supprimer », un Mac volé pourrait remplir
 ou vider le disque des modèles : laissez-la coupée si vous n'en avez pas besoin.
