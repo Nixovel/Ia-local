@@ -200,6 +200,23 @@ def main() -> None:
         if a.contexte < 1:
             p.error("--contexte : au moins 1 jeton")
 
+    # Carte NVIDIA et paquet .basalt à côté du modèle : le moteur rapide (rapide.py) sert à notre place, mêmes routes et
+    # même nom. Absent, désactivé ou en échec : on continue ici, comme avant
+    from . import rapide
+    raison = rapide.raison_absence(a.modele)
+    if raison is None:
+        from .catalogue import nom_modele
+        code = rapide.servir(os.path.expanduser(a.modele), a.nom or nom_modele(os.path.expanduser(a.modele)), a.hote, a.port,
+                             None if contexte_auto else a.contexte, reglage_memoire,
+                             images=(a.mmproj or "").strip().lower() != "aucun")
+        if code is not None:
+            sys.exit(code)
+        raison = "il n'a pas démarré (voir plus haut dans ce journal)"
+    if rapide.sans_poids(os.path.expanduser(a.modele)):
+        print(f"Le moteur de Lumen ne peut pas lire {os.path.basename(a.modele)} : ce modèle ne tourne qu'avec le moteur "
+              f"rapide, et {raison}", file=sys.stderr, flush=True)
+        sys.exit(2)
+
     from . import architectures, calcul, contexte, embeddings, outils_appel
     from .catalogue import ModeleNonPrisEnCharge, nom_modele
     from .gabarit import Gabarit

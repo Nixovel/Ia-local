@@ -14,12 +14,14 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const MANIFEST = 'AUTHORSHIP.sha256'
 const EXCLUDED = new Set([MANIFEST, 'AUTHORSHIP.md']) // le document de paternité cite l'empreinte : il ne peut pas en faire partie
 
+const TIERS = ['moteur/rapide/'] // code repris d'un autre auteur, sous sa propre licence (moteur/rapide/LISEZ-MOI.md)
+
 const sha = (data) => createHash('sha256').update(data).digest('hex')
 
 // Fichiers suivis par git (ou qui le seront), dans un ordre stable
 const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { cwd: ROOT, encoding: 'utf8' })
   .split('\n')
-  .filter((f) => f && !EXCLUDED.has(f) && existsSync(path.join(ROOT, f)))
+  .filter((f) => f && !EXCLUDED.has(f) && !TIERS.some((d) => f.startsWith(d)) && existsSync(path.join(ROOT, f)))
   .sort()
 
 // Fins de ligne normalisées : même empreinte sous Windows (CRLF) et ailleurs

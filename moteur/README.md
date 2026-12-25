@@ -240,6 +240,23 @@ nôtre) : `.venv/bin/python outils/banc.py --url http://127.0.0.1:8081 --nom lum
 `outils/banc.py --comparer mesures/strata-….json mesures/lumen-….json`. Profil de vitesse sans serveur (génération
 cache froid et chaud, prompt de 2 300 jetons, mémoire) : `.venv/bin/python outils/profil.py`.
 
+## Moteur rapide (cartes NVIDIA)
+
+Sur un PC à carte NVIDIA, un modèle qui a un paquet `.basalt` dans son dossier est servi par `rapide/` : le code de
+[Basalt](https://github.com/jesdga95/basalt) 0.11.0 (Jesús Gulfo, licence MIT), repris et adapté à Lumen. Mêmes routes, même
+nom, mêmes réglages ; `lumen_moteur/rapide.py` le lance, et le moteur habituel prend le relais s'il ne démarre pas ou si
+`LUMEN_RAPIDE=non`. Ce qui a été changé, comment le compiler et comment faire un paquet : `rapide/LISEZ-MOI.md`.
+
+Mesuré le 25/12/2026 (RTX 5080 16 Go, 32 Go de RAM, SSD 990 PRO), en jetons/s, moteur habituel → moteur rapide :
+
+| Modèle | Discussion | Code |
+| --- | --- | --- |
+| Qwen4 35B A3B | ≈ 91 → 297 | ≈ 85 → 470 |
+| DeepSeek V4.1 Flash 1214 (241 Go, lu sur le SSD) | 13,1 et 13,9 → 13,6 et 16,7 | 12,0 → 17,2 |
+
+`outils/fiche_rapide.py` écrit une fiche de quelques Mo (en-tête du GGUF sans les poids) : avec elle et le paquet, Lumen
+n'a plus besoin du GGUF d'origine, mais il n'a plus de moteur de secours pour ce modèle.
+
 ## Organisation
 
 - `lumen_moteur/` : le moteur (Python + MLX + noyaux Metal).

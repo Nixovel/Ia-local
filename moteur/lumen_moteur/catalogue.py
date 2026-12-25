@@ -372,6 +372,17 @@ def _date(p: Path) -> str | None:
     return datetime.fromtimestamp(t, timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+def _diagnostic_rapide(chemin: Path, entree: dict) -> str | None:
+    """Fiche sans poids (outils/fiche_rapide.py) : le modèle est dans son paquet .basalt, compté dans sa taille."""
+    from . import rapide
+    paquet = rapide.paquet(chemin)
+    if paquet is not None:
+        entree["fichiers"].append(str(paquet))
+        entree["taille"] += paquet.stat().st_size
+    raison = rapide.raison_absence(chemin)
+    return None if raison is None else f"ce modèle ne tourne qu'avec le moteur rapide : {raison}"
+
+
 def _entete(chemin: Path) -> dict:
     """Ce que dit l'en-tête du fichier `chemin` (morceau 1), diagnostic compris ; ne lève pas d'exception. Les champs
     identifiant, nom, vision et fiche sont remplis par _completer."""
@@ -395,7 +406,7 @@ def _entete(chemin: Path) -> dict:
         entree["titre"] = g.meta.get("general.name")
         entree["contexte"] = g.meta.get(f"{arch}.context_length")
         try:
-            raison = diagnostic(g)
+            raison = _diagnostic_rapide(chemin, entree) if g.meta.get("lumen.rapide_seul") else diagnostic(g)
         except Exception as e:                                   # en-tête inattendu : on le dit, sans planter
             raison = f"en-tête inattendu ({type(e).__name__} : {e})"
         entree["pris_en_charge"], entree["raison"] = raison is None, raison
